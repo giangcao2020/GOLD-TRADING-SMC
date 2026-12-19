@@ -82,11 +82,11 @@
     drag: null,
     replay: { active: false, idx: 0, playing: false, timer: null },
     paper: storage.get('t49_paper', { balance: 10000, open: [], hist: [] }),
-    autoPaper: storage.get('t49_autopaper_v29', {
+    autoPaper: storage.get('t49_autopaper_v31', {
       PAXGUSDT: { enabled: true, balance: 10000, riskPct: 1, open: null, hist: [], lastBarT: 0 },
       BTCUSDT:  { enabled: true, balance: 10000, riskPct: 1, open: null, hist: [], lastBarT: 0 }
     }),
-    sigHistory: storage.get('t49_sig_hist_v29', []),
+    sigHistory: storage.get('t49_sig_hist_v31', []),
     shFilter: 'all',
     shSym: 'PAXGUSDT',
     customBots: storage.get('t49_custom_bots_v30', []),
@@ -1065,6 +1065,71 @@
     return 'flat';
   }
 
+  // Smart SMC SL/TP: SL dưới/trên 50% FVG hoặc OB đến ngoài biên theo ATR; TP1/TP2 đo theo khoảng cách SL
+  function computeSmartSlTp(isLong, entry, atr, fvgZone, obZone, pools = [], tf = '1h', htfKey = '4h', htfHigh = null, htfLow = null) {
+    const safeAtr = Math.max(1e-6, atr || entry * 0.004);
+    const candidates = [];
+
+    if (fvgZone) {
+      const fBot = fvgZone.origBot ?? fvgZone.bot ?? fvgZone.curBot;
+      const fTop = fvgZone.origTop ?? fvgZone.top ?? fvgZone.curTop;
+      const fMid = (fBot + fTop) / 2;
+      if (isLong) candidates.push(Math.min(fBot, fMid));
+      else candidates.push(Math.max(fTop, fMid));
+    }
+    if (obZone) {
+      const oBot = obZone.bot;
+      const oTop = obZone.top;
+      const oMid = (oBot + oTop) / 2;
+      if (isLong) candidates.push(Math.min(oBot, oMid));
+      else candidates.push(Math.max(oTop, oMid));
+    }
+
+    let rawSl;
+    const buffer = safeAtr * 0.65;
+    if (candidates.length) {
+      rawSl = isLong
+        ? Math.min(...candidates) - buffer
+        : Math.max(...candidates) + buffer;
+    } else {
+      rawSl = isLong ? entry - safeAtr * 2.1 : entry + safeAtr * 2.1;
+    }
+
+    // Ensure SL is strictly on the correct side of entry with generous breathing room
+    const minDist = safeAtr * 1.8;
+    const maxDist = safeAtr * 4.5;
+    const rawDist = isLong ? (entry - rawSl) : (rawSl - entry);
+    const slDist = Math.max(minDist, Math.min(maxDist, rawDist > 0 ? rawDist : minDist));
+    const sl = isLong ? entry - slDist : entry + slDist;
+
+    // TP1 & TP2 scaled directly from exact slDist, snapping to BSL/SSL pools when proportionally aligned
+    const sideLiq = isLong ? 'BSL' : 'SSL';
+    const sortedPools = (pools || [])
+      .filter(p => isLong ? (p.dir === 'up' && p.price > entry) : (p.dir === 'dn' && p.price < entry))
+      .sort((a, b) => isLong ? (a.price - b.price) : (b.price - a.price));
+
+    const tp1Pool = sortedPools.find(p => {
+      const d = Math.abs(p.price - entry);
+      return d >= slDist * 1.4 && d <= slDist * 2.5;
+    }) || null;
+    const tp1 = tp1Pool ? tp1Pool.price : (isLong ? entry + slDist * 1.8 : entry - slDist * 1.8);
+
+    const tp2Pool = sortedPools.find(p => {
+      const d = Math.abs(p.price - entry);
+      return d >= slDist * 2.3 && d <= slDist * 4.8 && (isLong ? p.price > tp1 + slDist * 0.5 : p.price < tp1 - slDist * 0.5);
+    }) || null;
+    const tp2 = tp2Pool
+      ? tp2Pool.price
+      : (isLong ? Math.max(tp1 + slDist * 1.0, entry + slDist * 3.0) : Math.min(tp1 - slDist * 1.0, entry - slDist * 3.0));
+
+    const rr1 = Math.abs(tp1 - entry) / Math.max(1e-6, slDist);
+    const rr2 = Math.abs(tp2 - entry) / Math.max(1e-6, slDist);
+    const tp1Label = tp1Pool ? `${sideLiq} ${tp1Pool.shortLbl || tp1Pool.kind} (${rr1.toFixed(1)}R)` : `${sideLiq} ${rr1.toFixed(1)}R (${TF_LBL[tf]})`;
+    const tp2Label = tp2Pool ? `${sideLiq} ${tp2Pool.shortLbl || tp2Pool.kind} (${rr2.toFixed(1)}R)` : `${sideLiq} ${rr2.toFixed(1)}R (${TF_LBL[htfKey]})`;
+
+    return { sl, slDist, tp1, tp2, rr1, rr2, tp1Label, tp2Label, sideLiq };
+  }
+
   function evaluateSignal(sym, tf) {
     const arr = state.candles[keyOf(sym, tf)] || [];
     if (arr.length < 40) return null;
@@ -1143,53 +1208,16 @@
 
     const entryType = zoneRef && !confirmOk ? `LIMIT (${zoneRef.name})` : (confirmOk ? 'MARKET (Xác nhận nến)' : 'CHỜ HỒI VÙNG');
     const entry = zoneRef ? zoneRef.entry : (inOte ? last.c : (isLong ? Math.min(last.c, (oteBuyHi + oteBuyLo) / 2) : Math.max(last.c, (oteSellHi + oteSellLo) / 2)));
-    const rawSlEdge = zoneRef ? (isLong ? zoneRef.slEdge - atr * 0.25 : zoneRef.slEdge + atr * 0.25) : (isLong ? entry - atr * 1.35 : entry + atr * 1.35);
-    const slDist = Math.max(atr * 0.9, Math.min(atr * 2.4, Math.abs(entry - rawSlEdge)));
-    const sl = isLong ? entry - slDist : entry + slDist;
-
     const htfKey = (tf === '5m' || tf === '15m') ? '1h' : (tf === '1h' ? '4h' : '1d');
     const htfArr = state.candles[keyOf(sym, htfKey)] || arr;
     const htfWin = htfArr.slice(-10);
     const htfHigh = Math.max(...htfWin.map(c => c.h));
     const htfLow = Math.min(...htfWin.map(c => c.l));
-    const ltfWin = arr.slice(-24);
-    const ltfRange = Math.max(Math.max(...ltfWin.map(c => c.h)) - Math.min(...ltfWin.map(c => c.l)), atr * 2.0);
 
-    // Target BSL / SSL theo khung thời gian hiện tại (EQH/EQL, PDH/PDL, Swing H/L, Asia H/L)
-    const tfPools = (liq.allPools || []).slice();
-    let candPools = [];
-    if (isLong) {
-      candPools = tfPools
-        .filter(p => p.dir === 'up' && p.price > entry + slDist * 0.8)
-        .sort((a, b) => a.price - b.price);
-    } else {
-      candPools = tfPools
-        .filter(p => p.dir === 'dn' && p.price < entry - slDist * 0.8)
-        .sort((a, b) => b.price - a.price);
-    }
-
-    // Deduplicate pools that sit too close together
-    const uniqTargets = [];
-    for (const p of candPools) {
-      if (!uniqTargets.some(u => Math.abs(u.price - p.price) < atr * 0.35)) uniqTargets.push(p);
-    }
-
-    const sideLiq = isLong ? 'BSL' : 'SSL';
-    const t1Obj = uniqTargets[0] || null;
-    const t2Obj = uniqTargets.find(p => isLong ? p.price > (t1Obj ? t1Obj.price : entry) + slDist * 0.3 : p.price < (t1Obj ? t1Obj.price : entry) - slDist * 0.3) || null;
-
-    const tp1 = t1Obj
-      ? t1Obj.price
-      : (isLong ? entry + Math.max(slDist * 1.5, ltfRange * 0.618) : entry - Math.max(slDist * 1.5, ltfRange * 0.618));
-    const tp2 = t2Obj
-      ? t2Obj.price
-      : (isLong ? Math.max(tp1 + slDist * 0.8, htfHigh) : Math.min(tp1 - slDist * 0.8, htfLow));
-
-    const tp1Label = t1Obj ? `${sideLiq} ${t1Obj.shortLbl || t1Obj.kind} (${TF_LBL[tf]})` : `${sideLiq} mục tiêu (${TF_LBL[tf]})`;
-    const tp2Label = t2Obj ? `${sideLiq} ${t2Obj.shortLbl || t2Obj.kind} (${TF_LBL[tf]})` : `${sideLiq} ${TF_LBL[htfKey]}`;
-
-    const rr1 = Math.abs(tp1 - entry) / Math.max(1e-6, Math.abs(entry - sl));
-    const rr2 = Math.abs(tp2 - entry) / Math.max(1e-6, Math.abs(entry - sl));
+    // SL đặt dưới/trên 50% FVG & OB đến ngoài biên theo ATR; TP1/TP2 đo theo khoảng cách SL
+    const { sl, slDist, tp1, tp2, rr1, rr2, tp1Label, tp2Label, sideLiq } = computeSmartSlTp(
+      isLong, entry, atr, matchFvg, matchOb, liq.allPools || [], tf, htfKey, htfHigh, htfLow
+    );
 
     const checks = [
       { label: '1. Thuận xu hướng MTF (4H/D)', ok: htfOk, detail: `4H ${mtf['4h'].toUpperCase()} · 1H ${mtf['1h'].toUpperCase()}` },
@@ -2385,20 +2413,31 @@
           if (!(trendOk && (sweepLike || dispLike))) continue;
 
           const entry = c.c;
-          const slDist = Math.max(atr * 0.9, Math.min(atr * 2.0, atr * 1.25));
-          const sl = isLong ? entry - slDist : entry + slDist;
-
-          // Target BSL/SSL from prior lookback window on same timeframe
-          const look = arr.slice(Math.max(0, i - 30), i);
-          const bslPool = look.length ? Math.max(...look.map(b => b.h)) : entry + slDist * 1.6;
-          const sslPool = look.length ? Math.min(...look.map(b => b.l)) : entry - slDist * 1.6;
-          const tp1 = isLong
-            ? (bslPool > entry + slDist * 1.1 ? bslPool : entry + slDist * 1.6)
-            : (sslPool < entry - slDist * 1.1 ? sslPool : entry - slDist * 1.6);
-          const rr = Math.abs(tp1 - entry) / Math.max(1e-6, Math.abs(entry - sl));
+          // Tìm FVG / OB gần nhất quanh điểm vào để đặt SL ngoài biên + đệm ATR (tránh SL ngắn)
+          let nearFvg = null, nearOb = null;
+          for (let k = i; k >= Math.max(2, i - 14); k--) {
+            if (!nearFvg) {
+              if (isLong && arr[k].l > arr[k - 2].h) nearFvg = { origBot: arr[k - 2].h, origTop: arr[k].l };
+              if (!isLong && arr[k].h < arr[k - 2].l) nearFvg = { origBot: arr[k].h, origTop: arr[k - 2].l };
+            }
+            if (!nearOb && k >= 1) {
+              if (isLong && arr[k - 1].c < arr[k - 1].o && arr[k].c > arr[k - 1].h) nearOb = { bot: arr[k - 1].l, top: arr[k - 1].h };
+              if (!isLong && arr[k - 1].c > arr[k - 1].o && arr[k].c < arr[k - 1].l) nearOb = { bot: arr[k - 1].l, top: arr[k - 1].h };
+            }
+            if (nearFvg && nearOb) break;
+          }
+          const look = arr.slice(Math.max(0, i - 36), i);
+          const histPools = look.length ? [
+            { dir: 'up', price: Math.max(...look.map(b => b.h)), shortLbl: 'BSL', kind: 'SH' },
+            { dir: 'dn', price: Math.min(...look.map(b => b.l)), shortLbl: 'SSL', kind: 'SL' }
+          ] : [];
+          const smartH = computeSmartSlTp(isLong, entry, atr, nearFvg, nearOb, histPools, tf, tf);
+          const sl = smartH.sl;
+          const tp1 = smartH.tp1;
+          const rr = smartH.rr1;
 
           let status = 'open';
-          const endScan = Math.min(arr.length - 1, i + 28);
+          const endScan = Math.min(arr.length - 1, i + 45);
           for (let j = i + 1; j <= endScan; j++) {
             if (isLong) {
               if (arr[j].l <= sl) { status = 'loss'; break; }
@@ -2452,7 +2491,7 @@
       source: 'live'
     });
     if (state.sigHistory.length > 100) state.sigHistory.length = 100;
-    storage.set('t49_sig_hist_v29', state.sigHistory);
+    storage.set('t49_sig_hist_v31', state.sigHistory);
   }
 
   function updateLiveSignalHistoryOutcomes() {
@@ -2470,7 +2509,7 @@
         else if (cur <= s.tp1) { s.status = 'win'; changed = true; }
       }
     }
-    if (changed) storage.set('t49_sig_hist_v29', state.sigHistory);
+    if (changed) storage.set('t49_sig_hist_v31', state.sigHistory);
   }
 
   function renderSignalHistoryCard() {
@@ -2548,7 +2587,7 @@
       }
     }
   }
-  function saveAutoBots() { storage.set('t49_autopaper_v29', state.autoPaper); }
+  function saveAutoBots() { storage.set('t49_autopaper_v31', state.autoPaper); }
 
   function closeAutoBotOrder(sym, closePrice, reasonTag) {
     ensureAutoBots();
@@ -2783,15 +2822,30 @@
       if (!(trendOk && (sweepLike || dispLike))) continue;
 
       const entry = c.c;
-      const slDist = Math.max(atr * 0.9, Math.min(atr * 2.0, atr * 1.25));
-      const sl = isLong ? entry - slDist : entry + slDist;
-      const look = arr.slice(Math.max(0, i - 30), i);
-      const tp1 = isLong
-        ? (Math.max(...look.map(b => b.h)) > entry + slDist * 1.1 ? Math.max(...look.map(b => b.h)) : entry + slDist * 1.6)
-        : (Math.min(...look.map(b => b.l)) < entry - slDist * 1.1 ? Math.min(...look.map(b => b.l)) : entry - slDist * 1.6);
+      let nearFvg = null, nearOb = null;
+      for (let k = i; k >= Math.max(2, i - 14); k--) {
+        if (!nearFvg) {
+          if (isLong && arr[k].l > arr[k - 2].h) nearFvg = { origBot: arr[k - 2].h, origTop: arr[k].l };
+          if (!isLong && arr[k].h < arr[k - 2].l) nearFvg = { origBot: arr[k].h, origTop: arr[k - 2].l };
+        }
+        if (!nearOb && k >= 1) {
+          if (isLong && arr[k - 1].c < arr[k - 1].o && arr[k].c > arr[k - 1].h) nearOb = { bot: arr[k - 1].l, top: arr[k - 1].h };
+          if (!isLong && arr[k - 1].c > arr[k - 1].o && arr[k].c < arr[k - 1].l) nearOb = { bot: arr[k - 1].l, top: arr[k - 1].h };
+        }
+        if (nearFvg && nearOb) break;
+      }
+      const look = arr.slice(Math.max(0, i - 36), i);
+      const botPools = look.length ? [
+        { dir: 'up', price: Math.max(...look.map(b => b.h)), shortLbl: 'BSL', kind: 'SH' },
+        { dir: 'dn', price: Math.min(...look.map(b => b.l)), shortLbl: 'SSL', kind: 'SL' }
+      ] : [];
+      const smartB = computeSmartSlTp(isLong, entry, atr, nearFvg, nearOb, botPools, tf, tf);
+      const slDist = smartB.slDist;
+      const sl = smartB.sl;
+      const tp1 = smartB.tp1;
 
       let closeP = null, reason = '';
-      for (let j = i + 1; j <= Math.min(arr.length - 1, i + 26); j++) {
+      for (let j = i + 1; j <= Math.min(arr.length - 1, i + 45); j++) {
         if (isLong) {
           if (arr[j].l <= sl) { closeP = sl; reason = 'SL'; break; }
           if (arr[j].h >= tp1) { closeP = tp1; reason = 'TP1 BSL'; break; }

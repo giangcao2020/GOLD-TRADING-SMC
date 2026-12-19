@@ -4,7 +4,7 @@
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
 <title>49Trading Pro v3.0 — SMC (All TF · 1000 Nến · Auto Bot Lịch Tuần)</title>
-<link rel="stylesheet" href="style.css?v=30" />
+<link rel="stylesheet" href="style.css?v=31" />
 </head>
 <body>
 <div id="app" class="hide-draw-bar">
@@ -12,7 +12,7 @@
   <header class="topbar">
     <div class="brand">
       <div class="brand-badge">49</div>
-      <span>49Trading</span><span style="font-size:9.5px;font-weight:700;color:var(--gold);background:var(--gold-soft);padding:1px 5px;border-radius:4px">v3.0</span>
+      <span>49Trading</span><span style="font-size:9.5px;font-weight:700;color:var(--gold);background:var(--gold-soft);padding:1px 5px;border-radius:4px">v3.1</span>
     </div>
     <div class="sep"></div>
 
@@ -192,14 +192,15 @@
 
     <canvas id="chartCanvas"></canvas>
 
-    <div class="canvas-sliders" id="canvasSliders" aria-label="Thanh cuộn và phóng to biểu đồ">
+    <div class="canvas-zoom-rail" id="canvasZoomRail" aria-label="Thanh thu phóng cạnh cột giá">
+      <span class="zr-lbl">🔍</span>
+      <input type="range" id="rngZoom" class="zr-range" min="20" max="1000" value="110" step="5" title="Kéo dọc để phóng to / thu nhỏ" />
+      <b id="lblZoomVal" class="zr-val mono">110</b>
+    </div>
+
+    <div class="canvas-sliders" id="canvasSliders" aria-label="Thanh cuộn lịch sử nến">
       <label class="cs-item">
-        <span>🔍</span>
-        <input type="range" id="rngZoom" min="20" max="1000" value="110" step="5" title="Phóng to / Thu nhỏ" />
-        <b id="lblZoomVal" class="mono">110</b>
-      </label>
-      <label class="cs-item">
-        <span>↔</span>
+        <span>↔ Lịch sử</span>
         <input type="range" id="rngPan" min="0" max="900" value="900" step="1" title="Cuộn lịch sử nến" />
       </label>
     </div>
@@ -607,6 +608,6 @@
 
 <div id="toast"></div>
 
-<script src="app.js?v=30"></script>
+<script src="app.js?v=31"></script>
 </body>
 </html>
