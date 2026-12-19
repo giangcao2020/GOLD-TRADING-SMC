@@ -836,8 +836,12 @@
       const p = b.minP + (i / rows) * (b.maxP - b.minP);
       const y = Math.round(yOf(p)) + 0.5;
       ctx.beginPath(); ctx.moveTo(PAD.left, y); ctx.lineTo(PAD.left + layout.plotW, y); ctx.stroke();
-      const lbl = state.scalePct ? `${(((p - b.refP) / b.refP) * 100).toFixed(2)}%` : fmtP(p);
-      ctx.fillText(lbl, PAD.left + layout.plotW + 6, y + 3.5);
+      const lastBarC = arr[arr.length - 1]?.c;
+      const yLastTick = Number.isFinite(lastBarC) ? yOf(lastBarC) : -999;
+      if (Math.abs(y - yLastTick) >= 16) {
+        const lbl = state.scalePct ? `${(((p - b.refP) / b.refP) * 100).toFixed(2)}%` : fmtP(p);
+        ctx.fillText(lbl, PAD.left + layout.plotW + 6, y + 3.5);
+      }
     }
 
     // Gridlines X + Time axis
@@ -1170,8 +1174,10 @@
         ctx.fillText(`${l}${l === 0.705 ? ' OTE' : ''} (${fmtP(p)})`, x1 + 4, y - 2);
       });
     } else if (d.type === 'long' || d.type === 'short') {
-      const x1 = Math.min(xOf(d.i1), xOf(d.i2));
-      const w = Math.max(58, Math.abs(xOf(d.i2) - xOf(d.i1)));
+      const maxRight = PAD.left + layout.plotW - 6;
+      const rawX1 = Math.min(xOf(d.i1), xOf(d.i2));
+      const x1 = Math.max(PAD.left + 4, Math.min(rawX1, maxRight - 96));
+      const w = Math.max(76, Math.min(maxRight - x1, Math.abs(xOf(d.i2) - xOf(d.i1))));
       const yE = yOf(d.entry), ySL = yOf(d.sl), yTP = yOf(d.tp);
       ctx.fillStyle = 'rgba(18,147,109,0.2)';
       ctx.fillRect(x1, Math.min(yE, yTP), w, Math.abs(yTP - yE));
@@ -1351,7 +1357,7 @@
 
     $('#sigScoreLbl').textContent = `${sig.score}/6`;
     $('#sigChecklist').innerHTML = sig.checks.map(c =>
-      `<div class="chk-row"><span>${c.label}<br><small style="color:var(--text-3)">${c.detail}</small></span><span class="${c.ok ? 'chk-ok' : 'chk-no'}">${c.ok ? '✓ Đạt' : '✕ Chưa'}</span></div>`
+      `<div class="chk-row"><span>${c.label}<br><small style="color:var(--text-3)">${c.detail}</small></span><span class="${c.ok ? 'chk-ok' : 'chk-no'}">${c.ok ? '✓ Đạt' : '× Chưa'}</span></div>`
     ).join('');
 
     $('#dataTech').innerHTML = `
