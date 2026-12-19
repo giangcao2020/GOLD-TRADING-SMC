@@ -50,7 +50,7 @@
     sym: 'PAXGUSDT',
     tf: '1h',
     theme: storage.get('t49_theme', 'light'),
-    chartMode: storage.get('t49_mode_v26', 'canvas'), // 'tv' | 'canvas'
+    chartMode: storage.get('t49_mode_v33', 'canvas'), // 'tv' | 'canvas'
     tvFeed: storage.get('t49_tvfeed', 'primary'), // 'primary' | 'alt'
     tool: 'cursor',
     magnet: false,
@@ -82,7 +82,7 @@
     drag: null,
     replay: { active: false, idx: 0, playing: false, timer: null },
     paper: storage.get('t49_paper', { balance: 10000, open: [], hist: [] }),
-    autoPaper: storage.get('t49_autopaper_v32', {
+    autoPaper: storage.get('t49_autopaper_v33', {
       PAXGUSDT: { enabled: true, setup: 'h4', balance: 10000, riskPct: 1, open: null, hist: [], lastBarT: 0 },
       BTCUSDT:  { enabled: true, setup: 'h4', balance: 10000, riskPct: 1, open: null, hist: [], lastBarT: 0 }
     }),
@@ -239,7 +239,7 @@
 
   function setChartMode(mode) {
     state.chartMode = mode;
-    storage.set('t49_mode_v26', mode);
+    storage.set('t49_mode_v33', mode);
     updateModeUI();
     if (mode === 'tv') renderTradingView();
     else setTimeout(renderChart, 40);
@@ -1068,7 +1068,59 @@
   }
 
 
-  // Dedicated SMC D1 / H4 / M15 Setup (exact 6-step workflow & 10-point checklist)
+  // V1.0 Confirmation Candle detector (Engulfing, Pin Bar, strong close near high/low)
+  function detectConfirmCandle(arr, isLong) {
+    if (!arr || arr.length < 3) return { ok: false, name: 'Chưa có' };
+    const c = arr[arr.length - 1];
+    const p = arr[arr.length - 2];
+    const rng = Math.max(1e-6, c.h - c.l);
+    const body = Math.abs(c.c - c.o);
+    const lw = (Math.min(c.o, c.c) - c.l) / rng;
+    const uw = (c.h - Math.max(c.o, c.c)) / rng;
+    if (isLong) {
+      if (c.c > c.o && p.c < p.o && c.c >= p.o && c.o <= p.c) return { ok: true, name: 'Bullish Engulfing' };
+      if (lw >= 0.5 && c.c >= c.o) return { ok: true, name: 'Bullish Pin Bar' };
+      if (c.c > c.o && body / rng >= 0.65 && (c.h - c.c) / rng <= 0.2) return { ok: true, name: 'Nến tăng thân lớn' };
+    } else {
+      if (c.c < c.o && p.c > p.o && c.c <= p.o && c.o >= p.c) return { ok: true, name: 'Bearish Engulfing' };
+      if (uw >= 0.5 && c.c <= c.o) return { ok: true, name: 'Bearish Pin Bar' };
+      if (c.c < c.o && body / rng >= 0.65 && (c.c - c.l) / rng <= 0.2) return { ok: true, name: 'Nến giảm thân lớn' };
+    }
+    return { ok: false, name: 'Chờ nến xác nhận' };
+  }
+
+  function getSessionNameUtc7(tsMs) {
+    const hr = new Date(tsMs + 7 * 3600000).getUTCHours();
+    if (hr >= 14 && hr < 17) return 'London';
+    if (hr >= 19 && hr < 23) return 'NY';
+    if (hr >= 7 && hr < 14) return 'Á';
+    return 'Khác';
+  }
+
+  function calcPerfStats(trades) {
+    const wins = trades.filter(t => (t.pnl ?? 0) > 0 || t.status === 'win');
+    const losses = trades.filter(t => (t.pnl ?? 0) < 0 || t.status === 'loss');
+    const closed = wins.length + losses.length;
+    const wr = closed > 0 ? Math.round((wins.length / closed) * 100) : 0;
+    const grossWin = wins.reduce((s, t) => s + Math.abs(t.pnl ?? (t.rr || 1.5)), 0);
+    const grossLoss = losses.reduce((s, t) => s + Math.abs(t.pnl ?? 1.0), 0);
+    const pf = grossLoss > 0 ? +(grossWin / grossLoss).toFixed(2) : (grossWin > 0 ? 9.99 : 0);
+    const totalPnl = trades.reduce((s, t) => s + (t.pnl ?? 0), 0);
+    const expectancyR = closed > 0 ? +((wins.reduce((s, t) => s + (t.rr || 1.5), 0) - losses.length) / closed).toFixed(2) : 0;
+
+    // Max Drawdown % on equity curve starting $10,000
+    let eq = 10000, peak = 10000, maxDd = 0;
+    const chron = trades.slice().reverse();
+    for (const t of chron) {
+      eq += (t.pnl ?? (t.status === 'win' ? 75 : (t.status === 'loss' ? -50 : 0)));
+      if (eq > peak) peak = eq;
+      const dd = peak > 0 ? ((peak - eq) / peak) * 100 : 0;
+      if (dd > maxDd) maxDd = dd;
+    }
+    return { wins: wins.length, losses: losses.length, closed, wr, pf, totalPnl, expectancyR, maxDd: +maxDd.toFixed(1) };
+  }
+
+  // Dedicated SMC D1 / H4 / M15 Setup (XAUUSD SMC PRO V1.0)
   function evaluateSmcD1H4M15Setup(sym = state.sym) {
     const d1 = state.candles[keyOf(sym, '1d')] || [];
     const h4 = state.candles[keyOf(sym, '4h')] || [];
@@ -1137,11 +1189,27 @@
       { text: '10. Risk/Reward đạt tối thiểu 1:2.', ok: rrOk, detail: sigM15 ? `TP1 ${sigM15.rr1.toFixed(1)}R · TP2 ${sigM15.rr2.toFixed(1)}R` : '—' }
     ];
 
+    const confBuy = detectConfirmCandle(m15, true);
+    const confSell = detectConfirmCandle(m15, false);
     const buyChecks = makeChecklist(true);
     const sellChecks = makeChecklist(false);
     const buyPct = Math.round((buyChecks.filter(x => x.ok).length / 10) * 100);
     const sellPct = Math.round((sellChecks.filter(x => x.ok).length / 10) * 100);
     const bestSide = sellPct > buyPct ? 'short' : 'long';
+
+    const gradeOf = (isBuy) => {
+      const aligned = isBuy ? (d1BullOk && h4FibBuy) : (d1BearOk && h4FibSell);
+      const sw = isBuy ? m15SweepSsl : m15SweepBsl;
+      const ms = isBuy ? m15BullMss : m15BearMss;
+      const cf = isBuy ? confBuy.ok : confSell.ok;
+      const bothZ = isBuy ? (m15BullFvg && m15BullOb) : (m15BearFvg && m15BearOb);
+      const oneZ = isBuy ? (m15BullFvg || m15BullOb) : (m15BearFvg || m15BearOb);
+      if (aligned && sw && ms && bothZ && cf && rrOk) return 'A+';
+      if (aligned && sw && ms && oneZ && cf) return 'A';
+      return 'B';
+    };
+    const buyGrade = gradeOf(true);
+    const sellGrade = gradeOf(false);
 
     const btLong = calcHistoricalAccuracy(h4.length >= 70 ? h4 : m15, 'long');
     const btShort = calcHistoricalAccuracy(h4.length >= 70 ? h4 : m15, 'short');
@@ -1166,7 +1234,8 @@
     ];
 
     return {
-      sym, bestSide, buyPct, sellPct,
+      sym, bestSide, buyPct, sellPct, buyGrade, sellGrade,
+      confBuy, confSell,
       buyCriteria, sellCriteria,
       buySteps: buyChecks, sellSteps: sellChecks,
       btLong, btShort
@@ -2173,7 +2242,7 @@
     const i = Math.max(0, Math.min(arr.length - 1, idx));
     const c = arr[i];
     if (!c) return;
-    $('#hudSym').textContent = `${symMeta().label} · ${TF_LBL[state.tf]}`;
+    $('#hudSym').textContent = `${state.sym === 'PAXGUSDT' ? 'OANDA:XAUUSD' : symMeta().label} · ${TF_LBL[state.tf]}`;
     const chg = c.c - c.o;
     const pct = c.o ? (chg / c.o) * 100 : 0;
     const cls = chg >= 0 ? 'up' : 'down';
@@ -2298,16 +2367,38 @@
     const buyMap = new Map(flt.buyCriteria.map(x => [x.key, x]));
     const sellMap = new Map(flt.sellCriteria.map(x => [x.key, x]));
 
+    const curGrade = isH4 ? (isBuy ? flt.buyGrade : flt.sellGrade) : null;
+    const gCls = curGrade === 'A+' ? 'ap' : (curGrade === 'A' ? 'a' : 'b');
     badge.className = `acc-pill ${accCls}`;
-    badge.textContent = `${isBuy ? 'BUY' : 'SELL'} ${accPct}%`;
+    badge.textContent = `${isBuy ? 'BUY' : 'SELL'} ${accPct}%${curGrade ? ` · ${curGrade}` : ''}`;
 
     const btText = bt.winRate != null ? `<b>${bt.winRate}%</b> (${bt.wins}/${bt.total})` : '<b>Đang thu thập</b>';
+    let proHtml = '';
+    if (isH4) {
+      const h4Hist = buildRecentSignalHistoryForSym(state.sym, 100, 'h4');
+      const st = calcPerfStats(h4Hist);
+      const lon = h4Hist.filter(x => x.session === 'London' && x.status !== 'open');
+      const ny = h4Hist.filter(x => x.session === 'NY' && x.status !== 'open');
+      const lonWr = lon.length ? Math.round((lon.filter(x => x.status === 'win').length / lon.length) * 100) : null;
+      const nyWr = ny.length ? Math.round((ny.filter(x => x.status === 'win').length / ny.length) * 100) : null;
+      proHtml = `<div class="pro-metrics">
+        <div class="pro-m"><span>Setup</span><b><span class="grade-badge ${gCls}">${curGrade}</span></b></div>
+        <div class="pro-m"><span>Profit Factor</span><b class="${st.pf >= 1.5 ? 'up' : 'gold'}">${st.pf}</b></div>
+        <div class="pro-m"><span>Expectancy</span><b class="${st.expectancyR >= 0 ? 'up' : 'down'}">${st.expectancyR >= 0 ? '+' : ''}${st.expectancyR}R</b></div>
+        <div class="pro-m"><span>Max DD</span><b class="${st.maxDd <= 10 ? 'up' : 'down'}">${st.maxDd}%</b></div>
+      </div>
+      <div class="acc-stats" style="font-size:9.6px;margin-bottom:4px">
+        <span>London WR: <b>${lonWr != null ? lonWr + '%' : '—'}</b></span>
+        <span>NY WR: <b>${nyWr != null ? nyWr + '%' : '—'}</b></span>
+      </div>`;
+    }
     sumBox.innerHTML = `
       <div class="acc-stats">
         <span>Độ chính xác dự kiến: <b>${accPct}%</b></span>
         <span>Backtest 1.5R: ${btText}</span>
       </div>
       <div class="acc-meter"><i style="width:${accPct}%;background:${barCol}"></i></div>
+      ${proHtml}
     `;
 
     $$('.flt-side-btn').forEach(b => b.classList.toggle('active', b.dataset.fside === state.entryFilterSide));
@@ -2568,14 +2659,18 @@
               if (arr[j].l <= tp1) { status = 'win'; break; }
             }
           }
+          const sess = getSessionNameUtc7(c.t);
+          const grade = (nearFvg && nearOb && sweepLike && rr >= 1.5) ? 'A+' : ((nearFvg || nearOb) && rr >= 1.5 ? 'A' : 'B');
           items.push({
             id: `bt_${sym}_${tf}_${c.t}`,
-            sym, tf,
+            sym, tf, setup,
             side: isLong ? 'long' : 'short',
             entry, sl, tp1,
             tpLabel: `${isLong ? 'BSL' : 'SSL'} (${TF_LBL[tf]})`,
             rr,
             status,
+            session: sess,
+            grade,
             time: c.t,
             source: 'auto'
           });
@@ -2687,7 +2782,7 @@
       const resLbl = s.status === 'win' ? `WIN +${(s.rr || 1.5).toFixed(1)}R` : (s.status === 'loss' ? 'LOSS -1.0R' : 'ĐANG MỞ');
       return `<div class="sh-row ${s.status}">
         <div class="sh-top">
-          <b>${symMeta(s.sym).label} · ${TF_LBL[s.tf]} <span class="${s.side === 'long' ? 'up' : 'down'}">${s.side === 'long' ? 'BUY' : 'SELL'}</span></b>
+          <b>${symMeta(s.sym).label} · ${TF_LBL[s.tf]} <span class="${s.side === 'long' ? 'up' : 'down'}">${s.side === 'long' ? 'BUY' : 'SELL'}</span>${s.grade ? `<span class="grade-badge ${s.grade === 'A+' ? 'ap' : (s.grade === 'A' ? 'a' : 'b')}">${s.grade}</span>` : ''}${s.session ? `<span class="sess-tag">${s.session}</span>` : ''}</b>
           <span class="sh-res ${s.status}">${resLbl}</span>
         </div>
         <div class="sh-meta">
@@ -2709,7 +2804,7 @@
       }
     }
   }
-  function saveAutoBots() { storage.set('t49_autopaper_v32', state.autoPaper); }
+  function saveAutoBots() { storage.set('t49_autopaper_v33', state.autoPaper); }
 
   function closeAutoBotOrder(sym, closePrice, reasonTag) {
     ensureAutoBots();
@@ -2810,7 +2905,10 @@
         <button class="btn-sec" style="width:100%;height:21px;font-size:10px" data-bot-close="${sym}">Đóng lệnh bot ngay</button>
       </div>` : `<div style="font-size:10.5px;color:var(--text-3);margin-bottom:4px">${bot.enabled ? 'Đang quét tín hiệu HỢP LỆ tự động…' : 'Bot đang tạm dừng.'}</div>`;
 
-      const histHtml = bot.hist.slice(0, 3).map(h =>
+      const bSt = calcPerfStats(bot.hist || []);
+      const totalPnl = +bSt.totalPnl.toFixed(2);
+      const pnlRowHtml = `<div class="bot-pnl-row"><div class="bot-pnl-box"><span>PnL (${tot}/100)</span><b class="${totalPnl >= 0 ? 'up' : 'down'}">${totalPnl >= 0 ? '+' : ''}$${totalPnl.toFixed(2)}</b></div><div class="bot-pnl-box"><span>PF / DD</span><b>${bSt.pf} / ${bSt.maxDd}%</b></div></div>`;
+      const histHtml = bot.hist.slice(0, 100).map(h =>
         `<div class="bot-hist-row"><span>${h.side.toUpperCase()} ${TF_LBL[h.tf]} · ${h.reason}</span><b class="${h.pnl >= 0 ? 'up' : 'down'} mono">${h.pnl >= 0 ? '+' : ''}$${h.pnl.toFixed(2)}</b></div>`
       ).join('');
 
@@ -2832,6 +2930,7 @@
           <div class="bot-stat"><span>PnL mở</span><b class="${unreal >= 0 ? 'up' : 'down'}">${unreal >= 0 ? '+' : ''}$${unreal.toFixed(1)}</b></div>
           <div class="bot-stat"><span>Winrate</span><b class="gold">${wr}% (${wins}/${tot})</b></div>
         </div>
+        ${pnlRowHtml}
         ${openHtml}
         ${histHtml ? `<div class="bot-hist">${histHtml}</div>` : ''}
       </div>`;
@@ -2941,7 +3040,7 @@
     let bal = 10000;
     const hist = [];
 
-    for (let i = 52; i < arr.length - 10; i += 4) {
+    for (let i = 52; i < arr.length - 10; i += 2) {
       const c = arr[i], p = arr[i - 1];
       if (!isTimeInSchedule(c.t, days, startHr, endHr)) continue;
       const atr = atrArr[i] || (c.c * 0.004);
@@ -2997,7 +3096,11 @@
       hist.unshift({ id: uid(), sym, tf, side: isLong ? 'long' : 'short', entry, sl, tp1, closePrice: closeP, pnl, reason, closeTime: c.t });
     }
     botObj.balance = bal;
-    botObj.hist = hist.slice(0, 60);
+    botObj.hist = hist.slice(0, 100);
+    const _st = calcPerfStats(botObj.hist);
+    botObj.totalPnl = +_st.totalPnl.toFixed(2);
+    botObj.pf = _st.pf;
+    botObj.maxDd = _st.maxDd;
     toast(`🤖 Quét quá khứ ${symMeta(sym).label}: ${hist.length} lệnh · Số dư $${bal.toFixed(2)}`);
   }
 
@@ -3632,7 +3735,21 @@
   $('#navZoomOut').addEventListener('click', () => { state.viewCount = Math.min(getActiveCandles().length, Math.round(state.viewCount * 1.25)); renderChart(); });
   $('#navLeft').addEventListener('click', () => { state.viewOffset = Math.min(Math.max(0, getActiveCandles().length - 18), state.viewOffset + 10); renderChart(); });
   $('#navRight').addEventListener('click', () => { state.viewOffset = Math.max(0, state.viewOffset - 10); renderChart(); });
-  $('#navReset').addEventListener('click', () => { state.viewOffset = 0; state.pricePadScale = 1; renderChart(); });
+  $('#navReset').addEventListener('click', () => {
+    state.viewCount = 110;
+    state.viewOffset = 0;
+    state.pricePadScale = 1;
+    state.scalePct = false;
+    state.scaleLog = false;
+    state.scaleAuto = true;
+    $('#btnScalePct')?.classList.remove('active');
+    $('#btnScaleLog')?.classList.remove('active');
+    $('#btnScaleAuto')?.classList.add('active');
+    $$('.range-btn').forEach(x => x.classList.toggle('active', +x.dataset.bars === 110));
+    syncCanvasSliders(getActiveCandles().length);
+    renderChart();
+    toast('Đã khôi phục kích thước biểu đồ mặc định (110 nến)');
+  });
 
   $$('.range-btn').forEach(b => b.addEventListener('click', () => {
     state.viewCount = +b.dataset.bars;

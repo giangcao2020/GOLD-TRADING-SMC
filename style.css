@@ -1754,3 +1754,83 @@
     font-weight: 700;
     cursor: pointer;
   }
+
+  /* V1.0 Fix Vertical Zoom Rail: tuck neatly into right price column margin, never cover candles */
+  .canvas-zoom-rail {
+    right: 3px !important;
+    padding: 5px 2px !important;
+    gap: 4px !important;
+    background: rgba(19, 35, 42, 0.58) !important;
+    border-color: rgba(255,255,255,0.16) !important;
+  }
+  .canvas-zoom-rail .zr-lbl { font-size: 9.5px !important; }
+  .canvas-zoom-rail .zr-range {
+    width: 18px !important;
+    height: 155px !important;
+  }
+  .canvas-zoom-rail .zr-val { font-size: 8.5px !important; }
+  @media (max-width: 900px) {
+    .canvas-zoom-rail {
+      right: 2px !important;
+      padding: 4px 1px !important;
+      gap: 3px !important;
+    }
+    .canvas-zoom-rail .zr-range {
+      width: 16px !important;
+      height: 130px !important;
+    }
+  }
+
+  /* V1.0 Setup Quality Grade & Session Badges */
+  .grade-badge {
+    display: inline-block;
+    font-size: 9px;
+    font-weight: 900;
+    padding: 1px 5px;
+    border-radius: 4px;
+    margin-left: 3px;
+    letter-spacing: 0.02em;
+  }
+  .grade-badge.ap { background: var(--up); color: #fff; }
+  .grade-badge.a  { background: var(--gold); color: #fff; }
+  .grade-badge.b  { background: var(--bg-4); color: var(--text-3); }
+  .sess-tag {
+    font-size: 8.8px;
+    font-weight: 700;
+    color: var(--text-3);
+    margin-left: 3px;
+  }
+  .pro-metrics {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 4px;
+    margin: 5px 0 6px;
+  }
+  .pro-m {
+    background: var(--bg-2);
+    border: 1px solid var(--line);
+    border-radius: 5px;
+    padding: 4px 3px;
+    text-align: center;
+  }
+  .pro-m span { display: block; font-size: 8.8px; color: var(--text-3); }
+  .pro-m b { font-size: 10.5px; font-variant-numeric: tabular-nums; }
+  .bot-pnl-row {
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+    gap: 4px;
+    margin-bottom: 5px;
+    font-size: 10px;
+  }
+  .bot-pnl-box {
+    background: var(--bg-2);
+    border: 1px solid var(--line);
+    border-radius: 5px;
+    padding: 3px 6px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }
+  .bot-pnl-box span { color: var(--text-3); }
+  .bot-pnl-box b { font-variant-numeric: tabular-nums; }
+  .bot-hist { max-height: 140px !important; }

@@ -3,8 +3,8 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-<title>49Trading Pro v3.0 — SMC (All TF · 1000 Nến · Auto Bot Lịch Tuần)</title>
-<link rel="stylesheet" href="style.css?v=32" />
+<title>XAUUSD SMC PRO V1.0 — OANDA:XAUUSD · D1/H4/M15</title>
+<link rel="stylesheet" href="style.css?v=33" />
 </head>
 <body>
 <div id="app" class="hide-draw-bar">
@@ -12,7 +12,7 @@
   <header class="topbar">
     <div class="brand">
       <div class="brand-badge">49</div>
-      <span>49Trading</span><span style="font-size:9.5px;font-weight:700;color:var(--gold);background:var(--gold-soft);padding:1px 5px;border-radius:4px">v3.2</span>
+      <span>XAUUSD SMC PRO</span><span style="font-size:9.5px;font-weight:700;color:var(--gold);background:var(--gold-soft);padding:1px 5px;border-radius:4px">V1.0</span>
     </div>
     <div class="sep"></div>
 
@@ -171,7 +171,7 @@
       <div id="tvWidgetBox"></div>
     </div>
     <div class="chart-hud">
-      <span class="hud-sym" id="hudSym">PAXGUSDT · 1H</span>
+      <span class="hud-sym" id="hudSym">OANDA:XAUUSD · 1H</span>
       <span class="hud-ohlc" id="hudOhlc">Đang nạp dữ liệu…</span>
       <div class="hud-ind" id="hudInd"></div>
     </div>
@@ -210,7 +210,7 @@
         <button class="nav-btn" id="navZoomIn" title="Phóng to">+</button>
         <button class="nav-btn" id="navLeft" title="Lùi về trước">‹</button>
         <button class="nav-btn" id="navRight" title="Tiến về sau">›</button>
-        <button class="nav-btn" id="navReset" title="Đưa về nến mới nhất"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg></button>
+        <button class="nav-btn" id="navReset" title="Khôi phục kích thước mặc định & về nến mới nhất"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg></button>
       </div>
     </div>
 
@@ -293,7 +293,7 @@
 
         <div class="card">
           <div class="card-hd">
-            <span>MTF · <span id="mtfSym">PAXGUSDT</span></span>
+            <span>MTF · <span id="mtfSym">XAUUSD</span></span>
             <span id="mtfStatus" style="color:var(--gold)">--</span>
           </div>
           <div class="mtf-grid" id="mtfGrid"></div>
@@ -411,9 +411,9 @@
         </div>
 
         <div class="card">
-          <div class="card-hd"><span>Đặt lệnh nhanh (Risk 1%)</span><span id="ptSym" class="gold">PAXGUSDT</span></div>
+          <div class="card-hd"><span>Đặt lệnh nhanh (Risk 0.5%)</span><span id="ptSym" class="gold">XAUUSD</span></div>
           <div class="form-grid">
-            <div class="field"><label>Vốn tính rủi ro ($)</label><input id="ptRiskPct" type="number" step="0.25" value="1" min="0.1" max="10" /></div>
+            <div class="field"><label>Vốn tính rủi ro ($)</label><input id="ptRiskPct" type="number" step="0.25" value="0.5" min="0.1" max="10" /></div>
             <div class="field"><label>Entry</label><input id="ptEntry" type="number" step="any" /></div>
             <div class="field"><label>Stop Loss (SL)</label><input id="ptSl" type="number" step="any" /></div>
             <div class="field"><label>Take Profit (TP)</label><input id="ptTp" type="number" step="any" /></div>
@@ -624,6 +624,6 @@
 
 <div id="toast"></div>
 
-<script src="app.js?v=32"></script>
+<script src="app.js?v=33"></script>
 </body>
 </html>
