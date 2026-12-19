@@ -4,7 +4,7 @@
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
 <title>XAUUSD SMC PRO V1.0 — OANDA:XAUUSD · D1/H4/M15</title>
-<link rel="stylesheet" href="style.css?v=35" />
+<link rel="stylesheet" href="style.css?v=36" />
 </head>
 <body>
 <div id="app" class="hide-draw-bar">
@@ -12,7 +12,7 @@
   <header class="topbar">
     <div class="brand">
       <div class="brand-badge">49</div>
-      <span>XAUUSD SMC PRO</span><span style="font-size:9.5px;font-weight:700;color:var(--gold);background:var(--gold-soft);padding:1px 5px;border-radius:4px">V1.2</span>
+      <span>XAUUSD SMC PRO</span><span style="font-size:9.5px;font-weight:700;color:var(--gold);background:var(--gold-soft);padding:1px 5px;border-radius:4px">V1.3</span>
     </div>
     <div class="sep"></div>
 
@@ -33,7 +33,7 @@
     <button class="tb-btn tf-btn" data-tf="1d">D</button>
     <select class="tf-select" id="topTfSelect" title="Chọn tất cả khung thời gian">
       <option value="1m">1m</option><option value="3m">3m</option><option value="5m">5m</option>
-      <option value="15m">15m</option><option value="30m">30m</option><option value="1h" selected>1H</option>
+      <option value="15m">15m</option><option value="30m">30m</option><option value="45m">45m</option><option value="1h" selected>1H</option>
       <option value="2h">2H</option><option value="4h">4H</option><option value="6h">6H</option>
       <option value="8h">8H</option><option value="12h">12H</option><option value="1d">1D</option>
       <option value="3d">3D</option><option value="1w">1W</option><option value="1M">1M</option>
@@ -149,7 +149,7 @@
         <button class="canvas-tf-btn tf-btn" data-tf="1d">D</button>
         <select class="canvas-tf-select" id="canvasTfSelect" title="Chọn tất cả khung thời gian">
           <option value="1m">1m</option><option value="3m">3m</option><option value="5m">5m</option>
-          <option value="15m">15m</option><option value="30m">30m</option><option value="1h" selected>1H</option>
+          <option value="15m">15m</option><option value="30m">30m</option><option value="45m">45m</option><option value="1h" selected>1H</option>
           <option value="2h">2H</option><option value="4h">4H</option><option value="6h">6H</option>
           <option value="8h">8H</option><option value="12h">12H</option><option value="1d">1D</option>
           <option value="3d">3D</option><option value="1w">1W</option><option value="1M">1M</option>
@@ -248,7 +248,7 @@
             <span id="smcAccBadge" class="acc-pill">--%</span>
           </div>
           <div class="setup-report-tabs">
-            <button class="setup-rep-btn" data-srep="h1">Báo cáo H1 (H1→M15→M5)</button>
+            <button class="setup-rep-btn" data-srep="h1">Báo cáo H2 (H2→M45→M15)</button>
             <button class="setup-rep-btn active" data-srep="h4">Báo cáo H4 (D1→H4→M15)</button>
           </div>
           <div id="smcFilterSummary"></div>
@@ -313,7 +313,7 @@
             <span id="shWinBadge" class="acc-pill">--% WR</span>
           </div>
           <div class="setup-report-tabs" style="margin-bottom:5px">
-            <button class="sh-setup-btn" data-shsetup="h1">Setup H1 (M15/M5)</button>
+            <button class="sh-setup-btn" data-shsetup="h1">Setup H2 (M45/M15)</button>
             <button class="sh-setup-btn active" data-shsetup="h4">Setup H4 (D1/H4/M15)</button>
           </div>
           <div class="sh-sym-tabs" id="shSymTabs">
@@ -371,7 +371,7 @@
             <div class="field">
               <label>Khung thời gian</label>
               <select id="nbTf">
-                <option value="5m">5m</option><option value="15m" selected>15m</option><option value="30m">30m</option>
+                <option value="5m">5m</option><option value="15m" selected>15m</option><option value="30m">30m</option><option value="45m">45m</option>
                 <option value="1h">1H</option><option value="2h">2H</option><option value="4h">4H</option>
               </select>
             </div>
@@ -382,7 +382,7 @@
               <label>Setup giao dịch</label>
               <select id="nbSetup">
                 <option value="h4" selected>D1 → H4 → M15</option>
-                <option value="h1">H1 → M15 → M5</option>
+                <option value="h1">H2 → M45 → M15</option>
               </select>
             </div>
             <div class="field"><label>Tên Bot (tuỳ chọn)</label><input id="nbName" type="text" placeholder="Bot Phiên Âu..." /></div>
@@ -624,6 +624,6 @@
 
 <div id="toast"></div>
 
-<script src="app.js?v=35"></script>
+<script src="app.js?v=36"></script>
 </body>
 </html>

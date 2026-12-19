@@ -14,7 +14,7 @@
     '1d': 86400000, '3d': 259200000, '1w': 604800000, '1M': 2592000000
   };
   const TF_LBL = {
-    '1m': '1m', '3m': '3m', '5m': '5m', '15m': '15m', '30m': '30m',
+    '1m': '1m', '3m': '3m', '5m': '5m', '15m': '15m', '30m': '30m', '45m': '45m',
     '1h': '1H', '2h': '2H', '4h': '4H', '6h': '6H', '8h': '8H', '12h': '12H',
     '1d': '1D', '3d': '3D', '1w': '1W', '1M': '1M'
   };
@@ -82,11 +82,11 @@
     drag: null,
     replay: { active: false, idx: 0, playing: false, timer: null },
     paper: storage.get('t49_paper', { balance: 10000, open: [], hist: [] }),
-    autoPaper: storage.get('t49_autopaper_v35', {
+    autoPaper: storage.get('t49_autopaper_v36', {
       PAXGUSDT: { enabled: true, setup: 'h4', balance: 10000, riskPct: 1, open: null, hist: [], lastBarT: 0 },
       BTCUSDT:  { enabled: true, setup: 'h4', balance: 10000, riskPct: 1, open: null, hist: [], lastBarT: 0 }
     }),
-    sigHistory: storage.get('t49_sig_hist_v35', []),
+    sigHistory: storage.get('t49_sig_hist_v36', []),
     shFilter: 'all',
     shSym: 'PAXGUSDT',
     customBots: storage.get('t49_custom_bots_v30', []),
@@ -297,7 +297,39 @@
     return out;
   }
 
+  function build45mFrom15m(m15) {
+    if (!Array.isArray(m15) || m15.length < 3) return [];
+    const out = [];
+    for (let i = 0; i + 2 < m15.length; i += 3) {
+      const g = m15.slice(i, i + 3);
+      out.push({
+        t: g[0].t,
+        o: g[0].o,
+        h: Math.max(g[0].h, g[1].h, g[2].h),
+        l: Math.min(g[0].l, g[1].l, g[2].l),
+        c: g[2].c,
+        v: g[0].v + g[1].v + g[2].v
+      });
+    }
+    return out;
+  }
+
   async function fetchKlines(sym, tf, limit = 1000) {
+    if (tf === '45m') {
+      const m15Key = keyOf(sym, '15m');
+      if (!state.candles[m15Key] || state.candles[m15Key].length < 90) {
+        await fetchKlines(sym, '15m', Math.min(1000, Math.max(450, limit * 3)));
+      }
+      const m15 = state.candles[m15Key] || [];
+      const syn = build45mFrom15m(m15);
+      const k45 = keyOf(sym, '45m');
+      if (syn.length) {
+        state.candles[k45] = syn;
+        state.isLive[k45] = Boolean(state.isLive[m15Key]);
+        return true;
+      }
+      return false;
+    }
     const k = keyOf(sym, tf);
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), 5500);
@@ -314,6 +346,13 @@
       }
       state.candles[k] = arr;
       state.isLive[k] = true;
+      if (tf === '15m') {
+        const syn45 = build45mFrom15m(arr);
+        if (syn45.length) {
+          state.candles[keyOf(sym, '45m')] = syn45;
+          state.isLive[keyOf(sym, '45m')] = true;
+        }
+      }
       updateTickerFromCandles(sym, arr);
       return true;
     } catch {
@@ -395,6 +434,7 @@
       fetchKlines(state.sym, '5m', 500),
       fetchKlines(state.sym, '15m', 1000),
       fetchKlines(state.sym, '1h', 1000),
+      fetchKlines(state.sym, '2h', 500),
       fetchKlines(state.sym, '4h', 500),
       fetchKlines(state.sym, '1d', 300),
       fetchSpotXau()
@@ -408,7 +448,7 @@
   async function scanAllSignals() {
     const jobs = [];
     for (const s of SYMBOLS) {
-      for (const tf of ['5m', '15m', '1h', '4h']) {
+      for (const tf of ['5m', '15m', '1h', '2h', '4h']) {
         jobs.push(fetchKlines(s.id, tf, 500));
       }
       jobs.push(fetchKlines(s.id, '1d', 250));
@@ -947,26 +987,27 @@
     return { winRate: total >= 3 ? Math.round((wins / total) * 100) : null, wins, total };
   }
 
-  // Dedicated SMC H1 -> M15 -> M5 Entry Filter (exact 7-criteria matrix + 6-step checklist + %)
+  // Dedicated SMC H2 -> M45 -> M15 Entry Filter (exact 7-criteria matrix + 10-step checklist + %)
   function evaluateSmcEntryFilter(sym = state.sym) {
-    const h1 = state.candles[keyOf(sym, '1h')] || state.candles[keyOf(sym, state.tf)] || [];
-    const m15 = state.candles[keyOf(sym, '15m')] || state.candles[keyOf(sym, state.tf)] || [];
-    const m5 = state.candles[keyOf(sym, '5m')] || state.candles[keyOf(sym, '15m')] || [];
-    if (h1.length < 25 && m15.length < 25) return null;
+    const rawM15 = state.candles[keyOf(sym, '15m')] || state.candles[keyOf(sym, state.tf)] || [];
+    const h1 = state.candles[keyOf(sym, '2h')] || state.candles[keyOf(sym, '1h')] || state.candles[keyOf(sym, state.tf)] || [];
+    const m15 = state.candles[keyOf(sym, '45m')] || build45mFrom15m(rawM15) || rawM15;
+    const m5 = rawM15;
+    if (h1.length < 20 && m15.length < 20 && m5.length < 25) return null;
 
     const h1Bias = getBias(h1);
     const h1Struct = detectStructure(h1, state.cfg?.swingLen || 5);
     const h1Obs = detectOBs(h1, 1.1, 4);
-    const h1Last = h1[h1.length - 1]?.c || 0;
-    const h1Atr = (calcATR(h1, 14).slice(-1)[0]) || h1Last * 0.006;
+    const h1Last = h1[h1.length - 1]?.c || m5[m5.length - 1]?.c || 0;
+    const h1Atr = (calcATR(h1, 14).slice(-1)[0]) || h1Last * 0.008;
 
     const inBearSupply = h1Obs.some(o => o.type === 'bear' && h1Last >= o.bot - h1Atr * 0.6 && h1Last <= o.top + h1Atr * 0.6);
     const inBullDemand = h1Obs.some(o => o.type === 'bull' && h1Last >= o.bot - h1Atr * 0.6 && h1Last <= o.top + h1Atr * 0.6);
     const h1BearOk = h1Bias === 'dn' || h1Struct.lastBias === 'dn' || inBearSupply;
     const h1BullOk = h1Bias === 'up' || h1Struct.lastBias === 'up' || inBullDemand;
 
-    const m15Liq = detectLiquidity(m15, state.cfg?.swingLen || 5);
-    const m15Sweeps = detectLiquiditySweeps(m15, m15Liq, 40);
+    const m15Liq = detectLiquidity(m15.length >= 25 ? m15 : m5, state.cfg?.swingLen || 5);
+    const m15Sweeps = detectLiquiditySweeps(m15.length >= 25 ? m15 : m5, m15Liq, 40);
     const m15SweepBsl = Boolean(m15Sweeps.recentBsl);
     const m15SweepSsl = Boolean(m15Sweeps.recentSsl);
 
@@ -980,7 +1021,7 @@
     const m5Fvgs = detectFVGs(m5);
     const m5Obs = detectOBs(m5, 1.05, 5);
     const m5Last = m5[m5.length - 1]?.c || h1Last;
-    const m5Atr = (calcATR(m5, 14).slice(-1)[0]) || m5Last * 0.003;
+    const m5Atr = (calcATR(m5, 14).slice(-1)[0]) || m5Last * 0.004;
 
     const bullFvg = m5Fvgs.slice().reverse().find(f => f.type === 'bull');
     const bearFvg = m5Fvgs.slice().reverse().find(f => f.type === 'bear');
@@ -1036,18 +1077,18 @@
     const h1ObsFvg = (isBuy) => isBuy
       ? (inBullDemand || h1Obs.some(o => o.type === 'bull') || detectFVGs(h1).some(f => f.type === 'bull'))
       : (inBearSupply || h1Obs.some(o => o.type === 'bear') || detectFVGs(h1).some(f => f.type === 'bear'));
-    const sigM5 = evaluateSignal(sym, '5m') || evaluateSignal(sym, '15m');
+    const sigM5 = evaluateSignal(sym, '15m') || evaluateSignal(sym, '45m');
     const rrOkH1 = sigM5 ? (sigM5.rr2 >= 2.0 || sigM5.rr1 >= 1.8) : false;
 
     const makeH1Checklist10 = (isBuy) => [
-      { text: '1. H1 đã xác định xu hướng chính.', ok: isBuy ? h1BullOk : h1BearOk, detail: isBuy ? (inBullDemand ? 'Demand/OB+ H1' : `H1 ${h1Bias.toUpperCase()}`) : (inBearSupply ? 'Supply/OB- H1' : `H1 ${h1Bias.toUpperCase()}`) },
-      { text: '2. M15 có cấu trúc rõ ràng.', ok: Boolean(m15Struct.lastEvent), detail: m15Struct.lastEvent ? `${m15Struct.lastEvent.tag} ${m15Struct.lastEvent.dir === 'up' ? '↑' : '↓'}` : 'Đang tích luỹ' },
+      { text: '1. H2 đã xác định xu hướng chính.', ok: isBuy ? h1BullOk : h1BearOk, detail: isBuy ? (inBullDemand ? 'Demand/OB+ H2' : `H2 ${h1Bias.toUpperCase()}`) : (inBearSupply ? 'Supply/OB- H2' : `H2 ${h1Bias.toUpperCase()}`) },
+      { text: '2. M45 có cấu trúc rõ ràng.', ok: Boolean(m15Struct.lastEvent), detail: m15Struct.lastEvent ? `${m15Struct.lastEvent.tag} ${m15Struct.lastEvent.dir === 'up' ? '↑' : '↓'}` : 'Đang tích luỹ' },
       { text: '3. Giá về vùng Fibonacci 0.618–0.705 (tuỳ chọn).', ok: isBuy ? fibBuyOk : fibSellOk, optional: true, detail: isBuy ? `${fmtP(fibBuyLo, sym)}–${fmtP(fibBuyHi, sym)}` : `${fmtP(fibSellLo, sym)}–${fmtP(fibSellHi, sym)}` },
-      { text: '4. Có OB hoặc FVG H1/M15 hợp lưu.', ok: h1ObsFvg(isBuy), detail: h1ObsFvg(isBuy) ? 'Đã hợp lưu vùng H1' : 'Chưa trùng vùng' },
-      { text: '5. M15 đã quét thanh khoản (Sweep, tuỳ chọn).', ok: isBuy ? m15SweepSsl : m15SweepBsl, optional: true, detail: isBuy ? (m15Sweeps.recentSsl?.label || 'Chưa quét SSL') : (m15Sweeps.recentBsl?.label || 'Chưa quét BSL') },
-      { text: '6. M5 đã xác nhận MSS/CHoCH.', ok: isBuy ? (m5BullChoch || m5BullMss) : (m5BearChoch || m5BearMss), detail: isBuy ? (m5BullChoch ? 'Bullish CHoCH/MSS' : (m5BullMss ? 'Bullish BOS' : 'Chưa phá')) : (m5BearChoch ? 'Bearish CHoCH/MSS' : (m5BearMss ? 'Bearish BOS' : 'Chưa phá')) },
-      { text: '7. Có FVG hoặc OB M5 tìm Entry.', ok: isBuy ? Boolean(bullFvg || bullOb) : Boolean(bearFvg || bearOb), detail: isBuy ? (bullFvg ? 'FVG+' : (bullOb ? 'OB+' : 'Chưa có')) : (bearFvg ? 'FVG-' : (bearOb ? 'OB-' : 'Chưa có')) },
-      { text: '8. Giá đã retest vùng Entry.', ok: isBuy ? nearBullZone : nearBearZone, detail: (isBuy ? nearBullZone : nearBearZone) ? 'Đang retest vùng M5' : 'Chờ giá hồi' },
+      { text: '4. Có OB hoặc FVG H2/M45 hợp lưu.', ok: h1ObsFvg(isBuy), detail: h1ObsFvg(isBuy) ? 'Đã hợp lưu vùng H2' : 'Chưa trùng vùng' },
+      { text: '5. M45 đã quét thanh khoản (Sweep, tuỳ chọn).', ok: isBuy ? m15SweepSsl : m15SweepBsl, optional: true, detail: isBuy ? (m15Sweeps.recentSsl?.label || 'Chưa quét SSL') : (m15Sweeps.recentBsl?.label || 'Chưa quét BSL') },
+      { text: '6. M15 đã xác nhận MSS/CHoCH.', ok: isBuy ? (m5BullChoch || m5BullMss) : (m5BearChoch || m5BearMss), detail: isBuy ? (m5BullChoch ? 'Bullish CHoCH/MSS' : (m5BullMss ? 'Bullish BOS' : 'Chưa phá')) : (m5BearChoch ? 'Bearish CHoCH/MSS' : (m5BearMss ? 'Bearish BOS' : 'Chưa phá')) },
+      { text: '7. Có FVG hoặc OB M15 tìm Entry.', ok: isBuy ? Boolean(bullFvg || bullOb) : Boolean(bearFvg || bearOb), detail: isBuy ? (bullFvg ? 'FVG+' : (bullOb ? 'OB+' : 'Chưa có')) : (bearFvg ? 'FVG-' : (bearOb ? 'OB-' : 'Chưa có')) },
+      { text: '8. Giá đã retest vùng Entry.', ok: isBuy ? nearBullZone : nearBearZone, detail: (isBuy ? nearBullZone : nearBearZone) ? 'Đang retest vùng M15' : 'Chờ giá hồi' },
       { text: '9. Đã xác định SL & TP (BSL/SSL).', ok: Boolean(sigM5), detail: sigM5 ? `SL ${fmtP(sigM5.sl, sym)} · TP ${fmtP(sigM5.tp1, sym)}` : '—' },
       { text: '10. Risk/Reward đạt tối thiểu 1:2 (tuỳ chọn).', ok: rrOkH1, optional: true, detail: sigM5 ? `TP1 ${sigM5.rr1.toFixed(1)}R · TP2 ${sigM5.rr2.toFixed(1)}R` : '—' }
     ];
@@ -2389,7 +2430,7 @@
     const stBox = $('#smcStepsBox');
     const titleEl = $('#smcFilterTitle');
     if (!flt || !badge || !sumBox || !mxBox || !stBox) return;
-    if (titleEl) titleEl.textContent = isH4 ? 'Báo cáo SMC H4 (D1 → H4 → M15)' : 'Báo cáo SMC H1 (H1 → M15 → M5)';
+    if (titleEl) titleEl.textContent = isH4 ? 'Báo cáo SMC H4 (D1 → H4 → M15)' : 'Báo cáo SMC H2 (H2 → M45 → M15)';
     $$('.setup-rep-btn').forEach(b => b.classList.toggle('active', b.dataset.srep === state.activeSetupReport));
 
     const viewSide = state.entryFilterSide === 'auto' ? flt.bestSide : state.entryFilterSide;
@@ -2459,7 +2500,7 @@
     mxBox.innerHTML = matrixHtml;
 
     const coreBadge = coreOk ? ' <span class="chk-ok" style="font-size:10px">· ĐỦ ĐK VÀO LỆNH (cho phép bỏ qua 3, 5, 10)</span>' : ' <span style="color:var(--text-3);font-size:10px">· Cho phép bỏ qua mục 3, 5, 10</span>';
-    stBox.innerHTML = `<div class="liq-cat-title">Checklist 10 bước ${isBuy ? 'BUY' : 'SELL'} (${isH4 ? 'D1 → H4 → M15' : 'H1 → M15 → M5'})${coreBadge}</div><div class="smc-steps">` +
+    stBox.innerHTML = `<div class="liq-cat-title">Checklist 10 bước ${isBuy ? 'BUY' : 'SELL'} (${isH4 ? 'D1 → H4 → M15' : 'H2 → M45 → M15'})${coreBadge}</div><div class="smc-steps">` +
       steps.map((s, idx) => `<div class="smc-step-row ${s.ok ? 'ok' : (s.optional ? 'wait' : 'no')}">
         <span>${s.text}<small>${s.detail}</small></span>
         <span class="${s.ok ? 'chk-ok' : 'chk-no'}">${s.ok ? '✓' : (s.optional ? '○' : '×')}</span>
@@ -2470,11 +2511,11 @@
     if (modalWrap) {
       modalWrap.innerHTML = `<div class="card" style="margin:0">
         <div class="card-hd">
-          <span>${isH4 ? 'Báo cáo H4 (D1→H4→M15)' : 'Báo cáo H1 (H1→M15→M5)'} · ${symMeta().label}</span>
+          <span>${isH4 ? 'Báo cáo H4 (D1→H4→M15)' : 'Báo cáo H2 (H2→M45→M15)'} · ${symMeta().label}</span>
           <span class="acc-pill ${accCls}">BUY ${flt.buyPct}% · SELL ${flt.sellPct}%</span>
         </div>
         <div class="setup-report-tabs" style="margin-bottom:6px">
-          <button class="setup-rep-btn ${!isH4 ? 'active' : ''}" data-mrep="h1">Báo cáo H1 (H1→M15→M5)</button>
+          <button class="setup-rep-btn ${!isH4 ? 'active' : ''}" data-mrep="h1">Báo cáo H2 (H2→M45→M15)</button>
           <button class="setup-rep-btn ${isH4 ? 'active' : ''}" data-mrep="h4">Báo cáo H4 (D1→H4→M15)</button>
         </div>
         ${matrixHtml}
@@ -2633,7 +2674,7 @@
   // ==================== SIGNAL HISTORY (100 GẦN NHẤT) ====================
   function buildRecentSignalHistoryForSym(sym, limit = 100, setup = 'h4') {
     const items = [];
-    const tfs = setup === 'h1' ? ['5m', '15m', '1h'] : ['15m', '4h', '1d'];
+    const tfs = setup === 'h1' ? ['15m', '45m', '2h'] : ['15m', '4h', '1d'];
     // 1. Live logged signals for this specific symbol & setup
     for (const s of (state.sigHistory || [])) {
       if (s.sym === sym && (!s.setup || s.setup === setup)) items.push({ ...s });
@@ -2761,7 +2802,7 @@
       source: 'live'
     });
     if (state.sigHistory.length > 100) state.sigHistory.length = 100;
-    storage.set('t49_sig_hist_v35', state.sigHistory);
+    storage.set('t49_sig_hist_v36', state.sigHistory);
   }
 
   function updateLiveSignalHistoryOutcomes() {
@@ -2779,7 +2820,7 @@
         else if (cur <= s.tp1) { s.status = 'win'; changed = true; }
       }
     }
-    if (changed) storage.set('t49_sig_hist_v35', state.sigHistory);
+    if (changed) storage.set('t49_sig_hist_v36', state.sigHistory);
   }
 
   function renderSignalHistoryCard() {
@@ -2862,7 +2903,7 @@
       }
     }
   }
-  function saveAutoBots() { storage.set('t49_autopaper_v35', state.autoPaper); }
+  function saveAutoBots() { storage.set('t49_autopaper_v36', state.autoPaper); }
 
   function closeAutoBotOrder(sym, closePrice, reasonTag) {
     ensureAutoBots();
@@ -2956,19 +2997,38 @@
       const wr = tot ? Math.round((wins / tot) * 100) : 0;
       const openHtml = bot.open ? `<div class="bot-open">
         <div style="display:flex;justify-content:space-between;align-items:center">
-          <b><span class="${bot.open.side === 'long' ? 'up' : 'down'}">${bot.open.side.toUpperCase()}</span> ${TF_LBL[bot.open.tf]} <small style="color:var(--text-3)">(${bot.open.lot.toFixed(2)} lot)</small></b>
+          <b><span class="bot-open-badge">ĐANG MỞ</span><span class="${bot.open.side === 'long' ? 'up' : 'down'}">${bot.open.side.toUpperCase()}</span> ${TF_LBL[bot.open.tf] || bot.open.tf} <small style="color:var(--text-3)">(${bot.open.lot.toFixed(2)} lot)</small></b>
           <b class="${unreal >= 0 ? 'up' : 'down'} mono">${unreal >= 0 ? '+' : ''}$${unreal.toFixed(2)}</b>
         </div>
-        <div style="font-size:9.8px;color:var(--text-3);margin:2px 0">E ${fmtP(bot.open.entry, sym)} · SL ${fmtP(bot.open.sl, sym)} · TP1 ${fmtP(bot.open.tp1, sym)}</div>
+        <div style="font-size:9.8px;color:var(--text-2);margin:2px 0">Entry <b>${fmtP(bot.open.entry, sym)}</b> · SL <b class="down">${fmtP(bot.open.sl, sym)}</b> · TP <b class="up">${fmtP(bot.open.tp1, sym)}</b></div>
         <div style="font-size:9.4px;color:var(--text-3);margin-bottom:3px">🕒 Vào lệnh: ${fmtTimeUtc7(bot.open.openTime || bot.open.barT)}</div>
         <button class="btn-sec" style="width:100%;height:21px;font-size:10px" data-bot-close="${sym}">Đóng lệnh bot ngay</button>
-      </div>` : `<div style="font-size:10.5px;color:var(--text-3);margin-bottom:4px">${bot.enabled ? 'Đang quét tín hiệu HỢP LỆ tự động…' : 'Bot đang tạm dừng.'}</div>`;
+      </div>` : `<div style="font-size:10.2px;color:var(--text-3);margin-bottom:4px">${bot.enabled ? 'Chưa có lệnh đang mở — đang quét tín hiệu HỢP LỆ…' : 'Bot đang tạm dừng.'}</div>`;
 
       const bSt = calcPerfStats(bot.hist || []);
       const totalPnl = +bSt.totalPnl.toFixed(2);
       const pnlRowHtml = `<div class="bot-pnl-row"><div class="bot-pnl-box"><span>PnL (${tot}/100)</span><b class="${totalPnl >= 0 ? 'up' : 'down'}">${totalPnl >= 0 ? '+' : ''}$${totalPnl.toFixed(2)}</b></div><div class="bot-pnl-box"><span>PF / DD</span><b>${bSt.pf} / ${bSt.maxDd}%</b></div></div>`;
-      const histHtml = bot.hist.slice(0, 100).map(h =>
-        `<div class="bot-hist-row"><span>${h.side.toUpperCase()} ${TF_LBL[h.tf]} · ${h.reason}<br><small style="color:var(--text-3);font-size:9px">🕒 ${fmtTimeUtc7(h.openTime || h.closeTime)}</small></span><b class="${h.pnl >= 0 ? 'up' : 'down'} mono">${h.pnl >= 0 ? '+' : ''}$${h.pnl.toFixed(2)}</b></div>`
+      const histOpenRow = bot.open ? `<div class="bot-hist-item expanded" data-bhist-toggle>
+        <div class="bot-hist-row"><span><span class="bot-open-badge">MỞ</span>${bot.open.side.toUpperCase()} ${TF_LBL[bot.open.tf] || bot.open.tf}<br><small style="color:var(--text-3);font-size:9px">🕒 ${fmtTimeUtc7(bot.open.openTime || bot.open.barT)}</small></span><b class="${unreal >= 0 ? 'up' : 'down'} mono">${unreal >= 0 ? '+' : ''}$${unreal.toFixed(2)}</b></div>
+        <div class="bot-hist-detail">
+          <span>Vào: <b>${fmtTimeUtc7(bot.open.openTime || bot.open.barT)}</b></span>
+          <span>Entry: <b>${fmtP(bot.open.entry, sym)}</b></span>
+          <span>SL: <b class="down">${fmtP(bot.open.sl, sym)}</b></span>
+          <span>TP1: <b class="up">${fmtP(bot.open.tp1, sym)}</b></span>
+        </div>
+      </div>` : '';
+      const histHtml = histOpenRow + bot.hist.slice(0, 100).map(h =>
+        `<div class="bot-hist-item" data-bhist-toggle>
+          <div class="bot-hist-row"><span>${h.side.toUpperCase()} ${TF_LBL[h.tf] || h.tf} · ${h.reason} <small style="color:var(--text-3)">▾</small><br><small style="color:var(--text-3);font-size:9px">🕒 ${fmtTimeUtc7(h.openTime || h.closeTime)}</small></span><b class="${h.pnl >= 0 ? 'up' : 'down'} mono">${h.pnl >= 0 ? '+' : ''}$${h.pnl.toFixed(2)}</b></div>
+          <div class="bot-hist-detail">
+            <span>Vào: <b>${fmtTimeUtc7(h.openTime || h.closeTime)}</b></span>
+            <span>Đóng: <b>${fmtTimeUtc7(h.closeTime)}</b></span>
+            <span>Entry: <b>${fmtP(h.entry, h.sym || sym)}</b></span>
+            <span>SL: <b class="down">${fmtP(h.sl, h.sym || sym)}</b></span>
+            <span>TP: <b class="up">${fmtP(h.tp1, h.sym || sym)}</b></span>
+            <span>Giá đóng: <b>${fmtP(h.closePrice, h.sym || sym)}</b></span>
+          </div>
+        </div>`
       ).join('');
 
       return `<div class="bot-card ${bot.enabled ? '' : 'off'}">
@@ -2977,10 +3037,10 @@
           <div class="bot-actions">
             <select class="bot-setup-sel" data-bot-setup="${sym}" title="Chọn Setup cho Bot">
               <option value="h4" ${(bot.setup || 'h4') === 'h4' ? 'selected' : ''}>D1/H4/M15</option>
-              <option value="h1" ${bot.setup === 'h1' ? 'selected' : ''}>H1/M15/M5</option>
+              <option value="h1" ${bot.setup === 'h1' ? 'selected' : ''}>H2/M45/M15</option>
             </select>
             <button class="bot-toggle ${bot.enabled ? 'on' : ''}" data-bot-toggle="${sym}">${bot.enabled ? '● BẬT' : 'TẮT'}</button>
-            <button class="btn-sec" style="height:21px;font-size:9.5px;padding:0 6px" data-bot-scan="${sym}" data-bottf="${bot.setup === 'h1' ? '15m' : '4h'}" title="Quét tín hiệu quá khứ">Quét</button>
+            <button class="btn-sec" style="height:21px;font-size:9.5px;padding:0 6px" data-bot-scan="${sym}" data-bottf="${bot.setup === 'h1' ? '45m' : '4h'}" title="Quét tín hiệu quá khứ">Quét</button>
             <button class="btn-sec" style="height:21px;font-size:9.5px;padding:0 6px" data-bot-reset="${sym}" title="Đặt lại $10k">↺</button>
           </div>
         </div>
@@ -2999,7 +3059,7 @@
       const sym = sel.dataset.botSetup;
       const newSetup = e.target.value;
       state.autoPaper[sym].setup = newSetup;
-      const scanTf = newSetup === 'h1' ? '15m' : '4h';
+      const scanTf = newSetup === 'h1' ? '45m' : '4h';
       runBotBacktestPast(state.autoPaper[sym], sym, scanTf, [1,2,3,4,5], 7, 23, state.autoPaper[sym].riskPct || 1);
       saveAutoBots();
       renderAutoBots();
@@ -3055,7 +3115,7 @@
             <div class="bot-stat"><span>Số lệnh</span><b>${tot}</b></div>
             <div class="bot-stat"><span>Winrate</span><b class="gold">${wr}% (${wins}/${tot})</b></div>
           </div>
-          ${(cb.hist && cb.hist.length) ? `<div class="bot-hist">${cb.hist.slice(0, 3).map(h => `<div class="bot-hist-row"><span>${h.side.toUpperCase()} ${TF_LBL[h.tf]} · ${h.reason}<br><small style="color:var(--text-3);font-size:9px">🕒 ${fmtTimeUtc7(h.openTime || h.closeTime)}</small></span><b class="${h.pnl >= 0 ? 'up' : 'down'} mono">${h.pnl >= 0 ? '+' : ''}$${h.pnl.toFixed(2)}</b></div>`).join('')}</div>` : ''}
+          ${(cb.hist && cb.hist.length) ? `<div class="bot-hist">${cb.hist.slice(0, 20).map(h => `<div class="bot-hist-item" data-bhist-toggle><div class="bot-hist-row"><span>${h.side.toUpperCase()} ${TF_LBL[h.tf] || h.tf} · ${h.reason} <small style="color:var(--text-3)">▾</small><br><small style="color:var(--text-3);font-size:9px">🕒 ${fmtTimeUtc7(h.openTime || h.closeTime)}</small></span><b class="${h.pnl >= 0 ? 'up' : 'down'} mono">${h.pnl >= 0 ? '+' : ''}$${h.pnl.toFixed(2)}</b></div><div class="bot-hist-detail"><span>Vào: <b>${fmtTimeUtc7(h.openTime || h.closeTime)}</b></span><span>Entry: <b>${fmtP(h.entry, h.sym || cb.sym)}</b></span><span>SL: <b class="down">${fmtP(h.sl, h.sym || cb.sym)}</b></span><span>TP: <b class="up">${fmtP(h.tp1, h.sym || cb.sym)}</b></span></div></div>`).join('')}</div>` : ''}
         </div>`;
       }).join('');
 
@@ -3078,6 +3138,7 @@
         }
       }));
     }
+    $$('#autoBotsWrap [data-bhist-toggle]').forEach(el => el.addEventListener('click', () => el.classList.toggle('expanded')));
   }
 
   function isTimeInSchedule(tsMs, days, startHr, endHr) {
