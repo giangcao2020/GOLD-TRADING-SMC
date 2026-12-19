@@ -845,3 +845,82 @@
     .chart-nav { bottom: 44px; right: 66px; }
     .hide-mobile { display: none !important; }
   }
+
+  /* Fullscreen Mode (works on iPhone Safari + Desktop) */
+  #app.fullscreen-mode {
+    grid-template-rows: 0px 1fr 0px !important;
+    grid-template-columns: 0px 1fr 0px !important;
+    grid-template-areas: "main main main" !important;
+  }
+  #app.fullscreen-mode .topbar,
+  #app.fullscreen-mode .leftbar,
+  #app.fullscreen-mode .sidebar,
+  #app.fullscreen-mode .botbar {
+    display: none !important;
+  }
+  #app.fullscreen-mode .main-area {
+    position: fixed;
+    inset: 0;
+    z-index: 50;
+    width: 100vw;
+    height: 100dvh;
+  }
+  #btnExitFs {
+    display: none;
+    position: fixed;
+    top: 10px;
+    right: 12px;
+    z-index: 60;
+    height: 32px;
+    padding: 0 12px;
+    border-radius: 99px;
+    background: var(--gold);
+    color: #fff;
+    font-weight: 800;
+    font-size: 12px;
+    box-shadow: var(--shadow);
+  }
+  #app.fullscreen-mode #btnExitFs { display: inline-flex; }
+
+  /* Active drawing tool hint banner */
+  #drawHint {
+    position: absolute;
+    top: 44px;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 8;
+    background: rgba(19, 35, 42, 0.92);
+    color: #fff;
+    padding: 5px 12px;
+    border-radius: 99px;
+    font-size: 11.5px;
+    font-weight: 600;
+    display: none;
+    align-items: center;
+    gap: 8px;
+    box-shadow: var(--shadow);
+    max-width: 92%;
+    white-space: nowrap;
+  }
+  #drawHint.show { display: flex; }
+  #drawHint button {
+    color: #f0c75e;
+    font-weight: 800;
+    font-size: 11px;
+    padding: 0 4px;
+  }
+
+  /* Clearer action hint inside Signal Card */
+  .v-reason {
+    margin-top: 7px;
+    padding: 6px 8px;
+    border-radius: 5px;
+    font-size: 11.5px;
+    line-height: 1.4;
+    background: var(--bg-2);
+    border-left: 3px solid var(--gold);
+    color: var(--text);
+  }
+  .v-reason.ok { border-left-color: var(--up); }
+  .v-reason.warn { border-left-color: var(--down); }
+

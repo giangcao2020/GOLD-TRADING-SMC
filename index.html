@@ -62,6 +62,7 @@
       <span id="connText">Đang tải...</span>
     </div>
 
+    <button class="tb-btn" id="btnFullscreen" title="Mở rộng toàn màn hình (Esc để thoát)"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"/></svg></button>
     <button class="tb-btn" id="btnTheme" title="Đổi giao diện Light / Dark / OLED">☀️ <span class="hide-mobile" id="themeLabel" style="display:none">Light</span></button>
     <button class="tb-btn hide-mobile" id="btnToggleRight" title="Ẩn / hiện bảng phải">
       <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="15" y1="3" x2="15" y2="21"/></svg>
@@ -132,11 +133,14 @@
 
   <!-- MAIN CHART -->
   <main class="main-area" id="mainArea">
+    <button id="btnExitFs">✕ Thoát toàn màn hình</button>
+    <div id="drawHint"><span id="drawHintText"></span><button id="btnCancelDraw">Huỷ (Esc)</button></div>
     <div id="tvContainer" class="show">
       <div class="tv-subbar">
         <b style="color:var(--gold)">Nguồn TradingView:</b>
         <button class="tv-feed-btn active" data-feed="primary" id="btnFeedPrimary">OANDA / Binance</button>
         <button class="tv-feed-btn" data-feed="alt" id="btnFeedAlt">TVC:GOLD / Coinbase</button>
+        <button class="tv-feed-btn" id="btnTvFs" title="Toàn màn hình biểu đồ"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"/></svg> <span>Full</span></button>
         <span style="margin-left:auto;white-space:nowrap" id="tvSymReadout">OANDA:XAUUSD · 1H · Fib MTF 1.272 / 1.414</span>
       </div>
       <div id="tvWidgetBox"></div>
@@ -363,7 +367,7 @@
         (3) Giá hồi về vùng FVG còn mở hoặc OB/OTE 0.618–0.786;
         (4) Có quét thanh khoản (sweep) hoặc tiến gần EQH/EQL/PDH/PDL;
         (5) Động lượng RSI14 không quá mua/bán ngược hướng;
-        (6) TP1 đặt tại mở rộng Fib MTF <b>1.272</b> (= √1.618), TP2 tại <b>1.414</b> sau khi phá mốc 1.000; SL đặt sau đáy/đỉnh swing hoặc 1.35×ATR.
+        (6) Bộ lọc chống FOMO: chặn cứng MUA khi RSI &gt; 68 / BÁN khi RSI &lt; 32, bắt buộc có vùng FVG/OB/OTE hoặc Sweep + nến xác nhận; TP1 đặt tại <b>Fib MTF 1.272</b>, TP2 tại <b>1.414</b>.
       </p>
     </div>
   </div>

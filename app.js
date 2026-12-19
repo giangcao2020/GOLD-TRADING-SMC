@@ -91,6 +91,13 @@
     clearTimeout(toast._t);
     toast._t = setTimeout(() => el.classList.remove('show'), 2400);
   };
+  function fallbackCopy(text) {
+    const ta = document.createElement('textarea');
+    ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
+    document.body.appendChild(ta); ta.select();
+    try { document.execCommand('copy'); toast('Đã sao chép Entry / SL / TP'); } catch { toast('Không thể sao chép tự động'); }
+    document.body.removeChild(ta);
+  }
   const uid = () => Math.random().toString(36).slice(2, 9);
 
   function getActiveCandles() {
@@ -476,6 +483,30 @@
     return fvgs.slice(-8);
   }
 
+
+  function detectOBs(arr) {
+    const obs = [];
+    const atrArr = calcATR(arr, 14);
+    for (let i = 3; i < arr.length - 1; i++) {
+      const atr = atrArr[i] || (arr[i].c * 0.004);
+      const prev = arr[i - 1];
+      const cur = arr[i];
+      const impulse = Math.abs(cur.c - cur.o);
+      if (impulse < atr * 1.15) continue;
+      if (prev.c < prev.o && cur.c > cur.o && cur.c > prev.h) {
+        let broken = false;
+        for (let j = i + 1; j < arr.length; j++) { if (arr[j].c < prev.l) { broken = true; break; } }
+        if (!broken) obs.push({ type: 'bull', idx: i - 1, top: prev.h, bot: prev.l, mid: (prev.h + prev.l) / 2 });
+      }
+      if (prev.c > prev.o && cur.c < cur.o && cur.c < prev.l) {
+        let broken = false;
+        for (let j = i + 1; j < arr.length; j++) { if (arr[j].c > prev.h) { broken = true; break; } }
+        if (!broken) obs.push({ type: 'bear', idx: i - 1, top: prev.h, bot: prev.l, mid: (prev.h + prev.l) / 2 });
+      }
+    }
+    return obs.slice(-6);
+  }
+
   function detectLiquidity(arr) {
     if (arr.length < 30) return { above: [], below: [], pdh: null, pdl: null };
     const last = arr[arr.length - 1].c;
@@ -546,17 +577,20 @@
     const arr = state.candles[keyOf(sym, tf)] || [];
     if (arr.length < 40) return null;
     const last = arr[arr.length - 1];
+    const prev = arr[arr.length - 2] || last;
+    const ema20 = calcEMA(arr, 20);
     const ema50 = calcEMA(arr, 50);
     const rsiArr = calcRSI(arr, 14);
     const atrArr = calcATR(arr, 14);
     const fvgs = detectFVGs(arr);
+    const obs = detectOBs(arr);
     const liq = detectLiquidity(arr);
 
+    const e20 = ema20[ema20.length - 1] || last.c;
     const e50 = ema50[ema50.length - 1] || last.c;
     const rsi = rsiArr[rsiArr.length - 1] || 50;
     const atr = atrArr[atrArr.length - 1] || (last.c * 0.005);
 
-    // MTF biases
     const mtf = {
       '15m': getBias(state.candles[keyOf(sym, '15m')]),
       '1h':  getBias(state.candles[keyOf(sym, '1h')]),
@@ -567,7 +601,6 @@
     const dnCnt = Object.values(mtf).filter(x => x === 'dn').length;
     const mtfSummary = upCnt >= 3 ? 'Đồng thuận Tăng' : dnCnt >= 3 ? 'Đồng thuận Giảm' : 'Phân hoá';
 
-    // Determine primary direction from current TF structure + EMA50
     const recentSlice = arr.slice(-24, -1);
     const swHigh = Math.max(...recentSlice.map(c => c.h));
     const swLow = Math.min(...recentSlice.map(c => c.l));
@@ -577,8 +610,7 @@
     const oteSellLo = swLow + range * 0.618;
     const oteSellHi = swLow + range * 0.786;
 
-    // Simple BOS/MSS check
-    const prevSlice = arr.slice(-40, -10);
+    const prevSlice = arr.slice(-42, -10);
     const prevH = Math.max(...prevSlice.map(c => c.h));
     const prevL = Math.min(...prevSlice.map(c => c.l));
     const recentMax = Math.max(...arr.slice(-10).map(c => c.h));
@@ -586,80 +618,101 @@
     const bosBull = recentMax > prevH;
     const bosBear = recentMin < prevL;
 
-    // Sweep check in last 5 bars
     const sweepLow = arr.slice(-6).some(c => c.l < (liq.pdl || swLow) && c.c > (liq.pdl || swLow));
     const sweepHigh = arr.slice(-6).some(c => c.h > (liq.pdh || swHigh) && c.c < (liq.pdh || swHigh));
 
-    const bullScoreBase = (mtf['4h'] === 'up' ? 1 : 0) + (mtf['1h'] === 'up' ? 1 : 0) + (last.c >= e50 ? 1 : 0) + (bosBull ? 1 : 0) + (sweepLow ? 1 : 0);
-    const bearScoreBase = (mtf['4h'] === 'dn' ? 1 : 0) + (mtf['1h'] === 'dn' ? 1 : 0) + (last.c <= e50 ? 1 : 0) + (bosBear ? 1 : 0) + (sweepHigh ? 1 : 0);
+    const barRange = Math.max(1e-6, last.h - last.l);
+    const lowerWick = (Math.min(last.o, last.c) - last.l) / barRange;
+    const upperWick = (last.h - Math.max(last.o, last.c)) / barRange;
+    const bullConfirm = (lowerWick >= 0.42 && last.c >= last.o) || (last.c > prev.h && last.c > last.o && prev.c < prev.o);
+    const bearConfirm = (upperWick >= 0.42 && last.c <= last.o) || (last.c < prev.l && last.c < last.o && prev.c > prev.o);
 
-    const side = bullScoreBase >= bearScoreBase ? 'long' : 'short';
+    const bullBias = (mtf['4h'] === 'up' ? 2 : 0) + (mtf['1h'] === 'up' ? 1 : 0) + (mtf['1d'] === 'up' ? 1 : 0) + (last.c >= e50 ? 1 : 0) + (bosBull ? 1 : 0) + (sweepLow ? 1 : 0);
+    const bearBias = (mtf['4h'] === 'dn' ? 2 : 0) + (mtf['1h'] === 'dn' ? 1 : 0) + (mtf['1d'] === 'dn' ? 1 : 0) + (last.c <= e50 ? 1 : 0) + (bosBear ? 1 : 0) + (sweepHigh ? 1 : 0);
+    const side = bullBias >= bearBias ? 'long' : 'short';
     const isLong = side === 'long';
 
-    // FVG match
-    const matchFvg = fvgs.slice().reverse().find(f => (isLong ? f.type === 'bull' : f.type === 'bear') && Math.abs(last.c - f.ce) <= atr * 2.2);
+    const matchFvg = fvgs.slice().reverse().find(f => (isLong ? f.type === 'bull' : f.type === 'bear') && (isLong ? f.ce <= last.c + atr * 0.4 : f.ce >= last.c - atr * 0.4) && Math.abs(last.c - f.ce) <= atr * 2.8);
+    const matchOb = obs.slice().reverse().find(o => (isLong ? o.type === 'bull' : o.type === 'bear') && Math.abs(last.c - o.mid) <= atr * 2.8);
     const inOte = isLong ? (last.c <= oteBuyHi * 1.003 && last.c >= oteBuyLo * 0.997) : (last.c >= oteSellLo * 0.997 && last.c <= oteSellHi * 1.003);
+    const zoneRef = matchFvg ? { name: `FVG ${matchFvg.rem}%`, entry: matchFvg.ce, slEdge: isLong ? matchFvg.bot : matchFvg.top }
+                  : matchOb  ? { name: 'Order Block', entry: matchOb.mid, slEdge: isLong ? matchOb.bot : matchOb.top }
+                  : null;
 
-    const htfOk = isLong ? (mtf['4h'] !== 'dn' || mtf['1h'] === 'up') : (mtf['4h'] !== 'up' || mtf['1h'] === 'dn');
+    const htfOk = isLong ? (mtf['4h'] === 'up' || (mtf['1d'] === 'up' && mtf['1h'] === 'up')) : (mtf['4h'] === 'dn' || (mtf['1d'] === 'dn' && mtf['1h'] === 'dn'));
     const structOk = isLong ? bosBull : bosBear;
-    const zoneOk = Boolean(matchFvg) || inOte;
-    const liqOk = isLong ? (sweepLow || liq.below.some(x => (last.c - x.price) <= atr * 1.8)) : (sweepHigh || liq.above.some(x => (x.price - last.c) <= atr * 1.8));
-    const momOk = isLong ? (rsi >= 36 && rsi <= 69) : (rsi <= 64 && rsi >= 31);
-    const rrOk = true;
+    const zoneOk = Boolean(zoneRef) || inOte;
+    const liqOk = isLong ? (sweepLow || liq.below.some(x => (last.c - x.price) <= atr * 1.6)) : (sweepHigh || liq.above.some(x => (x.price - last.c) <= atr * 1.6));
+    const rsiExt = isLong ? (rsi > 68) : (rsi < 32);
+    const momOk = isLong ? (rsi >= 34 && rsi <= 66) : (rsi <= 66 && rsi >= 34);
+    const confirmOk = isLong ? bullConfirm : bearConfirm;
 
-    const checks = [
-      { label: '1. Đồng thuận MTF (4H/1H)', ok: htfOk, detail: `${mtf['4h'].toUpperCase()}/${mtf['1h'].toUpperCase()}` },
-      { label: '2. Cấu trúc BOS / MSS', ok: structOk, detail: isLong ? (bosBull ? 'BOS Tăng' : 'Chưa phá đỉnh') : (bosBear ? 'BOS Giảm' : 'Chưa phá đáy') },
-      { label: '3. Vùng FVG / OTE 0.618–0.786', ok: zoneOk, detail: matchFvg ? `FVG ${matchFvg.rem}%` : (inOte ? 'Đang ở OTE' : 'Chờ hồi vùng') },
-      { label: '4. Thanh khoản (Sweep / EQH-L)', ok: liqOk, detail: (isLong ? sweepLow : sweepHigh) ? 'Đã quét SL' : (liqOk ? 'Sát vùng TK' : 'Chưa quét') },
-      { label: '5. Động lượng RSI14 hợp lý', ok: momOk, detail: `RSI ${rsi.toFixed(1)}` },
-      { label: '6. Biên độ SL/ATR (R:R ≥ 1.5)', ok: rrOk, detail: `ATR ${fmtP(atr, sym)}` }
-    ];
-    const score = checks.filter(c => c.ok).length;
+    const entryType = zoneRef && !confirmOk ? `LIMIT (${zoneRef.name})` : (confirmOk ? 'MARKET (Xác nhận nến)' : 'CHỜ HỒI VÙNG');
+    const entry = zoneRef ? zoneRef.entry : (inOte ? last.c : (isLong ? Math.min(last.c, (oteBuyHi + oteBuyLo) / 2) : Math.max(last.c, (oteSellHi + oteSellLo) / 2)));
+    const rawSlEdge = zoneRef ? (isLong ? zoneRef.slEdge - atr * 0.25 : zoneRef.slEdge + atr * 0.25) : (isLong ? entry - atr * 1.35 : entry + atr * 1.35);
+    const slDist = Math.max(atr * 0.9, Math.min(atr * 2.4, Math.abs(entry - rawSlEdge)));
+    const sl = isLong ? entry - slDist : entry + slDist;
 
-    let status = 'skip';
-    let statusLbl = 'BỎ QUA';
-    if (score >= 4 && htfOk) { status = 'valid'; statusLbl = 'HỢP LỆ'; }
-    else if (score >= 3) { status = 'wait'; statusLbl = 'CHỜ XÁC NHẬN'; }
-
-    // MTF Fibonacci Extension (1.272 & 1.414): dùng sóng HTF gần (10 nến 4H/1D) hoặc sóng LTF (18 nến) nếu HTF quá xa (> 4.5R)
     const htfKey = (tf === '15m' || tf === '1h') ? '4h' : '1d';
     const htfArr = state.candles[keyOf(sym, htfKey)] || arr;
     const htfWin = htfArr.slice(-10);
     const htfHigh = Math.max(...htfWin.map(c => c.h));
     const htfLow = Math.min(...htfWin.map(c => c.l));
     const htfRange = Math.max(htfHigh - htfLow, atr * 2.0);
-
     const ltfWin = arr.slice(-18);
-    const ltfHigh = Math.max(...ltfWin.map(c => c.h));
-    const ltfLow = Math.min(...ltfWin.map(c => c.l));
-    const ltfRange = Math.max(ltfHigh - ltfLow, atr * 2.0);
-
-    const entry = matchFvg ? matchFvg.ce : last.c;
-    const slDist = Math.max(atr * 1.35, last.c * 0.0025);
-    const sl = isLong ? entry - slDist : entry + slDist;
+    const ltfRange = Math.max(Math.max(...ltfWin.map(c => c.h)) - Math.min(...ltfWin.map(c => c.l)), atr * 2.0);
 
     let fib1272 = isLong ? htfLow + htfRange * 1.272 : htfHigh - htfRange * 1.272;
     let fib1414 = isLong ? htfLow + htfRange * 1.414 : htfHigh - htfRange * 1.414;
     let fib1618 = isLong ? htfLow + htfRange * 1.618 : htfHigh - htfRange * 1.618;
-
-    // If HTF extension is unrealistically far (> 4.5R), project from current TF swing leg so TP stays actionable
-    if (Math.abs(fib1272 - entry) > slDist * 4.5) {
-      fib1272 = isLong ? entry + ltfRange * 0.272 + slDist * 1.3 : entry - ltfRange * 0.272 - slDist * 1.3;
-      fib1414 = isLong ? entry + ltfRange * 0.414 + slDist * 1.5 : entry - ltfRange * 0.414 - slDist * 1.5;
-      fib1618 = isLong ? entry + ltfRange * 0.618 + slDist * 1.8 : entry - ltfRange * 0.618 - slDist * 1.8;
+    if (Math.abs(fib1272 - entry) > slDist * 4.5 || (isLong ? fib1272 <= entry + slDist : fib1272 >= entry - slDist)) {
+      fib1272 = isLong ? entry + ltfRange * 0.272 + slDist * 1.35 : entry - ltfRange * 0.272 - slDist * 1.35;
+      fib1414 = isLong ? entry + ltfRange * 0.414 + slDist * 1.65 : entry - ltfRange * 0.414 - slDist * 1.65;
+      fib1618 = isLong ? entry + ltfRange * 0.618 + slDist * 2.0 : entry - ltfRange * 0.618 - slDist * 2.0;
     }
 
-    const tp1 = isLong ? Math.max(entry + slDist * 1.2, fib1272) : Math.min(entry - slDist * 1.2, fib1272);
-    const tp2 = isLong ? Math.max(tp1 + slDist * 0.45, fib1414) : Math.min(tp1 - slDist * 0.45, fib1414);
+    const tp1 = isLong ? Math.max(entry + slDist * 1.5, fib1272) : Math.min(entry - slDist * 1.5, fib1272);
+    const tp2 = isLong ? Math.max(tp1 + slDist * 0.5, fib1414) : Math.min(tp1 - slDist * 0.5, fib1414);
     const rr1 = Math.abs(tp1 - entry) / Math.max(1e-6, Math.abs(entry - sl));
     const rr2 = Math.abs(tp2 - entry) / Math.max(1e-6, Math.abs(entry - sl));
 
+    const checks = [
+      { label: '1. Thuận xu hướng MTF (4H/D)', ok: htfOk, detail: `4H ${mtf['4h'].toUpperCase()} · 1H ${mtf['1h'].toUpperCase()}` },
+      { label: '2. Cấu trúc BOS / MSS', ok: structOk, detail: isLong ? (bosBull ? 'BOS Tăng' : 'Chưa phá đỉnh') : (bosBear ? 'BOS Giảm' : 'Chưa phá đáy') },
+      { label: '3. Vùng FVG / OB / OTE', ok: zoneOk, detail: zoneRef ? zoneRef.name : (inOte ? 'Đang trong OTE' : 'Giá chưa hồi vùng') },
+      { label: '4. Thanh khoản (Sweep / EQH-L)', ok: liqOk, detail: (isLong ? sweepLow : sweepHigh) ? 'Đã quét SL' : (liqOk ? 'Sát vùng TK' : 'Chưa quét') },
+      { label: '5. Động lượng RSI14 an toàn', ok: momOk, detail: rsiExt ? `RSI ${rsi.toFixed(1)} (QUÁ MỨC)` : `RSI ${rsi.toFixed(1)}` },
+      { label: '6. Nến xác nhận & R:R ≥ 1.5', ok: confirmOk && rr1 >= 1.5, detail: `${confirmOk ? 'Có nến xác nhận' : 'Chưa xác nhận'} · ${rr1.toFixed(1)}R` }
+    ];
+    const score = checks.filter(c => c.ok).length;
+
+    let status = 'skip', statusLbl = 'BỎ QUA';
+    let reason = '';
+    if (rsiExt) {
+      status = 'wait'; statusLbl = 'CHỜ HỒI';
+      reason = isLong
+        ? `RSI14 quá mua (${rsi.toFixed(1)}). KHÔNG mua đuổi đỉnh — chờ giá hồi về Limit ${fmtP(entry, sym)}.`
+        : `RSI14 quá bán (${rsi.toFixed(1)}). KHÔNG bán đuổi đáy — chờ giá hồi lên Limit ${fmtP(entry, sym)}.`;
+    } else if (!htfOk) {
+      status = 'skip'; statusLbl = 'BỎ QUA';
+      reason = `Khung lớn (4H/D) chưa đồng thuận hướng ${isLong ? 'Tăng' : 'Giảm'} — đứng ngoài tránh nhiễu.`;
+    } else if (score >= 4 && zoneOk && rr1 >= 1.5) {
+      status = 'valid'; statusLbl = 'HỢP LỆ';
+      reason = `Đủ điều kiện SMC (${score}/6): ưu tiên ${entryType} tại ${fmtP(entry, sym)}, chốt tại Fib 1.272 (${rr1.toFixed(1)}R) và 1.414 (${rr2.toFixed(1)}R).`;
+    } else if (score >= 3) {
+      status = 'wait'; statusLbl = 'CHỜ XÁC NHẬN';
+      reason = !zoneOk
+        ? `Giá chưa về vùng đẹp — chờ hồi về ${fmtP(entry, sym)} (FVG/OB/OTE) rồi mới xét lệnh.`
+        : `Thiếu nến xác nhận hoặc quét thanh khoản. Theo dõi sát tại ${fmtP(entry, sym)}.`;
+    } else {
+      reason = `Chưa đủ hội tụ SMC (${score}/6) — tiếp tục quan sát.`;
+    }
+
     return {
-      sym, tf, htfKey, side, status, statusLbl, score, checks,
-      entry, sl, tp1, tp2, fib1272, fib1414, fib1618, htfLow, htfHigh, rr1, rr2, atr, rsi, e50,
+      sym, tf, htfKey, side, status, statusLbl, score, checks, reason, entryType,
+      entry, sl, tp1, tp2, fib1272, fib1414, fib1618, htfLow, htfHigh, rr1, rr2, atr, rsi, e20, e50,
       mtf, mtfSummary, liq,
-      fvgLabel: matchFvg ? `${matchFvg.type === 'bull' ? 'Bull' : 'Bear'} FVG (${matchFvg.rem}%)` : (inOte ? 'Vùng OTE' : '—'),
+      fvgLabel: zoneRef ? zoneRef.name : (inOte ? 'Vùng OTE' : '—'),
       liqLabel: (isLong ? sweepLow : sweepHigh) ? 'Đã Sweep' : (liqOk ? 'Gần EQH/L' : '—'),
       idxStart: Math.max(0, arr.length - 12),
       idxEnd: arr.length - 1
@@ -693,6 +746,16 @@
       if (arr[i].l < minP) minP = arr[i].l;
       if (arr[i].h > maxP) maxP = arr[i].h;
       if (arr[i].v > maxV) maxV = arr[i].v;
+    }
+    if (!state.hideDraw) {
+      for (const d of getDraws()) {
+        if (d.type === 'long' || d.type === 'short') {
+          if (d.sl < minP) minP = d.sl;
+          if (d.sl > maxP) maxP = d.sl;
+          if (d.tp < minP) minP = d.tp;
+          if (d.tp > maxP) maxP = d.tp;
+        }
+      }
     }
     if (!Number.isFinite(minP) || !Number.isFinite(maxP)) { minP = 0; maxP = 1; }
     const pad = Math.max((maxP - minP) * 0.12 * state.pricePadScale, maxP * 0.0005);
@@ -1265,13 +1328,21 @@
           <div class="v-lv"><span>TP1 · Fib 1.272 (${TF_LBL[sig.htfKey]})</span><b class="up">${fmtP(sig.tp1)}</b> <small style="color:var(--text-3)">${sig.rr1.toFixed(1)}R</small></div>
           <div class="v-lv"><span>TP2 · Fib 1.414 (${TF_LBL[sig.htfKey]})</span><b class="up">${fmtP(sig.tp2)}</b> <small style="color:var(--text-3)">${sig.rr2.toFixed(1)}R</small></div>
         </div>
+        <div class="v-reason ${sig.status === 'valid' ? 'ok' : (sig.rsi > 68 || sig.rsi < 32 ? 'warn' : '')}">${sig.reason}</div>
         <div class="act-row">
-          <button class="btn-primary" id="btnApplySigChart">↗ Vẽ lên biểu đồ</button>
-          <button class="btn-sec" id="btnSendSigPaper">⚡ Đưa sang Giả lập</button>
+          <button class="btn-primary" id="btnApplySigChart">↗ Vẽ lên Canvas</button>
+          <button class="btn-sec" id="btnCopySig">📋 Chép Entry/SL/TP</button>
         </div>
+        <button class="btn-sec" id="btnSendSigPaper" style="width:100%;margin-top:6px">⚡ Đưa lệnh này sang Giả lập</button>
       </div>
     `;
     $('#btnApplySigChart').addEventListener('click', () => applySignalToChart(sig));
+    $('#btnCopySig').addEventListener('click', () => {
+      const txt = `${symMeta().label} ${TF_LBL[state.tf]} | ${sig.side.toUpperCase()} (${sig.statusLbl} ${sig.score}/6)\nEntry (${sig.entryType}): ${fmtP(sig.entry)}\nSL: ${fmtP(sig.sl)}\nTP1 (Fib 1.272): ${fmtP(sig.tp1)} (${sig.rr1.toFixed(1)}R)\nTP2 (Fib 1.414): ${fmtP(sig.tp2)} (${sig.rr2.toFixed(1)}R)`;
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(txt).then(() => toast('Đã sao chép Entry / SL / TP')).catch(() => fallbackCopy(txt));
+      } else { fallbackCopy(txt); }
+    });
     $('#btnSendSigPaper').addEventListener('click', () => {
       prefillPaperFromSignal(true);
       switchSideTab('paper');
@@ -1303,8 +1374,8 @@
   function applySignalToChart(sig) {
     pushUndo();
     const arr = getActiveCandles();
-    const i1 = Math.max(0, arr.length - 8);
-    const i2 = arr.length + 14;
+    const i1 = Math.max(0, arr.length - 14);
+    const i2 = Math.max(i1 + 10, arr.length - 1);
     getDraws(sig.sym).push({
       id: uid(),
       type: sig.side,
@@ -1313,10 +1384,14 @@
       sl: sig.sl,
       tp: sig.tp2
     });
+    state.hideDraw = false;
+    state.viewOffset = 0;
+    state.viewCount = Math.max(60, Math.min(arr.length, 95));
+    state.pricePadScale = 1.25;
     saveDraws();
     if (state.chartMode === 'tv') setChartMode('canvas');
-    renderChart();
-    toast(`Đã vẽ setup ${sig.side.toUpperCase()} (${symMeta(sig.sym).label}) lên biểu đồ`);
+    setTimeout(renderChart, 60);
+    toast(`Đã vẽ setup ${sig.side.toUpperCase()} lên SMC Canvas`);
   }
 
   function computeAllSignalsTable() {
@@ -1472,11 +1547,31 @@
     return { x, y, idx, price, b };
   }
 
+  const TOOL_HINTS = {
+    trendline: 'Trendline: chạm điểm 1 → chạm điểm 2',
+    hline: 'Đường ngang: chạm vị trí giá cần kẻ',
+    channel: 'Kênh song song: chạm điểm 1 → điểm 2',
+    fib: 'Fibo (0.705 OTE, 1.272, 1.414): chạm đầu sóng → cuối sóng',
+    rect: 'Hộp / Order Block: chạm góc 1 → góc 2',
+    fvg: 'FVG 50%: chạm góc 1 → góc 2',
+    long: 'Vị thế LONG: chạm điểm Entry → điểm TP',
+    short: 'Vị thế SHORT: chạm điểm Entry → điểm TP',
+    plan49: 'Kế hoạch lệnh 49: chạm vị trí Entry để tính lot',
+    text: 'Ghi chú: chạm vị trí muốn chèn chữ',
+    ruler: 'Thước đo: chạm điểm đầu → điểm cuối'
+  };
   function setTool(tool) {
     state.tool = tool;
     state.draft = null;
     $$('[data-tool]').forEach(b => b.classList.toggle('active', b.dataset.tool === tool));
     canvas.style.cursor = tool === 'cursor' ? 'crosshair' : 'cell';
+    const hint = $('#drawHint');
+    if (hint && TOOL_HINTS[tool]) {
+      $('#drawHintText').textContent = TOOL_HINTS[tool];
+      hint.classList.add('show');
+    } else if (hint) {
+      hint.classList.remove('show');
+    }
   }
 
   function openPlan49(entry) {
@@ -1738,6 +1833,33 @@
     const next = THEMES[(THEMES.indexOf(state.theme) + 1) % THEMES.length];
     applyTheme(next);
   });
+
+  // ==================== FULLSCREEN ====================
+  function toggleFullscreen(force) {
+    const app = $('#app');
+    const next = typeof force === 'boolean' ? force : !app.classList.contains('fullscreen-mode');
+    app.classList.toggle('fullscreen-mode', next);
+    if (next) {
+      if (document.documentElement.requestFullscreen) {
+        document.documentElement.requestFullscreen().catch(() => {});
+      } else if (document.documentElement.webkitRequestFullscreen) {
+        try { document.documentElement.webkitRequestFullscreen(); } catch {}
+      }
+    } else {
+      if (document.fullscreenElement && document.exitFullscreen) {
+        document.exitFullscreen().catch(() => {});
+      }
+    }
+    setTimeout(() => {
+      renderChart();
+      if (state.chartMode === 'tv') renderTradingView();
+    }, 100);
+  }
+  $('#btnFullscreen').addEventListener('click', () => toggleFullscreen());
+  $('#btnTvFs').addEventListener('click', () => toggleFullscreen(true));
+  $('#btnExitFs').addEventListener('click', () => toggleFullscreen(false));
+  $('#btnCancelDraw').addEventListener('click', () => setTool('cursor'));
+
   $('#btnToggleRight').addEventListener('click', () => {
     $('#app').classList.toggle('hide-right');
     setTimeout(renderChart, 60);
@@ -1830,7 +1952,7 @@
   // Keyboard shortcuts
   window.addEventListener('keydown', (e) => {
     if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
-    if (e.key === 'Escape') { setTool('cursor'); $$('.modal-back.show').forEach(m => m.classList.remove('show')); }
+    if (e.key === 'Escape') { setTool('cursor'); if ($('#app').classList.contains('fullscreen-mode')) toggleFullscreen(false); $$('.modal-back.show').forEach(m => m.classList.remove('show')); }
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); doUndo(); }
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') { e.preventDefault(); doRedo(); }
   });
