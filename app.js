@@ -7,9 +7,17 @@
     { id: 'BTCUSDT',  label: 'BTCUSDT', name: 'Bitcoin (Binance / Coinbase)', dec: 2, base: 46740, vol: 340, unit: 'BTC', contract: 1, tvPrimary: 'BINANCE:BTCUSDT', tvAlt: 'COINBASE:BTCUSD' },
     { id: 'ETHUSDT',  label: 'ETHUSDT', name: 'Ethereum (Binance / Coinbase)', dec: 2, base: 1540, vol: 22, unit: 'ETH', contract: 1, tvPrimary: 'BINANCE:ETHUSDT', tvAlt: 'COINBASE:ETHUSD' }
   ];
-  const TFS = ['5m', '15m', '1h', '4h', '1d'];
-  const TF_MS = { '5m': 300000, '15m': 900000, '1h': 3600000, '4h': 14400000, '1d': 86400000 };
-  const TF_LBL = { '5m': '5m', '15m': '15m', '1h': '1H', '4h': '4H', '1d': 'D' };
+  const TFS = ['1m', '3m', '5m', '15m', '30m', '1h', '2h', '4h', '6h', '8h', '12h', '1d', '3d', '1w', '1M'];
+  const TF_MS = {
+    '1m': 60000, '3m': 180000, '5m': 300000, '15m': 900000, '30m': 1800000,
+    '1h': 3600000, '2h': 7200000, '4h': 14400000, '6h': 21600000, '8h': 28800000, '12h': 43200000,
+    '1d': 86400000, '3d': 259200000, '1w': 604800000, '1M': 2592000000
+  };
+  const TF_LBL = {
+    '1m': '1m', '3m': '3m', '5m': '5m', '15m': '15m', '30m': '30m',
+    '1h': '1H', '2h': '2H', '4h': '4H', '6h': '6H', '8h': '8H', '12h': '12H',
+    '1d': '1D', '3d': '3D', '1w': '1W', '1M': '1M'
+  };
   const THEMES = ['light', 'dark', 'oled'];
 
   const INDICATOR_DEFS = [
@@ -80,6 +88,8 @@
     }),
     sigHistory: storage.get('t49_sig_hist_v29', []),
     shFilter: 'all',
+    shSym: 'PAXGUSDT',
+    customBots: storage.get('t49_custom_bots_v30', []),
     sigFilter: 'all',
     entryFilterSide: 'auto',
     allSignals: [],
@@ -145,7 +155,7 @@
 
   
   // ==================== TRADINGVIEW WIDGET (EXNESS) ====================
-  const TV_TF = { '5m': '5', '15m': '15', '1h': '60', '4h': '240', '1d': 'D' };
+  const TV_TF = { '1m': '1', '3m': '3', '5m': '5', '15m': '15', '30m': '30', '1h': '60', '2h': '120', '4h': '240', '6h': '360', '8h': '480', '12h': '720', '1d': 'D', '3d': '3D', '1w': 'W', '1M': 'M' };
   let tvScriptState = 'idle'; // idle | loading | ready | error
 
   function ensureTvScript(cb) {
@@ -246,7 +256,7 @@
   }
 
   // ==================== DATA FETCHING & FALLBACK ====================
-  function makeMockCandles(sym, tf, count = 240) {
+  function makeMockCandles(sym, tf, count = 1000) {
     const m = symMeta(sym);
     const step = TF_MS[tf] || 3600000;
     const scale = Math.sqrt(step / 3600000);
@@ -273,7 +283,7 @@
     return out;
   }
 
-  async function fetchKlines(sym, tf, limit = 240) {
+  async function fetchKlines(sym, tf, limit = 1000) {
     const k = keyOf(sym, tf);
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), 5500);
@@ -367,12 +377,12 @@
   async function loadAllForCurrent() {
     updateConnPill();
     await Promise.all([
-      fetchKlines(state.sym, state.tf, 260),
-      fetchKlines(state.sym, '5m', 160),
-      fetchKlines(state.sym, '15m', 160),
-      fetchKlines(state.sym, '1h', 160),
-      fetchKlines(state.sym, '4h', 140),
-      fetchKlines(state.sym, '1d', 120),
+      fetchKlines(state.sym, state.tf, 1000),
+      fetchKlines(state.sym, '5m', 500),
+      fetchKlines(state.sym, '15m', 1000),
+      fetchKlines(state.sym, '1h', 1000),
+      fetchKlines(state.sym, '4h', 500),
+      fetchKlines(state.sym, '1d', 300),
       fetchSpotXau()
     ]);
     updateConnPill();
@@ -385,9 +395,9 @@
     const jobs = [];
     for (const s of SYMBOLS) {
       for (const tf of ['5m', '15m', '1h', '4h']) {
-        jobs.push(fetchKlines(s.id, tf, 180));
+        jobs.push(fetchKlines(s.id, tf, 500));
       }
-      jobs.push(fetchKlines(s.id, '1d', 100));
+      jobs.push(fetchKlines(s.id, '1d', 250));
     }
     await Promise.all(jobs);
     computeAllSignalsTable();
@@ -1228,7 +1238,7 @@
   // ==================== CHART RENDERING ====================
   const canvas = $('#chartCanvas');
   const ctx = canvas.getContext('2d');
-  const PAD = { top: 44, right: 68, bottom: 26, left: 10 };
+  const PAD = { top: 44, right: 68, bottom: 52, left: 10 };
 
   function getLayout() {
     const rect = canvas.getBoundingClientRect();
@@ -1642,16 +1652,73 @@
       }
     }
 
-    // Volume histogram
+    // Volume histogram (Enhanced clarity: Vol MA20 + spike highlights + live readout)
     if (state.indicators.vol) {
-      const volH = layout.plotH * 0.2;
+      const volH = layout.plotH * 0.22;
+      const volBaseY = PAD.top + layout.plotH;
+      const volTopY = volBaseY - volH;
+      // Subtle separator line above volume zone
+      ctx.save();
+      ctx.strokeStyle = cssVar('--line');
+      ctx.lineWidth = 0.8;
+      ctx.setLineDash([3, 3]);
+      ctx.beginPath(); ctx.moveTo(PAD.left, volTopY); ctx.lineTo(PAD.left + layout.plotW, volTopY); ctx.stroke();
+      ctx.setLineDash([]);
+
+      // Compute Vol MA20
+      const volMa = new Array(arr.length).fill(null);
+      let vSum = 0;
+      for (let i = 0; i < arr.length; i++) {
+        vSum += arr[i].v || 0;
+        if (i >= 20) vSum -= arr[i - 20].v || 0;
+        if (i >= 19) volMa[i] = vSum / 20;
+      }
+
+      const vw = Math.max(2, barW * 0.86);
       for (let i = b.startIdx; i < b.endIdx; i++) {
         const c = arr[i];
         const x = xOf(i);
-        const h = (c.v / b.maxV) * volH;
-        ctx.fillStyle = c.c >= c.o ? 'rgba(18,147,109,0.22)' : 'rgba(210,63,42,0.22)';
-        ctx.fillRect(x - barW / 2, PAD.top + layout.plotH - h, barW, h);
+        const h = Math.max(1.5, ((c.v || 0) / Math.max(1, b.maxV)) * volH);
+        const isUp = c.c >= c.o;
+        const ma = volMa[i] || 0;
+        const isSpike = ma > 0 && c.v >= ma * 1.8;
+        ctx.fillStyle = isUp
+          ? (isSpike ? 'rgba(18,147,109,0.78)' : 'rgba(18,147,109,0.48)')
+          : (isSpike ? 'rgba(210,63,42,0.78)' : 'rgba(210,63,42,0.48)');
+        ctx.fillRect(x - vw / 2, volBaseY - h, vw, h);
+        if (isSpike) {
+          ctx.strokeStyle = isUp ? '#0a6a4e' : '#a82c1a';
+          ctx.lineWidth = 0.9;
+          ctx.strokeRect(x - vw / 2, volBaseY - h, vw, h);
+        }
       }
+
+      // Draw Vol MA20 line
+      ctx.strokeStyle = '#d19c22';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      let vStarted = false;
+      for (let i = b.startIdx; i < b.endIdx; i++) {
+        if (volMa[i] == null) { vStarted = false; continue; }
+        const x = xOf(i);
+        const y = volBaseY - (volMa[i] / Math.max(1, b.maxV)) * volH;
+        if (!vStarted) { ctx.moveTo(x, y); vStarted = true; } else ctx.lineTo(x, y);
+      }
+      ctx.stroke();
+
+      // Volume readout badge
+      const lastBarV = arr[Math.min(arr.length - 1, b.endIdx - 1)]?.v || 0;
+      const lastMaV = volMa[Math.min(arr.length - 1, b.endIdx - 1)] || 0;
+      const ratioV = lastMaV > 0 ? (lastBarV / lastMaV).toFixed(1) : '—';
+      ctx.fillStyle = cssVar('--bg-2');
+      ctx.globalAlpha = 0.85;
+      ctx.fillRect(PAD.left + 6, volTopY + 3, 200, 14);
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = cssVar('--text');
+      ctx.font = 'bold 9.5px ui-monospace, monospace';
+      ctx.textAlign = 'left';
+      ctx.fillText(`VOL ${Math.round(lastBarV).toLocaleString()} · MA20 ${Math.round(lastMaV).toLocaleString()} (${ratioV}×)`, PAD.left + 10, volTopY + 13);
+      ctx.restore();
     }
 
     // Candles
@@ -1819,6 +1886,7 @@
     }
 
     updateHud(arr, state.cross ? state.cross.idx : arr.length - 1);
+    syncCanvasSliders(arr.length);
   }
 
   function renderDrawing(d, xOf, yOf, layout, selected) {
@@ -1950,6 +2018,21 @@
     ctx.restore();
   }
 
+  function syncCanvasSliders(totalLen) {
+    const rngZ = $('#rngZoom');
+    const lblZ = $('#lblZoomVal');
+    const rngP = $('#rngPan');
+    if (!rngZ || !rngP) return;
+    const maxZ = Math.max(25, totalLen);
+    rngZ.max = String(maxZ);
+    rngZ.value = String(Math.min(maxZ, state.viewCount));
+    if (lblZ) lblZ.textContent = String(Math.min(maxZ, state.viewCount));
+    const maxOff = Math.max(0, totalLen - 18);
+    rngP.max = String(maxOff);
+    // Slider right = newest (viewOffset=0), Slider left = oldest (viewOffset=maxOff)
+    rngP.value = String(Math.max(0, maxOff - state.viewOffset));
+  }
+
   function updateHud(arr, idx) {
     const i = Math.max(0, Math.min(arr.length - 1, idx));
     const c = arr[i];
@@ -1995,6 +2078,8 @@
     $('#btnSymBtc').classList.toggle('active', state.sym === 'BTCUSDT');
     $('#btnSymEth').classList.toggle('active', state.sym === 'ETHUSDT');
     $$('.tf-btn').forEach(b => b.classList.toggle('active', b.dataset.tf === state.tf));
+    if ($('#topTfSelect')) $('#topTfSelect').value = state.tf;
+    if ($('#canvasTfSelect')) $('#canvasTfSelect').value = state.tf;
     $('#ptSym').textContent = symMeta().label;
   }
 
@@ -2269,17 +2354,15 @@
 
 
   // ==================== SIGNAL HISTORY (100 GẦN NHẤT) ====================
-  function buildRecentSignalHistory(limit = 100) {
+  function buildRecentSignalHistoryForSym(sym, limit = 100) {
     const items = [];
-    // 1. Live logged signals first
+    // 1. Live logged signals for this specific symbol only
     for (const s of (state.sigHistory || [])) {
-      items.push({ ...s });
+      if (s.sym === sym) items.push({ ...s });
     }
 
-    // 2. Backfill from loaded historical candles (EQH/EQL, PDH/PDL, Swing, Asia -> BSL/SSL TP1)
-    for (const symMetaItem of SYMBOLS) {
-      const sym = symMetaItem.id;
-      for (const tf of ['15m', '1h', '4h']) {
+    // 2. Backfill from loaded historical candles for this specific symbol only
+    for (const tf of ['15m', '1h', '4h']) {
         const arr = state.candles[keyOf(sym, tf)] || [];
         if (arr.length < 65) continue;
         const atrArr = calcATR(arr, 14);
@@ -2337,7 +2420,6 @@
             source: 'auto'
           });
         }
-      }
     }
 
     // Deduplicate by id, sort newest first, cap at 100
@@ -2398,15 +2480,31 @@
     if (!listBox || !sumBox || !badge) return;
 
     updateLiveSignalHistoryOutcomes();
-    const all = buildRecentSignalHistory(100);
-    const wins = all.filter(x => x.status === 'win').length;
-    const losses = all.filter(x => x.status === 'loss').length;
-    const opens = all.filter(x => x.status === 'open').length;
-    const closed = wins + losses;
-    const wr = closed > 0 ? Math.round((wins / closed) * 100) : 0;
+    // Compute Winrate individually for each symbol tab
+    const calcWr = (symId) => {
+      const list = buildRecentSignalHistoryForSym(symId, 100);
+      const w = list.filter(x => x.status === 'win').length;
+      const l = list.filter(x => x.status === 'loss').length;
+      const cl = w + l;
+      return { list, w, l, cl, wr: cl > 0 ? Math.round((w / cl) * 100) : 0 };
+    };
+    const rXau = calcWr('PAXGUSDT');
+    const rBtc = calcWr('BTCUSDT');
+    const rEth = calcWr('ETHUSDT');
+    if ($('#wrSymXau')) $('#wrSymXau').textContent = rXau.cl > 0 ? `${rXau.wr}% (${rXau.w}/${rXau.cl})` : '--%';
+    if ($('#wrSymBtc')) $('#wrSymBtc').textContent = rBtc.cl > 0 ? `${rBtc.wr}% (${rBtc.w}/${rBtc.cl})` : '--%';
+    if ($('#wrSymEth')) $('#wrSymEth').textContent = rEth.cl > 0 ? `${rEth.wr}% (${rEth.w}/${rEth.cl})` : '--%';
+    $$('.sh-sym-btn').forEach(b => b.classList.toggle('active', b.dataset.shsym === state.shSym));
+
+    const cur = state.shSym === 'BTCUSDT' ? rBtc : (state.shSym === 'ETHUSDT' ? rEth : rXau);
+    const all = cur.list;
+    const wins = cur.w;
+    const losses = cur.l;
+    const closed = cur.cl;
+    const wr = cur.wr;
 
     badge.className = `acc-pill ${wr >= 60 ? 'high' : (wr >= 45 ? 'mid' : 'low')}`;
-    badge.textContent = closed > 0 ? `${wr}% WR` : '--% WR';
+    badge.textContent = closed > 0 ? `${symMeta(state.shSym).label} ${wr}% WR` : '--% WR';
 
     sumBox.innerHTML = `
       <div class="sh-stats">
@@ -2524,6 +2622,13 @@
     const wrap = $('#autoBotsWrap');
     if (!wrap) return;
     ensureAutoBots();
+    for (const bSym of ['PAXGUSDT', 'BTCUSDT']) {
+      if ((!state.autoPaper[bSym].hist || state.autoPaper[bSym].hist.length === 0) &&
+          (state.candles[keyOf(bSym, '15m')]?.length >= 65 || state.candles[keyOf(bSym, '1h')]?.length >= 65)) {
+        runBotBacktestPast(state.autoPaper[bSym], bSym, '15m', [1,2,3,4,5], 7, 23, state.autoPaper[bSym].riskPct || 1);
+        saveAutoBots();
+      }
+    }
     const botDefs = [
       { sym: 'PAXGUSDT', title: '🤖 Bot XAUUSD (Auto)' },
       { sym: 'BTCUSDT',  title: '🤖 Bot BTCUSDT (Auto)' }
@@ -2553,7 +2658,8 @@
           <div class="bot-title">${title}</div>
           <div class="bot-actions">
             <button class="bot-toggle ${bot.enabled ? 'on' : ''}" data-bot-toggle="${sym}">${bot.enabled ? '● BẬT' : 'TẮT'}</button>
-            <button class="btn-sec" style="height:21px;font-size:9.5px;padding:0 6px" data-bot-reset="${sym}">↺</button>
+            <button class="btn-sec" style="height:21px;font-size:9.5px;padding:0 6px" data-bot-scan="${sym}" data-bottf="15m" title="Quét tín hiệu quá khứ">Quét</button>
+            <button class="btn-sec" style="height:21px;font-size:9.5px;padding:0 6px" data-bot-reset="${sym}" title="Đặt lại $10k">↺</button>
           </div>
         </div>
         <div class="bot-stats">
@@ -2586,6 +2692,124 @@
       if (cur) closeAutoBotOrder(sym, cur, 'Đóng tay');
       renderAutoBots();
     }));
+    $$('[data-bot-scan]').forEach(b => b.addEventListener('click', () => {
+      const sym = b.dataset.botScan;
+      runBotBacktestPast(state.autoPaper[sym], sym, b.dataset.bottf || '15m', [1,2,3,4,5], 7, 23, 1);
+      saveAutoBots();
+      renderAutoBots();
+    }));
+
+    // Render User Custom Bots
+    const customList = state.customBots || [];
+    if (customList.length) {
+      const dowNames = ['CN','T2','T3','T4','T5','T6','T7'];
+      wrap.innerHTML += customList.map(cb => {
+        const wins = (cb.hist || []).filter(h => h.pnl > 0).length;
+        const tot = (cb.hist || []).length;
+        const wr = tot ? Math.round((wins / tot) * 100) : 0;
+        const dLbl = (cb.days || [1,2,3,4,5]).map(d => dowNames[d]).join(',');
+        return `<div class="bot-card ${cb.enabled ? '' : 'off'}">
+          <div class="bot-hd">
+            <div class="bot-title">🛠️ ${cb.name} <small style="color:var(--text-3)">(${symMeta(cb.sym).label}·${TF_LBL[cb.tf]})</small></div>
+            <div class="bot-actions">
+              <button class="bot-toggle ${cb.enabled ? 'on' : ''}" data-cbot-toggle="${cb.id}">${cb.enabled ? '● BẬT' : 'TẮT'}</button>
+              <button class="btn-sec" style="height:21px;font-size:9.5px;padding:0 6px" data-cbot-scan="${cb.id}" title="Quét quá khứ">↻</button>
+              <button class="btn-sec" style="height:21px;font-size:9.5px;padding:0 6px;color:var(--down-t)" data-cbot-del="${cb.id}" title="Xoá bot">×</button>
+            </div>
+          </div>
+          <span class="bot-sched-tag">Lịch: ${dLbl} · ${String(cb.startHr).padStart(2,'0')}:00–${String(cb.endHr).padStart(2,'0')}:00 UTC+7 · Risk ${cb.riskPct}%</span>
+          <div class="bot-stats">
+            <div class="bot-stat"><span>Số dư</span><b>$${(cb.balance || 10000).toFixed(0)}</b></div>
+            <div class="bot-stat"><span>Số lệnh</span><b>${tot}</b></div>
+            <div class="bot-stat"><span>Winrate</span><b class="gold">${wr}% (${wins}/${tot})</b></div>
+          </div>
+          ${(cb.hist && cb.hist.length) ? `<div class="bot-hist">${cb.hist.slice(0, 3).map(h => `<div class="bot-hist-row"><span>${h.side.toUpperCase()} ${TF_LBL[h.tf]} · ${h.reason}</span><b class="${h.pnl >= 0 ? 'up' : 'down'} mono">${h.pnl >= 0 ? '+' : ''}$${h.pnl.toFixed(2)}</b></div>`).join('')}</div>` : ''}
+        </div>`;
+      }).join('');
+
+      $$('[data-cbot-toggle]').forEach(b => b.addEventListener('click', () => {
+        const cb = state.customBots.find(x => x.id === b.dataset.cbotToggle);
+        if (cb) { cb.enabled = !cb.enabled; storage.set('t49_custom_bots_v30', state.customBots); renderAutoBots(); }
+      }));
+      $$('[data-cbot-del]').forEach(b => b.addEventListener('click', () => {
+        state.customBots = state.customBots.filter(x => x.id !== b.dataset.cbotDel);
+        storage.set('t49_custom_bots_v30', state.customBots);
+        renderAutoBots();
+        toast('Đã xoá bot tự cài đặt');
+      }));
+      $$('[data-cbot-scan]').forEach(b => b.addEventListener('click', () => {
+        const cb = state.customBots.find(x => x.id === b.dataset.cbotScan);
+        if (cb) {
+          runBotBacktestPast(cb, cb.sym, cb.tf, cb.days, cb.startHr, cb.endHr, cb.riskPct);
+          storage.set('t49_custom_bots_v30', state.customBots);
+          renderAutoBots();
+        }
+      }));
+    }
+  }
+
+  function isTimeInSchedule(tsMs, days, startHr, endHr) {
+    const u7 = new Date(tsMs + 7 * 3600000);
+    const dow = u7.getUTCDay();
+    const hr = u7.getUTCHours();
+    const dayOk = !days || !days.length || days.includes(dow);
+    const hrOk = startHr <= endHr ? (hr >= startHr && hr < endHr) : (hr >= startHr || hr < endHr);
+    return dayOk && hrOk;
+  }
+
+  function runBotBacktestPast(botObj, sym, tf, days, startHr, endHr, riskPct = 1) {
+    const arr = state.candles[keyOf(sym, tf)] || state.candles[keyOf(sym, '15m')] || state.candles[keyOf(sym, '1h')] || [];
+    if (arr.length < 65) { toast('Chưa đủ nến lịch sử để quét cho ' + symMeta(sym).label); return; }
+    const atrArr = calcATR(arr, 14);
+    const ema50 = calcEMA(arr, 50);
+    const ema20 = calcEMA(arr, 20);
+    const contract = symMeta(sym).contract || 1;
+    let bal = 10000;
+    const hist = [];
+
+    for (let i = 52; i < arr.length - 10; i += 4) {
+      const c = arr[i], p = arr[i - 1];
+      if (!isTimeInSchedule(c.t, days, startHr, endHr)) continue;
+      const atr = atrArr[i] || (c.c * 0.004);
+      const e50 = ema50[i] || c.c;
+      const e20 = ema20[i] || c.c;
+      const body = Math.abs(c.c - c.o);
+      const isLong = e20 >= e50;
+      const trendOk = isLong ? c.c > e50 : c.c < e50;
+      const prevH = Math.max(arr[i-2].h, arr[i-3].h, arr[i-4].h, p.h);
+      const prevL = Math.min(arr[i-2].l, arr[i-3].l, arr[i-4].l, p.l);
+      const sweepLike = isLong ? (c.l < prevL && c.c > p.l) : (c.h > prevH && c.c < p.h);
+      const dispLike = isLong ? (c.c > c.o && body >= atr * 0.9) : (c.c < c.o && body >= atr * 0.9);
+      if (!(trendOk && (sweepLike || dispLike))) continue;
+
+      const entry = c.c;
+      const slDist = Math.max(atr * 0.9, Math.min(atr * 2.0, atr * 1.25));
+      const sl = isLong ? entry - slDist : entry + slDist;
+      const look = arr.slice(Math.max(0, i - 30), i);
+      const tp1 = isLong
+        ? (Math.max(...look.map(b => b.h)) > entry + slDist * 1.1 ? Math.max(...look.map(b => b.h)) : entry + slDist * 1.6)
+        : (Math.min(...look.map(b => b.l)) < entry - slDist * 1.1 ? Math.min(...look.map(b => b.l)) : entry - slDist * 1.6);
+
+      let closeP = null, reason = '';
+      for (let j = i + 1; j <= Math.min(arr.length - 1, i + 26); j++) {
+        if (isLong) {
+          if (arr[j].l <= sl) { closeP = sl; reason = 'SL'; break; }
+          if (arr[j].h >= tp1) { closeP = tp1; reason = 'TP1 BSL'; break; }
+        } else {
+          if (arr[j].h >= sl) { closeP = sl; reason = 'SL'; break; }
+          if (arr[j].l <= tp1) { closeP = tp1; reason = 'TP1 SSL'; break; }
+        }
+      }
+      if (closeP == null) continue;
+      const riskUsd = bal * (riskPct / 100);
+      const qty = riskUsd / slDist;
+      const pnl = (isLong ? closeP - entry : entry - closeP) * qty;
+      bal = +(bal + pnl).toFixed(2);
+      hist.unshift({ id: uid(), sym, tf, side: isLong ? 'long' : 'short', entry, sl, tp1, closePrice: closeP, pnl, reason, closeTime: c.t });
+    }
+    botObj.balance = bal;
+    botObj.hist = hist.slice(0, 60);
+    toast(`🤖 Quét quá khứ ${symMeta(sym).label}: ${hist.length} lệnh · Số dư $${bal.toFixed(2)}`);
   }
 
   function prefillPaperFromSignal(force) {
@@ -3033,6 +3257,48 @@
     state.shFilter = b.dataset.shflt;
     renderSignalHistoryCard();
   }));
+  $$('.sh-sym-btn').forEach(b => b.addEventListener('click', () => {
+    state.shSym = b.dataset.shsym;
+    renderSignalHistoryCard();
+  }));
+  if ($('#topTfSelect')) $('#topTfSelect').addEventListener('change', (e) => switchTf(e.target.value));
+  if ($('#canvasTfSelect')) $('#canvasTfSelect').addEventListener('change', (e) => switchTf(e.target.value));
+  if ($('#rngZoom')) $('#rngZoom').addEventListener('input', (e) => {
+    state.viewCount = +e.target.value;
+    if ($('#lblZoomVal')) $('#lblZoomVal').textContent = e.target.value;
+    renderChart();
+  });
+  if ($('#rngPan')) $('#rngPan').addEventListener('input', (e) => {
+    const maxOff = Math.max(0, getActiveCandles().length - 18);
+    state.viewOffset = Math.max(0, Math.min(maxOff, maxOff - (+e.target.value)));
+    renderChart();
+  });
+  if ($('#btnScanAllBotsPast')) $('#btnScanAllBotsPast').addEventListener('click', () => {
+    for (const s of ['PAXGUSDT', 'BTCUSDT']) runBotBacktestPast(state.autoPaper[s], s, '15m', [1,2,3,4,5], 7, 23, state.autoPaper[s].riskPct || 1);
+    for (const cb of (state.customBots || [])) runBotBacktestPast(cb, cb.sym, cb.tf, cb.days, cb.startHr, cb.endHr, cb.riskPct);
+    saveAutoBots();
+    storage.set('t49_custom_bots_v30', state.customBots);
+    renderAutoBots();
+    toast('Đã quét quá khứ cho toàn bộ Bot');
+  });
+  if ($('#btnAddCustomBot')) $('#btnAddCustomBot').addEventListener('click', async () => {
+    const sym = $('#nbSym').value;
+    const tf = $('#nbTf').value;
+    const startHr = Math.max(0, Math.min(23, +$('#nbStartHr').value || 0));
+    const endHr = Math.max(0, Math.min(23, +$('#nbEndHr').value || 23));
+    const riskPct = Math.max(0.1, Math.min(10, +$('#nbRisk').value || 1));
+    const name = ($('#nbName').value || '').trim() || `Bot ${symMeta(sym).label} ${TF_LBL[tf]}`;
+    const days = Array.from(document.querySelectorAll('#nbDowRow input:checked')).map(x => +x.value);
+    if (!days.length) { toast('Hãy chọn ít nhất 1 ngày trong tuần'); return; }
+    if (!state.candles[keyOf(sym, tf)] || state.candles[keyOf(sym, tf)].length < 65) {
+      await fetchKlines(sym, tf, 1000);
+    }
+    const cb = { id: uid(), name, sym, tf, days, startHr, endHr, riskPct, enabled: true, balance: 10000, hist: [] };
+    runBotBacktestPast(cb, sym, tf, days, startHr, endHr, riskPct);
+    state.customBots.unshift(cb);
+    storage.set('t49_custom_bots_v30', state.customBots);
+    renderAutoBots();
+  });
   $$('.side-tab').forEach(b => b.addEventListener('click', () => switchSideTab(b.dataset.tab)));
   $$('[data-tool]').forEach(b => b.addEventListener('click', () => setTool(b.dataset.tool)));
   $$('[data-close]').forEach(b => b.addEventListener('click', () => closeModal(b.dataset.close)));
@@ -3270,7 +3536,7 @@
             arr[arr.length - 1] = bar;
           } else if (bar.t > last.t) {
             arr.push(bar);
-            if (arr.length > 320) arr.shift();
+            if (arr.length > 1050) arr.shift();
           }
           state.isLive[keyOf()] = true;
           updateTickerFromCandles(state.sym, arr);

@@ -3,8 +3,8 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-<title>49Trading Pro v2.8 — SMC (BOS/CHoCH · Liquidity Sweep · H1-M15-M5 Filter)</title>
-<link rel="stylesheet" href="style.css?v=29" />
+<title>49Trading Pro v3.0 — SMC (All TF · 1000 Nến · Auto Bot Lịch Tuần)</title>
+<link rel="stylesheet" href="style.css?v=30" />
 </head>
 <body>
 <div id="app" class="hide-draw-bar">
@@ -12,7 +12,7 @@
   <header class="topbar">
     <div class="brand">
       <div class="brand-badge">49</div>
-      <span>49Trading</span><span style="font-size:9.5px;font-weight:700;color:var(--gold);background:var(--gold-soft);padding:1px 5px;border-radius:4px">v2.9</span>
+      <span>49Trading</span><span style="font-size:9.5px;font-weight:700;color:var(--gold);background:var(--gold-soft);padding:1px 5px;border-radius:4px">v3.0</span>
     </div>
     <div class="sep"></div>
 
@@ -31,6 +31,13 @@
     <button class="tb-btn tf-btn active" data-tf="1h">1H</button>
     <button class="tb-btn tf-btn" data-tf="4h">4H</button>
     <button class="tb-btn tf-btn" data-tf="1d">D</button>
+    <select class="tf-select" id="topTfSelect" title="Chọn tất cả khung thời gian">
+      <option value="1m">1m</option><option value="3m">3m</option><option value="5m">5m</option>
+      <option value="15m">15m</option><option value="30m">30m</option><option value="1h" selected>1H</option>
+      <option value="2h">2H</option><option value="4h">4H</option><option value="6h">6H</option>
+      <option value="8h">8H</option><option value="12h">12H</option><option value="1d">1D</option>
+      <option value="3d">3D</option><option value="1w">1W</option><option value="1M">1M</option>
+    </select>
 
     <div class="sep"></div>
     <button class="tb-btn" id="btnIndicators" title="Chỉ báo & lớp SMC">
@@ -140,6 +147,13 @@
         <button class="canvas-tf-btn tf-btn active" data-tf="1h">1H</button>
         <button class="canvas-tf-btn tf-btn" data-tf="4h">4H</button>
         <button class="canvas-tf-btn tf-btn" data-tf="1d">D</button>
+        <select class="canvas-tf-select" id="canvasTfSelect" title="Chọn tất cả khung thời gian">
+          <option value="1m">1m</option><option value="3m">3m</option><option value="5m">5m</option>
+          <option value="15m">15m</option><option value="30m">30m</option><option value="1h" selected>1H</option>
+          <option value="2h">2H</option><option value="4h">4H</option><option value="6h">6H</option>
+          <option value="8h">8H</option><option value="12h">12H</option><option value="1d">1D</option>
+          <option value="3d">3D</option><option value="1w">1W</option><option value="1M">1M</option>
+        </select>
       </div>
       <button id="btnQuickDraw" title="Hiện/ẩn thanh công cụ vẽ">✎ Vẽ</button>
       <button id="btnQuickInd" title="Bật/tắt chỉ báo SMC tự động">Chỉ báo SMC</button>
@@ -177,6 +191,18 @@
     </div>
 
     <canvas id="chartCanvas"></canvas>
+
+    <div class="canvas-sliders" id="canvasSliders" aria-label="Thanh cuộn và phóng to biểu đồ">
+      <label class="cs-item">
+        <span>🔍</span>
+        <input type="range" id="rngZoom" min="20" max="1000" value="110" step="5" title="Phóng to / Thu nhỏ" />
+        <b id="lblZoomVal" class="mono">110</b>
+      </label>
+      <label class="cs-item">
+        <span>↔</span>
+        <input type="range" id="rngPan" min="0" max="900" value="900" step="1" title="Cuộn lịch sử nến" />
+      </label>
+    </div>
 
     <div class="chart-nav">
       <button class="nav-btn" id="navZoomOut" title="Thu nhỏ">−</button>
@@ -277,8 +303,13 @@
 
         <div class="card" id="sigHistCard">
           <div class="card-hd">
-            <span>Tín hiệu gợi ý (100 gần nhất)</span>
+            <span>Tín hiệu gợi ý (100/mã riêng)</span>
             <span id="shWinBadge" class="acc-pill">--% WR</span>
+          </div>
+          <div class="sh-sym-tabs" id="shSymTabs">
+            <button class="sh-sym-btn active" data-shsym="PAXGUSDT">XAUUSD<small id="wrSymXau">--%</small></button>
+            <button class="sh-sym-btn" data-shsym="BTCUSDT">BTCUSDT<small id="wrSymBtc">--%</small></button>
+            <button class="sh-sym-btn" data-shsym="ETHUSDT">ETHUSDT<small id="wrSymEth">--%</small></button>
           </div>
           <div id="shSummary"></div>
           <div class="sh-filter-row">
@@ -312,6 +343,47 @@
       <!-- TAB 4: PAPER TRADING -->
       <section class="side-pane" id="pane-paper">
         <div id="autoBotsWrap" style="display:flex;flex-direction:column;gap:8px"></div>
+
+        <div class="card" id="botScheduleCard">
+          <div class="card-hd">
+            <span>⚙️ Cài đặt lịch &amp; thêm Bot tự động</span>
+            <button class="btn-sec" id="btnScanAllBotsPast" style="height:22px;font-size:10px;padding:0 7px">↻ Quét quá khứ tất cả</button>
+          </div>
+          <div class="form-grid" style="margin-bottom:6px">
+            <div class="field">
+              <label>Cặp tiền</label>
+              <select id="nbSym">
+                <option value="PAXGUSDT">XAUUSD</option>
+                <option value="BTCUSDT">BTCUSDT</option>
+                <option value="ETHUSDT">ETHUSDT</option>
+              </select>
+            </div>
+            <div class="field">
+              <label>Khung thời gian</label>
+              <select id="nbTf">
+                <option value="5m">5m</option><option value="15m" selected>15m</option><option value="30m">30m</option>
+                <option value="1h">1H</option><option value="2h">2H</option><option value="4h">4H</option>
+              </select>
+            </div>
+            <div class="field"><label>Từ giờ (UTC+7)</label><input id="nbStartHr" type="number" min="0" max="23" value="7" /></div>
+            <div class="field"><label>Đến giờ (UTC+7)</label><input id="nbEndHr" type="number" min="0" max="23" value="23" /></div>
+            <div class="field"><label>Rủi ro / lệnh (%)</label><input id="nbRisk" type="number" min="0.1" max="10" step="0.25" value="1" /></div>
+            <div class="field"><label>Tên Bot (tuỳ chọn)</label><input id="nbName" type="text" placeholder="Bot Phiên Âu..." /></div>
+          </div>
+          <div class="field" style="margin-bottom:7px">
+            <label>Ngày giao dịch trong tuần</label>
+            <div class="dow-row" id="nbDowRow">
+              <label class="dow-pill"><input type="checkbox" value="1" checked />T2</label>
+              <label class="dow-pill"><input type="checkbox" value="2" checked />T3</label>
+              <label class="dow-pill"><input type="checkbox" value="3" checked />T4</label>
+              <label class="dow-pill"><input type="checkbox" value="4" checked />T5</label>
+              <label class="dow-pill"><input type="checkbox" value="5" checked />T6</label>
+              <label class="dow-pill"><input type="checkbox" value="6" />T7</label>
+              <label class="dow-pill"><input type="checkbox" value="0" />CN</label>
+            </div>
+          </div>
+          <button class="btn-primary" id="btnAddCustomBot" style="width:100%;height:28px;font-size:11.5px">+ Thêm Bot &amp; Quét tín hiệu quá khứ</button>
+        </div>
 
         <div class="card">
           <div class="card-hd"><span>Tài khoản giả lập</span><button id="btnResetPaper" style="font-size:10.5px;color:var(--down-t)">Đặt lại $10k</button></div>
@@ -350,11 +422,11 @@
 
   <!-- BOTTOM BAR -->
   <footer class="botbar">
-    <button class="bb-btn range-btn" data-bars="36">36 nến</button>
-    <button class="bb-btn range-btn" data-bars="72">72 nến</button>
+    <button class="bb-btn range-btn" data-bars="50">50 nến</button>
     <button class="bb-btn range-btn active" data-bars="110">110 nến</button>
-    <button class="bb-btn range-btn" data-bars="180">180 nến</button>
-    <button class="bb-btn range-btn" data-bars="260">Tất cả</button>
+    <button class="bb-btn range-btn" data-bars="250">250 nến</button>
+    <button class="bb-btn range-btn" data-bars="500">500 nến</button>
+    <button class="bb-btn range-btn" data-bars="1000">1000 / Tất cả</button>
     <div class="tb-spacer"></div>
     <span class="mono" id="clockUtc7" style="font-weight:600;color:var(--text)">00:00:00 UTC+7</span>
     <div class="sep" style="height:14px"></div>
@@ -535,6 +607,6 @@
 
 <div id="toast"></div>
 
-<script src="app.js?v=29"></script>
+<script src="app.js?v=30"></script>
 </body>
 </html>
