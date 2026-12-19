@@ -13,15 +13,22 @@
   const THEMES = ['light', 'dark', 'oled'];
 
   const INDICATOR_DEFS = [
+    { id: 'swing', name: 'Swing High/Low Pivot', desc: 'Đánh dấu HH/LH/HL/LL (tuỳ chỉnh Pivot)', color: '#f59e0b' },
+    { id: 'bos', name: 'BOS / CHoCH (Đảo chiều)', desc: 'Phá vỡ cấu trúc BOS & đảo chiều xu hướng CHoCH/MSS', color: '#2563eb' },
+    { id: 'sweep', name: 'Liquidity Sweep (Tự động)', desc: 'Tự tìm quét EQH/EQL, PDH/PDL, Swing H/L, Asia H/L', color: '#ef4444' },
+    { id: 'fvg', name: 'FVG (co theo râu nến)', desc: 'Phần lấp tô xám + % còn lại', color: '#0ea5e9' },
+    { id: 'ifvg', name: 'IFVG (Đảo chiều)', desc: 'FVG bị đóng nến xuyên qua giữ nguyên khung', color: '#8b5cf6' },
+    { id: 'ob', name: 'OB (Order Block)', desc: 'Khối lệnh Swing trước nhịp phá vỡ', color: '#12936d' },
+    { id: 'iob', name: 'IOB (Internal OB)', desc: 'Khối lệnh cấu trúc nội bộ ngắn hạn', color: '#14b8a6' },
+    { id: 'fibauto', name: 'Auto Fib Retracement', desc: 'Tự kẻ Fib từ Pivot 5 (0.5 · 0.618 · 0.705 · 0.786 OTE)', color: '#d19c22' },
+    { id: 'fibmtf', name: 'Target TP1/TP2 (BSL/SSL)', desc: 'Đường mục tiêu chốt lời theo thanh khoản BSL/SSL khung hiện tại', color: '#10b981' },
+    { id: 'liq', name: 'Thanh khoản (4 nhóm)', desc: 'EQH/EQL, PDH/PDL, Swing H/L, Asia H/L', color: '#f97316' },
     { id: 'ema20', name: 'EMA 20', desc: 'Trung bình luỹ thừa nhanh', color: '#2563eb' },
     { id: 'ema50', name: 'EMA 50', desc: 'Xu hướng trung hạn SMC', color: '#d19c22' },
     { id: 'ema200', name: 'EMA 200', desc: 'Xu hướng dài hạn', color: '#8b5cf6' },
     { id: 'bb', name: 'Bollinger Bands', desc: 'Dải biến động 20, 2', color: '#64748b' },
     { id: 'vwap', name: 'VWAP phiên', desc: 'Giá bình quân gia quyền khối lượng', color: '#ec4899' },
     { id: 'supertrend', name: 'SuperTrend', desc: 'Bám xu hướng ATR (10, 3)', color: '#12936d' },
-    { id: 'fvg', name: 'FVG tự động', desc: 'Khoảng trống giá trị chưa lấp đầy', color: '#0ea5e9' },
-    { id: 'fibmtf', name: 'Fib MTF (1.272 / 1.414)', desc: 'TP mở rộng đa khung & SL swing', color: '#10b981' },
-    { id: 'liq', name: 'Thanh khoản (EQH/EQL)', desc: 'Đỉnh/đáy bằng nhau & PDH/PDL', color: '#f59e0b' },
     { id: 'vol', name: 'Khối lượng (Volume)', desc: 'Cột khối lượng phía dưới biểu đồ', color: '#94a3b8' },
     { id: 'rsi', name: 'RSI 14', desc: 'Khung dao động động lượng phụ', color: '#a855f7' }
   ];
@@ -35,7 +42,7 @@
     sym: 'PAXGUSDT',
     tf: '1h',
     theme: storage.get('t49_theme', 'light'),
-    chartMode: storage.get('t49_mode', 'tv'), // 'tv' | 'canvas'
+    chartMode: storage.get('t49_mode_v26', 'canvas'), // 'tv' | 'canvas'
     tvFeed: storage.get('t49_tvfeed', 'primary'), // 'primary' | 'alt'
     tool: 'cursor',
     magnet: false,
@@ -45,9 +52,12 @@
     scalePct: false,
     scaleLog: false,
     scaleAuto: true,
-    indicators: storage.get('t49_inds', { ema50: true, fvg: true, fibmtf: true, liq: true, vol: true, rsi: true }),
+    indicators: storage.get('t49_inds_v28', { swing: true, bos: true, sweep: true, fvg: true, ifvg: true, ob: true, iob: true, fibauto: true, fibmtf: false, liq: true, ema50: true, vol: true, rsi: true }),
+    cfg: storage.get('t49_cfg_v25', { swingLen: 5, fibLen: 5, iobLen: 3 }),
     candles: {},      // key: `${sym}_${tf}` -> [{t,o,h,l,c,v}]
     spotXau: null,
+    xauOffset: 0,
+    showDrawBar: false,
     isLive: {},       // key -> bool
     ticker: {},       // sym -> {price, chg, pct}
     viewCount: 110,
@@ -64,7 +74,14 @@
     drag: null,
     replay: { active: false, idx: 0, playing: false, timer: null },
     paper: storage.get('t49_paper', { balance: 10000, open: [], hist: [] }),
+    autoPaper: storage.get('t49_autopaper_v29', {
+      PAXGUSDT: { enabled: true, balance: 10000, riskPct: 1, open: null, hist: [], lastBarT: 0 },
+      BTCUSDT:  { enabled: true, balance: 10000, riskPct: 1, open: null, hist: [], lastBarT: 0 }
+    }),
+    sigHistory: storage.get('t49_sig_hist_v29', []),
+    shFilter: 'all',
     sigFilter: 'all',
+    entryFilterSide: 'auto',
     allSignals: [],
     refreshTimer: null
   };
@@ -146,7 +163,7 @@
 
   function currentTvSymbol() {
     const m = symMeta();
-    return state.tvFeed === 'primary' ? m.tvPrimary : m.tvAlt;
+    return m.tvPrimary;
   }
 
   function updateModeUI() {
@@ -155,9 +172,9 @@
     $('#tvContainer').classList.toggle('show', isTv);
     $('#btnModeTV').classList.toggle('active', isTv);
     $('#btnModeCanvas').classList.toggle('active', !isTv);
-    $('#btnFeedPrimary').classList.toggle('active', state.tvFeed === 'primary');
-    $('#btnFeedAlt').classList.toggle('active', state.tvFeed === 'alt');
-    $('#tvSymReadout').textContent = `${currentTvSymbol()} · ${TF_LBL[state.tf]} · Fib MTF 1.272 / 1.414`;
+    if ($('#btnFeedPrimary')) $('#btnFeedPrimary').classList.toggle('active', true);
+    if ($('#btnFeedAlt')) $('#btnFeedAlt').classList.toggle('active', false);
+    $('#tvSymReadout').textContent = `${currentTvSymbol()} · ${TF_LBL[state.tf]} · Target TP1/TP2 BSL/SSL`;
   }
 
   function renderTradingView() {
@@ -210,7 +227,7 @@
 
   function setChartMode(mode) {
     state.chartMode = mode;
-    storage.set('t49_mode', mode);
+    storage.set('t49_mode_v26', mode);
     updateModeUI();
     if (mode === 'tv') renderTradingView();
     else setTimeout(renderChart, 40);
@@ -268,6 +285,9 @@
       const raw = await res.json();
       if (!Array.isArray(raw) || raw.length < 30) throw new Error('Bad data');
       const arr = raw.map(r => ({ t: +r[0], o: +r[1], h: +r[2], l: +r[3], c: +r[4], v: +r[5] }));
+      if (sym === 'PAXGUSDT' && state.xauOffset) {
+        for (const b of arr) { b.o += state.xauOffset; b.h += state.xauOffset; b.l += state.xauOffset; b.c += state.xauOffset; }
+      }
       state.candles[k] = arr;
       state.isLive[k] = true;
       updateTickerFromCandles(sym, arr);
@@ -291,8 +311,33 @@
       clearTimeout(t);
       if (!res.ok) return;
       const d = await res.json();
-      if (d && Number.isFinite(+d.price)) state.spotXau = +d.price;
+      if (d && Number.isFinite(+d.price)) {
+        state.spotXau = +d.price;
+        syncXauSpotBasis();
+      }
     } catch {}
+  }
+
+
+  function syncXauSpotBasis() {
+    if (!state.spotXau) return;
+    const arr = state.candles[keyOf('PAXGUSDT', state.tf)] || state.candles[keyOf('PAXGUSDT', '1h')];
+    if (!arr || !arr.length) return;
+    const last = arr[arr.length - 1];
+    const diff = state.spotXau - last.c;
+    // Apply only if reasonable basis (< 3% of price) so bad API ticks never break chart
+    if (Math.abs(diff) > 0.05 && Math.abs(diff) <= state.spotXau * 0.03) {
+      state.xauOffset = +(state.xauOffset + diff).toFixed(2);
+      for (const tf of TFS) {
+        const k = keyOf('PAXGUSDT', tf);
+        const list = state.candles[k];
+        if (!list) continue;
+        for (const bar of list) {
+          bar.o += diff; bar.h += diff; bar.l += diff; bar.c += diff;
+        }
+        updateTickerFromCandles('PAXGUSDT', list);
+      }
+    }
   }
 
   function updateTickerFromCandles(sym, arr) {
@@ -312,7 +357,7 @@
     pill.classList.remove('live', 'mock', 'err');
     if (live) {
       pill.classList.add('live');
-      $('#connText').textContent = 'Live · Binance';
+      $('#connText').textContent = (state.sym === 'PAXGUSDT' && state.spotXau) ? 'Live · XAU Spot' : 'Live · Binance';
     } else {
       pill.classList.add('mock');
       $('#connText').textContent = 'Mô phỏng dự phòng';
@@ -323,7 +368,8 @@
     updateConnPill();
     await Promise.all([
       fetchKlines(state.sym, state.tf, 260),
-      fetchKlines(state.sym, '15m', 120),
+      fetchKlines(state.sym, '5m', 160),
+      fetchKlines(state.sym, '15m', 160),
       fetchKlines(state.sym, '1h', 160),
       fetchKlines(state.sym, '4h', 140),
       fetchKlines(state.sym, '1d', 120),
@@ -332,12 +378,13 @@
     updateConnPill();
     prefillPaperFromSignal(false);
     refreshUI();
+    connectLiveWs();
   }
 
   async function scanAllSignals() {
     const jobs = [];
     for (const s of SYMBOLS) {
-      for (const tf of ['15m', '1h', '4h']) {
+      for (const tf of ['5m', '15m', '1h', '4h']) {
         jobs.push(fetchKlines(s.id, tf, 180));
       }
       jobs.push(fetchKlines(s.id, '1d', 100));
@@ -455,44 +502,90 @@
     return { st, dir };
   }
 
-  function detectFVGs(arr) {
+  function detectPivots(arr, len = 5) {
+    const highs = [], lows = [];
+    const L = Math.max(2, Math.min(20, len | 0));
+    for (let i = L; i < arr.length - L; i++) {
+      let isH = true, isL = true;
+      for (let k = 1; k <= L; k++) {
+        if (arr[i].h <= arr[i - k].h || arr[i].h < arr[i + k].h) isH = false;
+        if (arr[i].l >= arr[i - k].l || arr[i].l > arr[i + k].l) isL = false;
+      }
+      if (isH) {
+        const prev = highs[highs.length - 1];
+        highs.push({ idx: i, price: arr[i].h, tag: !prev ? 'SH' : (arr[i].h > prev.price ? 'HH' : 'LH') });
+      }
+      if (isL) {
+        const prev = lows[lows.length - 1];
+        lows.push({ idx: i, price: arr[i].l, tag: !prev ? 'SL' : (arr[i].l < prev.price ? 'LL' : 'HL') });
+      }
+    }
+    return { highs, lows };
+  }
+
+  // FVG co theo giá điền vào tính luôn râu nến (wick-shrinking) + giữ IFVG khi bị phá đóng nến hoàn toàn
+  function detectFVGsAndIFVGs(arr) {
     const fvgs = [];
+    const ifvgs = [];
     for (let i = 2; i < arr.length; i++) {
       const a = arr[i - 2], c = arr[i];
       // Bullish FVG
       if (c.l > a.h) {
-        const top = c.l, bot = a.h, size = top - bot;
-        let filled = 0;
+        const origTop = c.l, origBot = a.h, size = origTop - origBot;
+        let curTop = origTop;
+        let filled = false, inverted = false, invIdx = -1;
         for (let j = i + 1; j < arr.length; j++) {
-          if (arr[j].l <= bot) { filled = 1; break; }
-          if (arr[j].l < top) filled = Math.max(filled, (top - arr[j].l) / size);
+          // Track wick penetration inside Bullish FVG
+          if (arr[j].l < curTop) curTop = Math.max(origBot, arr[j].l);
+          if (arr[j].c < origBot) { inverted = true; invIdx = j; break; }
+          if (curTop <= origBot + size * 0.02) { filled = true; break; }
         }
-        if (filled < 0.98) fvgs.push({ type: 'bull', idx: i - 1, top, bot, ce: (top + bot) / 2, rem: Math.round((1 - filled) * 100) });
+        if (inverted) {
+          // Bearish IFVG retained at full size until completely closed/filled above origTop
+          let ifvgGone = false;
+          for (let j = invIdx + 1; j < arr.length; j++) {
+            if (arr[j].c > origTop) { ifvgGone = true; break; }
+          }
+          if (!ifvgGone) ifvgs.push({ type: 'bear', idx: invIdx, top: origTop, bot: origBot, mid: (origTop + origBot) / 2 });
+        } else if (!filled) {
+          const rem = Math.round(((curTop - origBot) / Math.max(1e-6, size)) * 100);
+          fvgs.push({ type: 'bull', idx: i - 1, origTop, origBot, curTop, curBot: origBot, top: curTop, bot: origBot, ce: (curTop + origBot) / 2, rem });
+        }
       }
       // Bearish FVG
       if (c.h < a.l) {
-        const top = a.l, bot = c.h, size = top - bot;
-        let filled = 0;
+        const origTop = a.l, origBot = c.h, size = origTop - origBot;
+        let curBot = origBot;
+        let filled = false, inverted = false, invIdx = -1;
         for (let j = i + 1; j < arr.length; j++) {
-          if (arr[j].h >= top) { filled = 1; break; }
-          if (arr[j].h > bot) filled = Math.max(filled, (arr[j].h - bot) / size);
+          if (arr[j].h > curBot) curBot = Math.min(origTop, arr[j].h);
+          if (arr[j].c > origTop) { inverted = true; invIdx = j; break; }
+          if (curBot >= origTop - size * 0.02) { filled = true; break; }
         }
-        if (filled < 0.98) fvgs.push({ type: 'bear', idx: i - 1, top, bot, ce: (top + bot) / 2, rem: Math.round((1 - filled) * 100) });
+        if (inverted) {
+          let ifvgGone = false;
+          for (let j = invIdx + 1; j < arr.length; j++) {
+            if (arr[j].c < origBot) { ifvgGone = true; break; }
+          }
+          if (!ifvgGone) ifvgs.push({ type: 'bull', idx: invIdx, top: origTop, bot: origBot, mid: (origTop + origBot) / 2 });
+        } else if (!filled) {
+          const rem = Math.round(((origTop - curBot) / Math.max(1e-6, size)) * 100);
+          fvgs.push({ type: 'bear', idx: i - 1, origTop, origBot, curTop: origTop, curBot, top: origTop, bot: curBot, ce: (origTop + curBot) / 2, rem });
+        }
       }
     }
-    return fvgs.slice(-8);
+    return { fvgs: fvgs.slice(-7), ifvgs: ifvgs.slice(-5) };
   }
 
+  function detectFVGs(arr) { return detectFVGsAndIFVGs(arr).fvgs; }
 
-  function detectOBs(arr) {
+  function detectOBs(arr, mult = 1.15, limit = 4) {
     const obs = [];
     const atrArr = calcATR(arr, 14);
     for (let i = 3; i < arr.length - 1; i++) {
       const atr = atrArr[i] || (arr[i].c * 0.004);
-      const prev = arr[i - 1];
-      const cur = arr[i];
-      const impulse = Math.abs(cur.c - cur.o);
-      if (impulse < atr * 1.15) continue;
+      const prev = arr[i - 1], cur = arr[i];
+      if (Math.abs(cur.c - cur.o) < atr * mult) continue;
       if (prev.c < prev.o && cur.c > cur.o && cur.c > prev.h) {
         let broken = false;
         for (let j = i + 1; j < arr.length; j++) { if (arr[j].c < prev.l) { broken = true; break; } }
@@ -504,62 +597,451 @@
         if (!broken) obs.push({ type: 'bear', idx: i - 1, top: prev.h, bot: prev.l, mid: (prev.h + prev.l) / 2 });
       }
     }
-    return obs.slice(-6);
+    return obs.slice(-limit);
   }
 
-  function detectLiquidity(arr) {
-    if (arr.length < 30) return { above: [], below: [], pdh: null, pdl: null };
+  function detectIOBs(arr, lookback = 3) {
+    const iobs = [];
+    const L = Math.max(2, Math.min(10, lookback | 0));
+    for (let i = L + 1; i < arr.length - 1; i++) {
+      const prevH = Math.max(...arr.slice(i - L, i).map(c => c.h));
+      const prevL = Math.min(...arr.slice(i - L, i).map(c => c.l));
+      if (arr[i].c > prevH && arr[i - 1].c < arr[i - 1].o) {
+        const ob = arr[i - 1];
+        let broken = false;
+        for (let j = i + 1; j < arr.length; j++) { if (arr[j].c < ob.l) { broken = true; break; } }
+        if (!broken) iobs.push({ type: 'bull', idx: i - 1, top: ob.h, bot: ob.l, mid: (ob.h + ob.l) / 2 });
+      }
+      if (arr[i].c < prevL && arr[i - 1].c > arr[i - 1].o) {
+        const ob = arr[i - 1];
+        let broken = false;
+        for (let j = i + 1; j < arr.length; j++) { if (arr[j].c > ob.h) { broken = true; break; } }
+        if (!broken) iobs.push({ type: 'bear', idx: i - 1, top: ob.h, bot: ob.l, mid: (ob.h + ob.l) / 2 });
+      }
+    }
+    return iobs.slice(-4);
+  }
+
+  // SMC Structure Detection: BOS (continuation) & CHoCH / MSS (trend reversal)
+  function detectStructure(arr, swingLen = 5) {
+    if (!arr || arr.length < Math.max(20, swingLen * 3)) {
+      return { events: [], lastBias: 'flat', lastEvent: null, lastBos: null, lastChoch: null, lastMss: null };
+    }
+    const L = Math.max(2, Math.min(20, swingLen | 0));
+    const pv = detectPivots(arr, L);
+    const atrArr = calcATR(arr, 14);
+
+    // Combine confirmed pivots sorted by pivot index
+    const allPiv = [
+      ...pv.highs.map(p => ({ ...p, kind: 'H', confirmIdx: p.idx + L })),
+      ...pv.lows.map(p => ({ ...p, kind: 'L', confirmIdx: p.idx + L }))
+    ].sort((a, b) => a.idx - b.idx);
+
+    const events = [];
+    let bias = 'flat';
+    let activeH = null, activeL = null;
+    let pCursor = 0;
+
+    for (let i = L * 2; i < arr.length; i++) {
+      while (pCursor < allPiv.length && allPiv[pCursor].confirmIdx <= i) {
+        const p = allPiv[pCursor++];
+        if (p.kind === 'H') activeH = { ...p, broken: false };
+        else activeL = { ...p, broken: false };
+      }
+      const c = arr[i];
+      const atr = atrArr[i] || (c.c * 0.004);
+      const body = Math.abs(c.c - c.o);
+      const isDisp = body >= atr * 1.05 && body / Math.max(1e-6, c.h - c.l) >= 0.55;
+
+      // Break above active Swing High (body close)
+      if (activeH && !activeH.broken && c.c > activeH.price) {
+        const isReversal = (bias === 'dn');
+        const tag = isReversal ? (isDisp ? 'MSS' : 'CHoCH') : 'BOS';
+        events.push({
+          type: isReversal ? 'choch' : 'bos',
+          tag,
+          isMss: isReversal && isDisp,
+          dir: 'up',
+          pivotIdx: activeH.idx,
+          breakIdx: i,
+          price: activeH.price,
+          disp: isDisp
+        });
+        activeH.broken = true;
+        bias = 'up';
+      }
+      // Break below active Swing Low (body close)
+      if (activeL && !activeL.broken && c.c < activeL.price) {
+        const isReversal = (bias === 'up');
+        const tag = isReversal ? (isDisp ? 'MSS' : 'CHoCH') : 'BOS';
+        events.push({
+          type: isReversal ? 'choch' : 'bos',
+          tag,
+          isMss: isReversal && isDisp,
+          dir: 'dn',
+          pivotIdx: activeL.idx,
+          breakIdx: i,
+          price: activeL.price,
+          disp: isDisp
+        });
+        activeL.broken = true;
+        bias = 'dn';
+      }
+    }
+
+    const recent = events.slice(-14);
+    const lastEvent = recent[recent.length - 1] || null;
+    const lastBos = recent.slice().reverse().find(e => e.type === 'bos') || null;
+    const lastChoch = recent.slice().reverse().find(e => e.type === 'choch') || null;
+    const lastMss = recent.slice().reverse().find(e => e.isMss || e.type === 'choch') || null;
+    return { events: recent, lastBias: bias, lastEvent, lastBos, lastChoch, lastMss };
+  }
+
+  // Automatic Liquidity Detection: EQH/EQL, PDH/PDL, Swing H/L, Asia H/L (UTC+7 07:00-14:00)
+  function detectLiquidity(arr, swingLen = 5) {
+    if (!arr || arr.length < 24) {
+      return {
+        above: [], below: [],
+        pdh: null, pdl: null, pdhIdx: 0, pdlIdx: 0,
+        asiaHigh: null, asiaLow: null, asiaHighIdx: 0, asiaLowIdx: 0,
+        eqh: [], eql: [], swingHighs: [], swingLows: [], allPools: []
+      };
+    }
     const last = arr[arr.length - 1].c;
     const atrArr = calcATR(arr, 14);
     const atr = atrArr[arr.length - 1] || (last * 0.004);
     const tol = atr * 0.25;
+    const L = Math.max(2, Math.min(20, swingLen | 0));
 
-    const highs = [], lows = [];
-    for (let i = 3; i < arr.length - 3; i++) {
-      let isH = true, isL = true;
-      for (let k = 1; k <= 3; k++) {
-        if (arr[i].h <= arr[i - k].h || arr[i].h < arr[i + k].h) isH = false;
-        if (arr[i].l >= arr[i - k].l || arr[i].l > arr[i + k].l) isL = false;
-      }
-      if (isH) highs.push(arr[i].h);
-      if (isL) lows.push(arr[i].l);
-    }
+    // 1. Swing High / Swing Low
+    const pv = detectPivots(arr, Math.min(4, L));
+    const highs = pv.highs.map(p => ({ price: p.price, idx: p.idx }));
+    const lows = pv.lows.map(p => ({ price: p.price, idx: p.idx }));
 
-    const cluster = (pts, lbl) => {
+    // 2. Equal High / Equal Low (EQH / EQL)
+    const cluster = (pts, lbl, kind) => {
       const used = new Array(pts.length).fill(false);
       const res = [];
       for (let i = 0; i < pts.length; i++) {
         if (used[i]) continue;
         let grp = [pts[i]]; used[i] = true;
         for (let j = i + 1; j < pts.length; j++) {
-          if (!used[j] && Math.abs(pts[j] - pts[i]) <= tol) { grp.push(pts[j]); used[j] = true; }
+          if (!used[j] && Math.abs(pts[j].price - pts[i].price) <= tol) { grp.push(pts[j]); used[j] = true; }
         }
         if (grp.length >= 2) {
-          const avg = grp.reduce((a, b) => a + b, 0) / grp.length;
-          res.push({ price: avg, label: `${lbl} ×${grp.length}`, cnt: grp.length });
+          const avg = grp.reduce((a, b) => a + b.price, 0) / grp.length;
+          const lastIdx = Math.max(...grp.map(x => x.idx));
+          res.push({ price: avg, idx: lastIdx, label: `${lbl} ×${grp.length}`, shortLbl: lbl, kind, cnt: grp.length });
         }
       }
       return res;
     };
 
-    const eqh = cluster(highs, 'Đỉnh bằng nhau');
-    const eql = cluster(lows, 'Đáy bằng nhau');
+    const eqh = cluster(highs, 'EQH', 'EQH').slice(-4);
+    const eql = cluster(lows, 'EQL', 'EQL').slice(-4);
 
-    // PDH/PDL from slice roughly 24-48 bars ago or previous calendar day
-    const slicePrev = arr.slice(Math.max(0, arr.length - 48), Math.max(1, arr.length - 18));
-    const pdh = Math.max(...slicePrev.map(c => c.h));
-    const pdl = Math.min(...slicePrev.map(c => c.l));
+    const swingHighs = pv.highs.slice(-3).map(p => ({ price: p.price, idx: p.idx, label: `Swing High (${p.tag})`, shortLbl: 'Swing H', kind: 'SH', dir: 'up' }));
+    const swingLows = pv.lows.slice(-3).map(p => ({ price: p.price, idx: p.idx, label: `Swing Low (${p.tag})`, shortLbl: 'Swing L', kind: 'SL', dir: 'dn' }));
 
-    const all = [
+    // 3. Previous Day High / Low (PDH / PDL) in UTC+7 calendar day
+    const dayMap = new Map();
+    for (let i = 0; i < arr.length; i++) {
+      const dayKey = Math.floor((arr[i].t + 7 * 3600000) / 86400000);
+      if (!dayMap.has(dayKey)) dayMap.set(dayKey, []);
+      dayMap.get(dayKey).push({ idx: i, h: arr[i].h, l: arr[i].l });
+    }
+    const dayKeys = Array.from(dayMap.keys()).sort((a, b) => a - b);
+    let pdh = null, pdl = null, pdhIdx = 0, pdlIdx = 0;
+    if (dayKeys.length >= 2) {
+      const prevBars = dayMap.get(dayKeys[dayKeys.length - 2]);
+      let hi = -Infinity, lo = Infinity;
+      for (const b of prevBars) {
+        if (b.h > hi) { hi = b.h; pdhIdx = b.idx; }
+        if (b.l < lo) { lo = b.l; pdlIdx = b.idx; }
+      }
+      pdh = hi; pdl = lo;
+    } else {
+      const start = Math.max(0, arr.length - 48), end = Math.max(1, arr.length - 18);
+      let hi = -Infinity, lo = Infinity;
+      for (let i = start; i < end; i++) {
+        if (arr[i].h > hi) { hi = arr[i].h; pdhIdx = i; }
+        if (arr[i].l < lo) { lo = arr[i].l; pdlIdx = i; }
+      }
+      pdh = hi; pdl = lo;
+    }
+
+    // 4. Asia Session High / Low (UTC+7: 07:00 - 14:00)
+    const asiaSessions = new Map();
+    for (let i = 0; i < arr.length; i++) {
+      const u7 = new Date(arr[i].t + 7 * 3600000);
+      const hr = u7.getUTCHours();
+      if (hr >= 7 && hr < 14) {
+        const dKey = Math.floor((arr[i].t + 7 * 3600000) / 86400000);
+        if (!asiaSessions.has(dKey)) asiaSessions.set(dKey, []);
+        asiaSessions.get(dKey).push({ idx: i, h: arr[i].h, l: arr[i].l });
+      }
+    }
+    let asiaHigh = null, asiaLow = null, asiaHighIdx = 0, asiaLowIdx = 0;
+    if (asiaSessions.size > 0) {
+      const aKeys = Array.from(asiaSessions.keys()).sort((a, b) => a - b);
+      const aBars = asiaSessions.get(aKeys[aKeys.length - 1]);
+      let hi = -Infinity, lo = Infinity;
+      for (const b of aBars) {
+        if (b.h > hi) { hi = b.h; asiaHighIdx = b.idx; }
+        if (b.l < lo) { lo = b.l; asiaLowIdx = b.idx; }
+      }
+      asiaHigh = hi; asiaLow = lo;
+    }
+
+    const allPools = [
       ...eqh.map(x => ({ ...x, dir: 'up' })),
       ...eql.map(x => ({ ...x, dir: 'dn' })),
-      { price: pdh, label: 'Đỉnh phiên trước (PDH)', dir: 'up' },
-      { price: pdl, label: 'Đáy phiên trước (PDL)', dir: 'dn' }
+      ...swingHighs,
+      ...swingLows
+    ];
+    if (pdh != null) allPools.push({ price: pdh, idx: pdhIdx, label: 'PDH (Ngày trước)', shortLbl: 'PDH', kind: 'PDH', dir: 'up' });
+    if (pdl != null) allPools.push({ price: pdl, idx: pdlIdx, label: 'PDL (Ngày trước)', shortLbl: 'PDL', kind: 'PDL', dir: 'dn' });
+    if (asiaHigh != null) allPools.push({ price: asiaHigh, idx: asiaHighIdx, label: 'Asia High (07–14h)', shortLbl: 'Asia H', kind: 'ASIA_H', dir: 'up' });
+    if (asiaLow != null) allPools.push({ price: asiaLow, idx: asiaLowIdx, label: 'Asia Low (07–14h)', shortLbl: 'Asia L', kind: 'ASIA_L', dir: 'dn' });
+
+    const above = allPools.filter(x => x.price > last).sort((a, b) => a.price - b.price).slice(0, 4);
+    const below = allPools.filter(x => x.price < last).sort((a, b) => b.price - a.price).slice(0, 4);
+    return { above, below, pdh, pdl, pdhIdx, pdlIdx, asiaHigh, asiaLow, asiaHighIdx, asiaLowIdx, eqh, eql, swingHighs, swingLows, allPools };
+  }
+
+  // Automatic Liquidity Sweep Detection against EQH/EQL, PDH/PDL, Swing H/L, Asia H/L
+  function detectLiquiditySweeps(arr, liqObj = null, lookback = 45) {
+    if (!arr || arr.length < 25) return { sweeps: [], recentBsl: null, recentSsl: null };
+    const liq = liqObj || detectLiquidity(arr, state.cfg?.swingLen || 5);
+    const sweeps = [];
+    const startScan = Math.max(2, arr.length - lookback);
+    const seen = new Set();
+
+    for (const pool of liq.allPools) {
+      const scanFrom = Math.max(startScan, (pool.idx || 0) + 1);
+      for (let i = scanFrom; i < arr.length; i++) {
+        const c = arr[i];
+        if (pool.dir === 'up' && c.h > pool.price && c.c < pool.price) {
+          const k = `BSL_${pool.kind}_${i}`;
+          if (!seen.has(k)) {
+            seen.add(k);
+            sweeps.push({
+              dir: 'bsl', // Buy-side liquidity swept (bearish rejection)
+              kind: pool.kind,
+              label: `Sweep ${pool.shortLbl}`,
+              levelPrice: pool.price,
+              levelIdx: pool.idx || Math.max(0, i - 10),
+              sweepIdx: i,
+              sweepPrice: c.h
+            });
+            break; // keep first clean sweep of this pool
+          }
+        }
+        if (pool.dir === 'dn' && c.l < pool.price && c.c > pool.price) {
+          const k = `SSL_${pool.kind}_${i}`;
+          if (!seen.has(k)) {
+            seen.add(k);
+            sweeps.push({
+              dir: 'ssl', // Sell-side liquidity swept (bullish rejection)
+              kind: pool.kind,
+              label: `Sweep ${pool.shortLbl}`,
+              levelPrice: pool.price,
+              levelIdx: pool.idx || Math.max(0, i - 10),
+              sweepIdx: i,
+              sweepPrice: c.l
+            });
+            break;
+          }
+        }
+      }
+    }
+
+    sweeps.sort((a, b) => a.sweepIdx - b.sweepIdx);
+    const recentWindow = arr.length - 20;
+    const recentBsl = sweeps.slice().reverse().find(s => s.dir === 'bsl' && s.sweepIdx >= recentWindow) || null;
+    const recentSsl = sweeps.slice().reverse().find(s => s.dir === 'ssl' && s.sweepIdx >= recentWindow) || null;
+    return { sweeps: sweeps.slice(-10), recentBsl, recentSsl };
+  }
+
+  // Displacement detector (strong impulsive candle)
+  function detectDisplacement(arr, lookback = 18) {
+    if (!arr || arr.length < 20) return { bull: false, bear: false, bullIdx: -1, bearIdx: -1 };
+    const atrArr = calcATR(arr, 14);
+    let bullIdx = -1, bearIdx = -1;
+    const start = Math.max(1, arr.length - lookback);
+    for (let i = arr.length - 1; i >= start; i--) {
+      const c = arr[i];
+      const atr = atrArr[i] || (c.c * 0.004);
+      const body = Math.abs(c.c - c.o);
+      const rng = Math.max(1e-6, c.h - c.l);
+      if (body >= atr * 1.15 && body / rng >= 0.58) {
+        if (c.c > c.o && bullIdx < 0) bullIdx = i;
+        if (c.c < c.o && bearIdx < 0) bearIdx = i;
+      }
+    }
+    return { bull: bullIdx >= 0, bear: bearIdx >= 0, bullIdx, bearIdx };
+  }
+
+  // Fast on-chart historical backtest for real win-rate %
+  function calcHistoricalAccuracy(arr, side) {
+    if (!arr || arr.length < 70) return { winRate: null, wins: 0, total: 0 };
+    const isLong = side === 'long';
+    const atrArr = calcATR(arr, 14);
+    const ema50 = calcEMA(arr, 50);
+    let wins = 0, total = 0;
+
+    for (let i = 52; i < arr.length - 14; i += 3) {
+      const c = arr[i], p = arr[i - 1];
+      const atr = atrArr[i] || (c.c * 0.004);
+      const e50 = ema50[i] || c.c;
+      const body = Math.abs(c.c - c.o);
+      const trendOk = isLong ? c.c > e50 : c.c < e50;
+      const sweepLike = isLong
+        ? (c.l < Math.min(arr[i - 2].l, arr[i - 3].l, p.l) && c.c > p.l)
+        : (c.h > Math.max(arr[i - 2].h, arr[i - 3].h, p.h) && c.c < p.h);
+      const dispLike = isLong ? (c.c > c.o && body >= atr * 0.85) : (c.c < c.o && body >= atr * 0.85);
+      if (!(trendOk && (sweepLike || dispLike))) continue;
+
+      const entry = c.c;
+      const sl = isLong ? entry - atr * 1.2 : entry + atr * 1.2;
+      const tp = isLong ? entry + atr * 1.8 : entry - atr * 1.8; // 1.5R
+      let outcome = 0;
+      for (let j = i + 1; j <= Math.min(arr.length - 1, i + 14); j++) {
+        if (isLong) {
+          if (arr[j].l <= sl) { outcome = -1; break; }
+          if (arr[j].h >= tp) { outcome = 1; break; }
+        } else {
+          if (arr[j].h >= sl) { outcome = -1; break; }
+          if (arr[j].l <= tp) { outcome = 1; break; }
+        }
+      }
+      if (outcome !== 0) {
+        total++;
+        if (outcome === 1) wins++;
+      }
+    }
+    return { winRate: total >= 3 ? Math.round((wins / total) * 100) : null, wins, total };
+  }
+
+  // Dedicated SMC H1 -> M15 -> M5 Entry Filter (exact 7-criteria matrix + 6-step checklist + %)
+  function evaluateSmcEntryFilter(sym = state.sym) {
+    const h1 = state.candles[keyOf(sym, '1h')] || state.candles[keyOf(sym, state.tf)] || [];
+    const m15 = state.candles[keyOf(sym, '15m')] || state.candles[keyOf(sym, state.tf)] || [];
+    const m5 = state.candles[keyOf(sym, '5m')] || state.candles[keyOf(sym, '15m')] || [];
+    if (h1.length < 25 && m15.length < 25) return null;
+
+    const h1Bias = getBias(h1);
+    const h1Struct = detectStructure(h1, state.cfg?.swingLen || 5);
+    const h1Obs = detectOBs(h1, 1.1, 4);
+    const h1Last = h1[h1.length - 1]?.c || 0;
+    const h1Atr = (calcATR(h1, 14).slice(-1)[0]) || h1Last * 0.006;
+
+    const inBearSupply = h1Obs.some(o => o.type === 'bear' && h1Last >= o.bot - h1Atr * 0.6 && h1Last <= o.top + h1Atr * 0.6);
+    const inBullDemand = h1Obs.some(o => o.type === 'bull' && h1Last >= o.bot - h1Atr * 0.6 && h1Last <= o.top + h1Atr * 0.6);
+    const h1BearOk = h1Bias === 'dn' || h1Struct.lastBias === 'dn' || inBearSupply;
+    const h1BullOk = h1Bias === 'up' || h1Struct.lastBias === 'up' || inBullDemand;
+
+    const m15Liq = detectLiquidity(m15, state.cfg?.swingLen || 5);
+    const m15Sweeps = detectLiquiditySweeps(m15, m15Liq, 40);
+    const m15SweepBsl = Boolean(m15Sweeps.recentBsl);
+    const m15SweepSsl = Boolean(m15Sweeps.recentSsl);
+
+    const m5Struct = detectStructure(m5, Math.min(4, state.cfg?.swingLen || 5));
+    const m5BullMss = Boolean(m5Struct.events.slice(-4).some(e => (e.type === 'choch' || e.isMss || e.tag === 'BOS') && e.dir === 'up'));
+    const m5BearMss = Boolean(m5Struct.events.slice(-4).some(e => (e.type === 'choch' || e.isMss || e.tag === 'BOS') && e.dir === 'dn'));
+    const m5BullChoch = Boolean(m5Struct.events.slice(-4).some(e => (e.type === 'choch' || e.isMss) && e.dir === 'up'));
+    const m5BearChoch = Boolean(m5Struct.events.slice(-4).some(e => (e.type === 'choch' || e.isMss) && e.dir === 'dn'));
+
+    const m5Disp = detectDisplacement(m5, 18);
+    const m5Fvgs = detectFVGs(m5);
+    const m5Obs = detectOBs(m5, 1.05, 5);
+    const m5Last = m5[m5.length - 1]?.c || h1Last;
+    const m5Atr = (calcATR(m5, 14).slice(-1)[0]) || m5Last * 0.003;
+
+    const bullFvg = m5Fvgs.slice().reverse().find(f => f.type === 'bull');
+    const bearFvg = m5Fvgs.slice().reverse().find(f => f.type === 'bear');
+    const bullOb = m5Obs.slice().reverse().find(o => o.type === 'bull');
+    const bearOb = m5Obs.slice().reverse().find(o => o.type === 'bear');
+
+    // Fibonacci 0.618 - 0.705 retracement on M5 recent swing
+    const m5Win = m5.slice(-36);
+    const swH = m5Win.length ? Math.max(...m5Win.map(c => c.h)) : m5Last;
+    const swL = m5Win.length ? Math.min(...m5Win.map(c => c.l)) : m5Last;
+    const swRng = Math.max(swH - swL, m5Atr);
+    const fibBuyLo = swH - swRng * 0.705, fibBuyHi = swH - swRng * 0.618;
+    const fibSellLo = swL + swRng * 0.618, fibSellHi = swL + swRng * 0.705;
+    const fibBuyOk = m5Last >= fibBuyLo - m5Atr * 0.6 && m5Last <= fibBuyHi + m5Atr * 0.6;
+    const fibSellOk = m5Last >= fibSellLo - m5Atr * 0.6 && m5Last <= fibSellHi + m5Atr * 0.6;
+
+    // Retrace to OB + FVG + Fib 0.618-0.705
+    const nearBullZone = Boolean(
+      (bullOb && m5Last >= bullOb.bot - m5Atr * 0.8 && m5Last <= bullOb.top + m5Atr * 1.2) ||
+      (bullFvg && m5Last >= bullFvg.origBot - m5Atr * 0.6 && m5Last <= bullFvg.origTop + m5Atr * 1.0)
+    );
+    const nearBearZone = Boolean(
+      (bearOb && m5Last >= bearOb.bot - m5Atr * 1.2 && m5Last <= bearOb.top + m5Atr * 0.8) ||
+      (bearFvg && m5Last >= bearFvg.origBot - m5Atr * 1.0 && m5Last <= bearFvg.origTop + m5Atr * 0.6)
+    );
+
+    const targetBsl = m15Liq.above[0] || null;
+    const targetSsl = m15Liq.below[0] || null;
+
+    // Weighted confluence % (total 100%)
+    const scoreOf = (arrChecks) => arrChecks.reduce((s, x) => s + (x.ok ? x.w : 0), 0);
+
+    const buyCriteria = [
+      { key: 'liq', label: 'Liquidity', buyText: 'Quét SSL', sellText: 'Quét BSL', ok: m15SweepSsl, w: 20 },
+      { key: 'struct', label: 'Structure', buyText: 'Bullish MSS', sellText: 'Bearish MSS', ok: m5BullChoch || m5BullMss, w: 20 },
+      { key: 'disp', label: 'Displacement', buyText: 'Tăng mạnh', sellText: 'Giảm mạnh', ok: m5Disp.bull, w: 10 },
+      { key: 'fvg', label: 'FVG', buyText: 'Bullish', sellText: 'Bearish', ok: Boolean(bullFvg), w: 10 },
+      { key: 'ob', label: 'OB', buyText: 'Bullish OB', sellText: 'Bearish OB', ok: Boolean(bullOb), w: 10 },
+      { key: 'fib', label: 'Fibonacci', buyText: '0.618–0.705', sellText: '0.618–0.705', ok: fibBuyOk, w: 15 },
+      { key: 'target', label: 'Target', buyText: targetBsl ? `BSL ${fmtP(targetBsl.price, sym)}` : 'BSL', sellText: targetSsl ? `SSL ${fmtP(targetSsl.price, sym)}` : 'SSL', ok: Boolean(targetBsl), w: 15 }
+    ];
+    const sellCriteria = [
+      { key: 'liq', label: 'Liquidity', buyText: 'Quét SSL', sellText: 'Quét BSL', ok: m15SweepBsl, w: 20 },
+      { key: 'struct', label: 'Structure', buyText: 'Bullish MSS', sellText: 'Bearish MSS', ok: m5BearChoch || m5BearMss, w: 20 },
+      { key: 'disp', label: 'Displacement', buyText: 'Tăng mạnh', sellText: 'Giảm mạnh', ok: m5Disp.bear, w: 10 },
+      { key: 'fvg', label: 'FVG', buyText: 'Bullish', sellText: 'Bearish', ok: Boolean(bearFvg), w: 10 },
+      { key: 'ob', label: 'OB', buyText: 'Bullish OB', sellText: 'Bearish OB', ok: Boolean(bearOb), w: 10 },
+      { key: 'fib', label: 'Fibonacci', buyText: '0.618–0.705', sellText: '0.618–0.705', ok: fibSellOk, w: 15 },
+      { key: 'target', label: 'Target', buyText: targetBsl ? `BSL ${fmtP(targetBsl.price, sym)}` : 'BSL', sellText: targetSsl ? `SSL ${fmtP(targetSsl.price, sym)}` : 'SSL', ok: Boolean(targetSsl), w: 15 }
     ];
 
-    const above = all.filter(x => x.price > last).sort((a, b) => a.price - b.price).slice(0, 3);
-    const below = all.filter(x => x.price < last).sort((a, b) => b.price - a.price).slice(0, 3);
-    return { above, below, pdh, pdl };
+    const buyPct = Math.min(100, Math.round(scoreOf(buyCriteria) * (h1BullOk ? 1 : 0.72)));
+    const sellPct = Math.min(100, Math.round(scoreOf(sellCriteria) * (h1BearOk ? 1 : 0.72)));
+
+    const sellSteps = [
+      { text: 'H1 xác định xu hướng giảm hoặc vùng cung quan trọng.', ok: h1BearOk, detail: inBearSupply ? 'Giá trong Supply/Bearish OB H1' : (h1Bias === 'dn' ? 'Bias H1: Giảm' : 'H1 chưa giảm') },
+      { text: 'M15 quét Buy-side Liquidity (BSL).', ok: m15SweepBsl, detail: m15Sweeps.recentBsl ? `${m15Sweeps.recentBsl.label} (${fmtP(m15Sweeps.recentBsl.levelPrice, sym)})` : 'Chưa thấy Sweep BSL' },
+      { text: 'M5 xuất hiện Bearish MSS/CHoCH.', ok: m5BearChoch || m5BearMss, detail: m5BearChoch ? 'Có Bearish CHoCH/MSS' : (m5BearMss ? 'Có Bearish BOS' : 'Chưa đảo chiều M5') },
+      { text: 'Có Bearish Displacement tạo FVG.', ok: m5Disp.bear && Boolean(bearFvg), detail: `${m5Disp.bear ? 'Có Displacement giảm' : 'Thiếu lực giảm'} · ${bearFvg ? 'Có FVG-' : 'Chưa có FVG-'}` },
+      { text: 'Xác định Bearish OB.', ok: Boolean(bearOb), detail: bearOb ? `${fmtP(bearOb.bot, sym)} – ${fmtP(bearOb.top, sym)}` : 'Chưa có OB-' },
+      { text: 'Giá hồi về OB + FVG + Fibonacci 0.618–0.705.', ok: fibSellOk && nearBearZone, detail: `Fib 0.618–0.705: ${fmtP(fibSellLo, sym)} – ${fmtP(fibSellHi, sym)}` }
+    ];
+
+    const buySteps = [
+      { text: 'H1 xác định xu hướng tăng hoặc vùng cầu quan trọng.', ok: h1BullOk, detail: inBullDemand ? 'Giá trong Demand/Bullish OB H1' : (h1Bias === 'up' ? 'Bias H1: Tăng' : 'H1 chưa tăng') },
+      { text: 'M15 quét Sell-side Liquidity (SSL).', ok: m15SweepSsl, detail: m15Sweeps.recentSsl ? `${m15Sweeps.recentSsl.label} (${fmtP(m15Sweeps.recentSsl.levelPrice, sym)})` : 'Chưa thấy Sweep SSL' },
+      { text: 'M5 xuất hiện Bullish MSS/CHoCH.', ok: m5BullChoch || m5BullMss, detail: m5BullChoch ? 'Có Bullish CHoCH/MSS' : (m5BullMss ? 'Có Bullish BOS' : 'Chưa đảo chiều M5') },
+      { text: 'Có Bullish Displacement tạo FVG.', ok: m5Disp.bull && Boolean(bullFvg), detail: `${m5Disp.bull ? 'Có Displacement tăng' : 'Thiếu lực tăng'} · ${bullFvg ? 'Có FVG+' : 'Chưa có FVG+'}` },
+      { text: 'Xác định Bullish OB.', ok: Boolean(bullOb), detail: bullOb ? `${fmtP(bullOb.bot, sym)} – ${fmtP(bullOb.top, sym)}` : 'Chưa có OB+' },
+      { text: 'Giá hồi về OB + FVG + Fibonacci 0.618–0.705.', ok: fibBuyOk && nearBullZone, detail: `Fib 0.618–0.705: ${fmtP(fibBuyLo, sym)} – ${fmtP(fibBuyHi, sym)}` }
+    ];
+
+    const bestSide = sellPct > buyPct ? 'short' : 'long';
+    const btLong = calcHistoricalAccuracy(m15.length >= 70 ? m15 : h1, 'long');
+    const btShort = calcHistoricalAccuracy(m15.length >= 70 ? m15 : h1, 'short');
+
+    return {
+      sym, bestSide,
+      buyPct, sellPct,
+      buyCriteria, sellCriteria,
+      buySteps, sellSteps,
+      btLong, btShort,
+      targetBsl, targetSsl,
+      h1Bias, m15Sweeps
+    };
   }
 
   function getBias(arr) {
@@ -610,16 +1092,18 @@
     const oteSellLo = swLow + range * 0.618;
     const oteSellHi = swLow + range * 0.786;
 
+    const structInfo = detectStructure(arr, state.cfg?.swingLen || 5);
+    const sweepInfo = detectLiquiditySweeps(arr, liq, 35);
     const prevSlice = arr.slice(-42, -10);
     const prevH = Math.max(...prevSlice.map(c => c.h));
     const prevL = Math.min(...prevSlice.map(c => c.l));
     const recentMax = Math.max(...arr.slice(-10).map(c => c.h));
     const recentMin = Math.min(...arr.slice(-10).map(c => c.l));
-    const bosBull = recentMax > prevH;
-    const bosBear = recentMin < prevL;
+    const bosBull = (structInfo.lastEvent && structInfo.lastEvent.dir === 'up') || recentMax > prevH;
+    const bosBear = (structInfo.lastEvent && structInfo.lastEvent.dir === 'dn') || recentMin < prevL;
 
-    const sweepLow = arr.slice(-6).some(c => c.l < (liq.pdl || swLow) && c.c > (liq.pdl || swLow));
-    const sweepHigh = arr.slice(-6).some(c => c.h > (liq.pdh || swHigh) && c.c < (liq.pdh || swHigh));
+    const sweepLow = Boolean(sweepInfo.recentSsl) || arr.slice(-6).some(c => c.l < (liq.pdl || swLow) && c.c > (liq.pdl || swLow));
+    const sweepHigh = Boolean(sweepInfo.recentBsl) || arr.slice(-6).some(c => c.h > (liq.pdh || swHigh) && c.c < (liq.pdh || swHigh));
 
     const barRange = Math.max(1e-6, last.h - last.l);
     const lowerWick = (Math.min(last.o, last.c) - last.l) / barRange;
@@ -653,32 +1137,53 @@
     const slDist = Math.max(atr * 0.9, Math.min(atr * 2.4, Math.abs(entry - rawSlEdge)));
     const sl = isLong ? entry - slDist : entry + slDist;
 
-    const htfKey = (tf === '15m' || tf === '1h') ? '4h' : '1d';
+    const htfKey = (tf === '5m' || tf === '15m') ? '1h' : (tf === '1h' ? '4h' : '1d');
     const htfArr = state.candles[keyOf(sym, htfKey)] || arr;
     const htfWin = htfArr.slice(-10);
     const htfHigh = Math.max(...htfWin.map(c => c.h));
     const htfLow = Math.min(...htfWin.map(c => c.l));
-    const htfRange = Math.max(htfHigh - htfLow, atr * 2.0);
-    const ltfWin = arr.slice(-18);
+    const ltfWin = arr.slice(-24);
     const ltfRange = Math.max(Math.max(...ltfWin.map(c => c.h)) - Math.min(...ltfWin.map(c => c.l)), atr * 2.0);
 
-    let fib1272 = isLong ? htfLow + htfRange * 1.272 : htfHigh - htfRange * 1.272;
-    let fib1414 = isLong ? htfLow + htfRange * 1.414 : htfHigh - htfRange * 1.414;
-    let fib1618 = isLong ? htfLow + htfRange * 1.618 : htfHigh - htfRange * 1.618;
-    if (Math.abs(fib1272 - entry) > slDist * 4.5 || (isLong ? fib1272 <= entry + slDist : fib1272 >= entry - slDist)) {
-      fib1272 = isLong ? entry + ltfRange * 0.272 + slDist * 1.35 : entry - ltfRange * 0.272 - slDist * 1.35;
-      fib1414 = isLong ? entry + ltfRange * 0.414 + slDist * 1.65 : entry - ltfRange * 0.414 - slDist * 1.65;
-      fib1618 = isLong ? entry + ltfRange * 0.618 + slDist * 2.0 : entry - ltfRange * 0.618 - slDist * 2.0;
+    // Target BSL / SSL theo khung thời gian hiện tại (EQH/EQL, PDH/PDL, Swing H/L, Asia H/L)
+    const tfPools = (liq.allPools || []).slice();
+    let candPools = [];
+    if (isLong) {
+      candPools = tfPools
+        .filter(p => p.dir === 'up' && p.price > entry + slDist * 0.8)
+        .sort((a, b) => a.price - b.price);
+    } else {
+      candPools = tfPools
+        .filter(p => p.dir === 'dn' && p.price < entry - slDist * 0.8)
+        .sort((a, b) => b.price - a.price);
     }
 
-    const tp1 = isLong ? Math.max(entry + slDist * 1.5, fib1272) : Math.min(entry - slDist * 1.5, fib1272);
-    const tp2 = isLong ? Math.max(tp1 + slDist * 0.5, fib1414) : Math.min(tp1 - slDist * 0.5, fib1414);
+    // Deduplicate pools that sit too close together
+    const uniqTargets = [];
+    for (const p of candPools) {
+      if (!uniqTargets.some(u => Math.abs(u.price - p.price) < atr * 0.35)) uniqTargets.push(p);
+    }
+
+    const sideLiq = isLong ? 'BSL' : 'SSL';
+    const t1Obj = uniqTargets[0] || null;
+    const t2Obj = uniqTargets.find(p => isLong ? p.price > (t1Obj ? t1Obj.price : entry) + slDist * 0.3 : p.price < (t1Obj ? t1Obj.price : entry) - slDist * 0.3) || null;
+
+    const tp1 = t1Obj
+      ? t1Obj.price
+      : (isLong ? entry + Math.max(slDist * 1.5, ltfRange * 0.618) : entry - Math.max(slDist * 1.5, ltfRange * 0.618));
+    const tp2 = t2Obj
+      ? t2Obj.price
+      : (isLong ? Math.max(tp1 + slDist * 0.8, htfHigh) : Math.min(tp1 - slDist * 0.8, htfLow));
+
+    const tp1Label = t1Obj ? `${sideLiq} ${t1Obj.shortLbl || t1Obj.kind} (${TF_LBL[tf]})` : `${sideLiq} mục tiêu (${TF_LBL[tf]})`;
+    const tp2Label = t2Obj ? `${sideLiq} ${t2Obj.shortLbl || t2Obj.kind} (${TF_LBL[tf]})` : `${sideLiq} ${TF_LBL[htfKey]}`;
+
     const rr1 = Math.abs(tp1 - entry) / Math.max(1e-6, Math.abs(entry - sl));
     const rr2 = Math.abs(tp2 - entry) / Math.max(1e-6, Math.abs(entry - sl));
 
     const checks = [
       { label: '1. Thuận xu hướng MTF (4H/D)', ok: htfOk, detail: `4H ${mtf['4h'].toUpperCase()} · 1H ${mtf['1h'].toUpperCase()}` },
-      { label: '2. Cấu trúc BOS / MSS', ok: structOk, detail: isLong ? (bosBull ? 'BOS Tăng' : 'Chưa phá đỉnh') : (bosBear ? 'BOS Giảm' : 'Chưa phá đáy') },
+      { label: '2. Cấu trúc BOS / CHoCH / MSS', ok: structOk, detail: structInfo.lastEvent ? `${structInfo.lastEvent.tag} ${structInfo.lastEvent.dir === 'up' ? 'Tăng ↑' : 'Giảm ↓'}` : (isLong ? (bosBull ? 'BOS Tăng' : 'Chưa phá đỉnh') : (bosBear ? 'BOS Giảm' : 'Chưa phá đáy')) },
       { label: '3. Vùng FVG / OB / OTE', ok: zoneOk, detail: zoneRef ? zoneRef.name : (inOte ? 'Đang trong OTE' : 'Giá chưa hồi vùng') },
       { label: '4. Thanh khoản (Sweep / EQH-L)', ok: liqOk, detail: (isLong ? sweepLow : sweepHigh) ? 'Đã quét SL' : (liqOk ? 'Sát vùng TK' : 'Chưa quét') },
       { label: '5. Động lượng RSI14 an toàn', ok: momOk, detail: rsiExt ? `RSI ${rsi.toFixed(1)} (QUÁ MỨC)` : `RSI ${rsi.toFixed(1)}` },
@@ -698,7 +1203,7 @@
       reason = `Khung lớn (4H/D) chưa đồng thuận hướng ${isLong ? 'Tăng' : 'Giảm'} — đứng ngoài tránh nhiễu.`;
     } else if (score >= 4 && zoneOk && rr1 >= 1.5) {
       status = 'valid'; statusLbl = 'HỢP LỆ';
-      reason = `Đủ điều kiện SMC (${score}/6): ưu tiên ${entryType} tại ${fmtP(entry, sym)}, chốt tại Fib 1.272 (${rr1.toFixed(1)}R) và 1.414 (${rr2.toFixed(1)}R).`;
+      reason = `Đủ điều kiện SMC (${score}/6): ưu tiên ${entryType} tại ${fmtP(entry, sym)}, chốt tại ${tp1Label} (${rr1.toFixed(1)}R) và ${tp2Label} (${rr2.toFixed(1)}R).`;
     } else if (score >= 3) {
       status = 'wait'; statusLbl = 'CHỜ XÁC NHẬN';
       reason = !zoneOk
@@ -710,10 +1215,11 @@
 
     return {
       sym, tf, htfKey, side, status, statusLbl, score, checks, reason, entryType,
-      entry, sl, tp1, tp2, fib1272, fib1414, fib1618, htfLow, htfHigh, rr1, rr2, atr, rsi, e20, e50,
-      mtf, mtfSummary, liq,
+      entry, sl, tp1, tp2, tp1Label, tp2Label, sideLiq, htfLow, htfHigh, rr1, rr2, atr, rsi, e20, e50,
+      mtf, mtfSummary, liq, structInfo, sweepInfo,
+      accuracyPct: Math.min(96, Math.max(12, Math.round((score / 6) * 72 + (htfOk ? 10 : 0) + (zoneOk ? 8 : 0) + ((isLong ? sweepLow : sweepHigh) ? 6 : 0)))),
       fvgLabel: zoneRef ? zoneRef.name : (inOte ? 'Vùng OTE' : '—'),
-      liqLabel: (isLong ? sweepLow : sweepHigh) ? 'Đã Sweep' : (liqOk ? 'Gần EQH/L' : '—'),
+      liqLabel: (isLong ? sweepInfo.recentSsl : sweepInfo.recentBsl) ? (isLong ? sweepInfo.recentSsl.label : sweepInfo.recentBsl.label) : ((isLong ? sweepLow : sweepHigh) ? 'Đã Sweep' : (liqOk ? 'Gần TK' : '—')),
       idxStart: Math.max(0, arr.length - 12),
       idxEnd: arr.length - 1
     };
@@ -763,8 +1269,10 @@
   }
 
   function makeCoords(layout, b) {
-    const xOf = (idx) => PAD.left + ((idx - b.startIdx + 0.5) / Math.max(1, b.count)) * layout.plotW;
-    const idxOfX = (x) => Math.round(b.startIdx + ((x - PAD.left) / Math.max(1, layout.plotW)) * b.count - 0.5);
+    const rightPad = state.viewOffset === 0 ? Math.max(8, Math.round(b.count * 0.16)) : 0;
+    const span = Math.max(1, b.count + rightPad);
+    const xOf = (idx) => PAD.left + ((idx - b.startIdx + 0.5) / span) * layout.plotW;
+    const idxOfX = (x) => Math.round(b.startIdx + ((x - PAD.left) / Math.max(1, layout.plotW)) * span - 0.5);
     const valToT = (p) => state.scaleLog ? Math.log(Math.max(1e-8, p)) : p;
     const minT = valToT(b.minP), maxT = valToT(b.maxP);
     const yOf = (p) => PAD.top + (1 - (valToT(p) - minT) / Math.max(1e-9, maxT - minT)) * layout.plotH;
@@ -860,61 +1368,263 @@
     ctx.rect(PAD.left, PAD.top, layout.plotW, layout.plotH);
     ctx.clip();
 
-    // Auto FVG
-    if (state.indicators.fvg) {
-      const fvgs = detectFVGs(arr);
-      for (const f of fvgs) {
-        const x1 = xOf(Math.max(b.startIdx - 2, f.idx));
-        const y1 = yOf(f.top), y2 = yOf(f.bot);
-        ctx.fillStyle = f.type === 'bull' ? 'rgba(18,147,109,0.12)' : 'rgba(210,63,42,0.12)';
-        ctx.fillRect(x1, Math.min(y1, y2), layout.w - PAD.right - x1, Math.abs(y2 - y1));
-        ctx.strokeStyle = f.type === 'bull' ? 'rgba(18,147,109,0.5)' : 'rgba(210,63,42,0.5)';
-        ctx.setLineDash([3, 3]);
-        ctx.beginPath(); ctx.moveTo(x1, yOf(f.ce)); ctx.lineTo(layout.w - PAD.right, yOf(f.ce)); ctx.stroke();
-        ctx.setLineDash([]);
-        ctx.fillStyle = f.type === 'bull' ? cUp : cDn;
-        ctx.font = 'bold 9.5px sans-serif';
-        ctx.textAlign = 'right';
-        ctx.fillText(`FVG ${f.rem}%`, PAD.left + layout.plotW - 6, yOf(f.ce) - 3);
+    // Auto FVG (co theo râu nến: phần đã lấp tô xám, phần còn lại giữ màu) & IFVG
+    if (state.indicators.fvg || state.indicators.ifvg) {
+      const { fvgs, ifvgs } = detectFVGsAndIFVGs(arr);
+      if (state.indicators.fvg) {
+        for (const f of fvgs) {
+          const x1 = xOf(Math.max(b.startIdx - 2, f.idx));
+          const xEnd = PAD.left + layout.plotW;
+          // Filled portion in gray (wick-based mitigation)
+          if (f.type === 'bull' && f.origTop > f.curTop) {
+            ctx.fillStyle = 'rgba(100,116,139,0.16)';
+            ctx.fillRect(x1, yOf(f.origTop), xEnd - x1, Math.max(1, yOf(f.curTop) - yOf(f.origTop)));
+          } else if (f.type === 'bear' && f.curBot > f.origBot) {
+            ctx.fillStyle = 'rgba(100,116,139,0.16)';
+            ctx.fillRect(x1, yOf(f.curBot), xEnd - x1, Math.max(1, yOf(f.origBot) - yOf(f.curBot)));
+          }
+          // Remaining unfilled portion
+          const y1 = yOf(f.curTop), y2 = yOf(f.curBot);
+          ctx.fillStyle = f.type === 'bull' ? 'rgba(14,165,233,0.15)' : 'rgba(249,115,22,0.15)';
+          ctx.fillRect(x1, Math.min(y1, y2), xEnd - x1, Math.max(1, Math.abs(y2 - y1)));
+          ctx.strokeStyle = f.type === 'bull' ? 'rgba(14,165,233,0.55)' : 'rgba(249,115,22,0.55)';
+          ctx.setLineDash([3, 3]);
+          ctx.beginPath(); ctx.moveTo(x1, yOf(f.ce)); ctx.lineTo(xEnd, yOf(f.ce)); ctx.stroke();
+          ctx.setLineDash([]);
+          ctx.fillStyle = f.type === 'bull' ? '#0284c7' : '#ea580c';
+          ctx.font = 'bold 9.5px sans-serif';
+          ctx.textAlign = 'right';
+          ctx.fillText(`FVG ${f.rem}%`, xEnd - 6, yOf(f.ce) - 2);
+        }
+      }
+      if (state.indicators.ifvg) {
+        for (const iv of ifvgs) {
+          const x1 = xOf(Math.max(b.startIdx - 2, iv.idx));
+          const xEnd = PAD.left + layout.plotW;
+          const y1 = yOf(iv.top), y2 = yOf(iv.bot);
+          ctx.fillStyle = iv.type === 'bull' ? 'rgba(99,102,241,0.12)' : 'rgba(168,85,247,0.12)';
+          ctx.fillRect(x1, Math.min(y1, y2), xEnd - x1, Math.max(1, Math.abs(y2 - y1)));
+          ctx.strokeStyle = iv.type === 'bull' ? '#6366f1' : '#a855f7';
+          ctx.setLineDash([5, 3]);
+          ctx.strokeRect(x1, Math.min(y1, y2), xEnd - x1, Math.max(1, Math.abs(y2 - y1)));
+          ctx.setLineDash([]);
+          ctx.fillStyle = iv.type === 'bull' ? '#4f46e5' : '#9333ea';
+          ctx.font = 'bold 9px sans-serif';
+          ctx.textAlign = 'left';
+          ctx.fillText(iv.type === 'bull' ? 'IFVG+' : 'IFVG-', x1 + 4, Math.min(y1, y2) + 10);
+        }
       }
     }
 
-    // Auto Liquidity lines (with label collision avoidance)
-    if (state.indicators.liq) {
-      const liq = detectLiquidity(arr);
-      const usedLabelYs = [];
-      const drawLiq = (list, col) => {
-        for (const item of list) {
-          const y = yOf(item.price);
-          if (y < PAD.top - 5 || y > PAD.top + layout.plotH + 5) continue;
-          ctx.strokeStyle = col;
-          ctx.setLineDash([5, 4]);
-          ctx.lineWidth = 1;
-          ctx.beginPath(); ctx.moveTo(PAD.left, y); ctx.lineTo(PAD.left + layout.plotW, y); ctx.stroke();
-          ctx.setLineDash([]);
-          let ly = y - 3;
-          for (const uy of usedLabelYs) {
-            if (Math.abs(ly - uy) < 12) ly = uy - 12;
-          }
-          if (ly < PAD.top + 10) ly = y + 11;
-          usedLabelYs.push(ly);
-          ctx.fillStyle = col;
-          ctx.font = '600 9.5px sans-serif';
-          ctx.textAlign = 'left';
-          ctx.fillText(`${item.label} (${fmtP(item.price)})`, PAD.left + 8, ly);
-        }
-      };
-      drawLiq(liq.above, 'rgba(210,63,42,0.78)');
-      drawLiq(liq.below, 'rgba(18,147,109,0.78)');
+    // Swing OB (Order Block)
+    if (state.indicators.ob) {
+      const obs = detectOBs(arr, 1.25, 4);
+      for (const o of obs) {
+        const x1 = xOf(Math.max(b.startIdx - 2, o.idx));
+        const xEnd = PAD.left + layout.plotW;
+        const y1 = yOf(o.top), y2 = yOf(o.bot);
+        ctx.fillStyle = o.type === 'bull' ? 'rgba(18,147,109,0.14)' : 'rgba(210,63,42,0.14)';
+        ctx.fillRect(x1, Math.min(y1, y2), xEnd - x1, Math.max(2, Math.abs(y2 - y1)));
+        ctx.strokeStyle = o.type === 'bull' ? 'rgba(18,147,109,0.65)' : 'rgba(210,63,42,0.65)';
+        ctx.strokeRect(x1, Math.min(y1, y2), xEnd - x1, Math.max(2, Math.abs(y2 - y1)));
+        ctx.fillStyle = o.type === 'bull' ? cUp : cDn;
+        ctx.font = 'bold 9px sans-serif';
+        ctx.textAlign = 'left';
+        ctx.fillText(o.type === 'bull' ? 'OB+' : 'OB-', x1 + 4, Math.min(y1, y2) + 10);
+      }
     }
 
-    // Auto Fib MTF Extension (1.272 & 1.414)
+    // Internal OB (IOB)
+    if (state.indicators.iob) {
+      const iobs = detectIOBs(arr, state.cfg?.iobLen || 3);
+      for (const o of iobs) {
+        const x1 = xOf(Math.max(b.startIdx - 2, o.idx));
+        const xEnd = PAD.left + layout.plotW;
+        const y1 = yOf(o.top), y2 = yOf(o.bot);
+        ctx.fillStyle = o.type === 'bull' ? 'rgba(20,184,166,0.10)' : 'rgba(244,63,94,0.10)';
+        ctx.fillRect(x1, Math.min(y1, y2), xEnd - x1, Math.max(2, Math.abs(y2 - y1)));
+        ctx.fillStyle = o.type === 'bull' ? '#0d9488' : '#e11d48';
+        ctx.font = '600 8.5px sans-serif';
+        ctx.textAlign = 'left';
+        ctx.fillText(o.type === 'bull' ? 'IOB+' : 'IOB-', x1 + 4, Math.max(y1, y2) - 2);
+      }
+    }
+
+    // Swing High / Low Pivot (HH/LH/HL/LL)
+    if (state.indicators.swing) {
+      const pv = detectPivots(arr, state.cfg?.swingLen || 5);
+      ctx.font = 'bold 9px sans-serif';
+      ctx.textAlign = 'center';
+      pv.highs.slice(-10).forEach(p => {
+        if (p.idx < b.startIdx || p.idx >= b.endIdx) return;
+        const x = xOf(p.idx), y = yOf(p.price) - 7;
+        ctx.fillStyle = cDn;
+        ctx.fillText(`${p.tag}`, x, y - 3);
+        ctx.beginPath(); ctx.arc(x, yOf(p.price) - 2, 2.3, 0, Math.PI * 2); ctx.fill();
+      });
+      pv.lows.slice(-10).forEach(p => {
+        if (p.idx < b.startIdx || p.idx >= b.endIdx) return;
+        const x = xOf(p.idx), y = yOf(p.price) + 12;
+        ctx.fillStyle = cUp;
+        ctx.fillText(`${p.tag}`, x, y + 3);
+        ctx.beginPath(); ctx.arc(x, yOf(p.price) + 2, 2.3, 0, Math.PI * 2); ctx.fill();
+      });
+    }
+
+    // Auto Fibonacci Retracement (Pivot 5 default + OTE 0.705 + Ext 1.272 / 1.414)
+    if (state.indicators.fibauto) {
+      const fp = detectPivots(arr, state.cfg?.fibLen || 5);
+      const lastH = fp.highs[fp.highs.length - 1];
+      const lastL = fp.lows[fp.lows.length - 1];
+      if (lastH && lastL) {
+        const upWave = lastH.idx > lastL.idx;
+        const p0 = upWave ? lastH.price : lastL.price;
+        const p1 = upWave ? lastL.price : lastH.price;
+        const xStart = xOf(Math.max(b.startIdx, Math.min(lastH.idx, lastL.idx)));
+        const xEnd = PAD.left + layout.plotW;
+        // Highlight OTE zone 0.618 - 0.786
+        const y618 = yOf(p0 + (p1 - p0) * 0.618);
+        const y786 = yOf(p0 + (p1 - p0) * 0.786);
+        ctx.fillStyle = 'rgba(209,156,34,0.09)';
+        ctx.fillRect(xStart, Math.min(y618, y786), xEnd - xStart, Math.abs(y786 - y618));
+
+        [0, 0.382, 0.5, 0.618, 0.705, 0.786, 1].forEach(lvl => {
+          const price = p0 + (p1 - p0) * lvl;
+          const y = yOf(price);
+          if (y < PAD.top - 2 || y > PAD.top + layout.plotH + 2) return;
+          const isKey = lvl === 0.705 || lvl === 0.618;
+          ctx.strokeStyle = lvl === 0.705 ? '#d19c22' : (lvl === 0.618 ? '#0ea5e9' : 'rgba(100,116,139,0.52)');
+          ctx.lineWidth = isKey ? 1.4 : 0.9;
+          ctx.setLineDash([3, 3]);
+          ctx.beginPath(); ctx.moveTo(xStart, y); ctx.lineTo(xEnd, y); ctx.stroke();
+          ctx.setLineDash([]);
+          const lbl = lvl === 0.705 ? '0.705 OTE' : String(lvl);
+          ctx.fillStyle = lvl === 0.705 ? '#b7861c' : (lvl === 0.618 ? '#0284c7' : cssVar('--text-2'));
+          ctx.font = isKey ? 'bold 9.5px monospace' : '9px monospace';
+          ctx.textAlign = 'left';
+          ctx.fillText(`Fib ${lbl} (${fmtP(price)})`, xStart + 4, y - 2);
+        });
+      }
+    }
+
+    // Auto BOS / CHoCH / MSS (Trend Continuation & Reversal)
+    if (state.indicators.bos) {
+      const stInfo = detectStructure(arr, state.cfg?.swingLen || 5);
+      for (const ev of stInfo.events) {
+        if (ev.breakIdx < b.startIdx || ev.pivotIdx >= b.endIdx) continue;
+        const x1 = xOf(Math.max(b.startIdx, ev.pivotIdx));
+        const x2 = xOf(Math.min(b.endIdx - 1, ev.breakIdx));
+        const y = yOf(ev.price);
+        if (y < PAD.top - 8 || y > PAD.top + layout.plotH + 8) continue;
+        const isChoch = ev.type === 'choch';
+        const col = ev.dir === 'up'
+          ? (isChoch ? '#2563eb' : '#12936d')
+          : (isChoch ? '#dc2626' : '#ea580c');
+        ctx.save();
+        ctx.strokeStyle = col;
+        ctx.lineWidth = isChoch ? 1.8 : 1.25;
+        ctx.setLineDash(isChoch ? [5, 3] : [3, 3]);
+        ctx.beginPath(); ctx.moveTo(x1, y); ctx.lineTo(x2, y); ctx.stroke();
+        ctx.setLineDash([]);
+        const lbl = `${ev.tag}${ev.dir === 'up' ? ' ↑' : ' ↓'}`;
+        const mx = (x1 + x2) / 2;
+        ctx.font = isChoch ? 'bold 9.5px sans-serif' : 'bold 8.5px sans-serif';
+        const tw = ctx.measureText(lbl).width;
+        const by = ev.dir === 'up' ? y - 14 : y + 3;
+        ctx.fillStyle = isChoch ? col : cssVar('--bg-2');
+        ctx.globalAlpha = 0.92;
+        ctx.fillRect(mx - tw / 2 - 4, by, tw + 8, 12);
+        ctx.globalAlpha = 1;
+        if (!isChoch) {
+          ctx.strokeStyle = col;
+          ctx.lineWidth = 0.9;
+          ctx.strokeRect(mx - tw / 2 - 4, by, tw + 8, 12);
+        }
+        ctx.fillStyle = isChoch ? '#fff' : col;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(lbl, mx, by + 6);
+        ctx.restore();
+      }
+    }
+
+    // Auto Liquidity lines (EQH/EQL, PDH/PDL, Swing H/L, Asia H/L)
+    if (state.indicators.liq || state.indicators.sweep) {
+      const liq = detectLiquidity(arr, state.cfg?.swingLen || 5);
+      if (state.indicators.liq) {
+        const usedLabelYs = [];
+        const drawLiq = (list, col, dash = [5, 4]) => {
+          for (const item of list) {
+            const y = yOf(item.price);
+            if (y < PAD.top - 5 || y > PAD.top + layout.plotH + 5) continue;
+            const xStart = item.idx ? xOf(Math.max(b.startIdx, item.idx)) : PAD.left;
+            const isAsia = item.kind === 'ASIA_H' || item.kind === 'ASIA_L';
+            const lineCol = isAsia ? 'rgba(37,99,235,0.72)' : col;
+            ctx.strokeStyle = lineCol;
+            ctx.setLineDash(isAsia ? [2, 3] : dash);
+            ctx.lineWidth = item.kind === 'PDH' || item.kind === 'PDL' ? 1.35 : 1;
+            ctx.beginPath(); ctx.moveTo(xStart, y); ctx.lineTo(PAD.left + layout.plotW, y); ctx.stroke();
+            ctx.setLineDash([]);
+            let ly = y - 3;
+            for (const uy of usedLabelYs) {
+              if (Math.abs(ly - uy) < 12) ly = uy - 12;
+            }
+            if (ly < PAD.top + 10) ly = y + 11;
+            usedLabelYs.push(ly);
+            ctx.fillStyle = lineCol;
+            ctx.font = '600 9px sans-serif';
+            ctx.textAlign = 'left';
+            ctx.fillText(`${item.shortLbl || item.label} (${fmtP(item.price)})`, Math.max(PAD.left + 6, xStart + 4), ly);
+          }
+        };
+        drawLiq(liq.above, 'rgba(210,63,42,0.78)');
+        drawLiq(liq.below, 'rgba(18,147,109,0.78)');
+      }
+
+      // Automatic Liquidity Sweep Markers
+      if (state.indicators.sweep) {
+        const sw = detectLiquiditySweeps(arr, liq, 60);
+        for (const s of sw.sweeps) {
+          if (s.sweepIdx < b.startIdx || s.sweepIdx >= b.endIdx) continue;
+          const x1 = xOf(Math.max(b.startIdx, s.levelIdx));
+          const x2 = xOf(s.sweepIdx);
+          const yLvl = yOf(s.levelPrice);
+          const yWick = yOf(s.sweepPrice);
+          const isBsl = s.dir === 'bsl';
+          const col = isBsl ? '#dc2626' : '#059669';
+          ctx.save();
+          ctx.strokeStyle = col;
+          ctx.lineWidth = 1.1;
+          ctx.setLineDash([2, 2]);
+          ctx.beginPath(); ctx.moveTo(x1, yLvl); ctx.lineTo(x2, yLvl); ctx.stroke();
+          ctx.setLineDash([]);
+          // Marker dot/diamond at sweep wick
+          ctx.fillStyle = col;
+          ctx.beginPath();
+          ctx.arc(x2, isBsl ? yWick - 4 : yWick + 4, 3.2, 0, Math.PI * 2);
+          ctx.fill();
+          const txt = `${isBsl ? 'BSL' : 'SSL'} ${s.label.replace('Sweep ', '')}`;
+          ctx.font = 'bold 8.5px sans-serif';
+          const tw = ctx.measureText(txt).width;
+          const by = isBsl ? yWick - 19 : yWick + 8;
+          ctx.fillStyle = col;
+          ctx.fillRect(x2 - tw / 2 - 3, by, tw + 6, 11);
+          ctx.fillStyle = '#fff';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(txt, x2, by + 5.5);
+          ctx.restore();
+        }
+      }
+    }
+
+    // Auto Target TP1/TP2 (BSL / SSL theo khung thời gian)
     if (state.indicators.fibmtf) {
       const sigM = evaluateSignal(state.sym, state.tf);
       if (sigM) {
         const fibLines = [
-          { p: sigM.fib1272, lbl: `Fib MTF ${TF_LBL[sigM.htfKey]} · 1.272 (TP1)`, col: '#10b981' },
-          { p: sigM.fib1414, lbl: `Fib MTF ${TF_LBL[sigM.htfKey]} · 1.414 (TP2)`, col: '#0284c7' }
+          { p: sigM.tp1, lbl: `TP1 · ${sigM.tp1Label}`, col: '#10b981' },
+          { p: sigM.tp2, lbl: `TP2 · ${sigM.tp2Label}`, col: '#0284c7' }
         ];
         fibLines.forEach(fl => {
           const y = yOf(fl.p);
@@ -1028,6 +1738,19 @@
       ctx.font = 'bold 11px ui-monospace, Menlo, monospace';
       ctx.textAlign = 'left';
       ctx.fillText(fmtP(last.c), PAD.left + layout.plotW + 5, yLast + 3.5);
+      // Candle close countdown timer
+      const stepMs = TF_MS[state.tf] || 3600000;
+      const remSec = Math.max(0, Math.floor(((last.t + stepMs) - Date.now()) / 1000));
+      const hh = Math.floor(remSec / 3600);
+      const mm = Math.floor((remSec % 3600) / 60);
+      const ss = remSec % 60;
+      const pad2 = (n) => String(n).padStart(2, '0');
+      const cdTxt = hh > 0 ? `${pad2(hh)}:${pad2(mm)}:${pad2(ss)}` : `${pad2(mm)}:${pad2(ss)}`;
+      ctx.fillStyle = 'rgba(19, 35, 42, 0.85)';
+      ctx.fillRect(PAD.left + layout.plotW + 1, yLast + 10, PAD.right - 2, 14);
+      ctx.fillStyle = '#f0c75e';
+      ctx.font = 'bold 9.5px ui-monospace, Menlo, monospace';
+      ctx.fillText(cdTxt, PAD.left + layout.plotW + 7, yLast + 20.5);
     }
 
     // Axis border lines
@@ -1161,7 +1884,7 @@
     } else if (d.type === 'fib') {
       const x1 = Math.min(xOf(d.i1), xOf(d.i2));
       const x2 = Math.max(xOf(d.i1), xOf(d.i2)) + 40;
-      const lvls = [0, 0.382, 0.5, 0.618, 0.705, 0.786, 1, 1.272, 1.414, 1.618];
+      const lvls = [0, 0.382, 0.5, 0.618, 0.705, 0.786, 1];
       lvls.forEach(l => {
         const p = d.p1 + (d.p2 - d.p1) * l;
         const y = yOf(p);
@@ -1261,7 +1984,10 @@
     renderChart();
     renderWatchlist();
     renderSignalsPanel();
+    runAutoBots();
     renderPaper();
+    renderAutoBots();
+    renderSignalHistoryCard();
     saveDraws();
     $('#indCount').textContent = `(${Object.values(state.indicators).filter(Boolean).length})`;
     // Active symbol button highlight
@@ -1300,23 +2026,108 @@
     ).join('');
     $$('#mtfGrid .mtf-cell').forEach(c => c.addEventListener('click', () => switchTf(c.dataset.mtf)));
 
-    // Liquidity levels
+    // Liquidity levels (EQH/EQL, PDH/PDL, Swing H/L, Asia H/L + Sweeps)
     const lastP = (state.candles[keyOf()]?.slice(-1)[0]?.c) || sig.entry;
-    const rowLiq = (x, isAbove) => {
-      const pct = lastP ? ((x.price - lastP) / lastP) * 100 : 0;
+    const liq = sig.liq;
+    const fmtPair = (lbl, hi, lo) => {
+      if (hi == null && lo == null) return '';
       return `<div class="liq-row">
-        <div><b class="${isAbove ? 'down' : 'up'}">${isAbove ? '▲' : '▼'} ${fmtP(x.price)}</b> <span class="liq-tag">· ${x.label}</span></div>
-        <span class="mono" style="font-size:11px;color:var(--text-2)">${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%</span>
+        <span class="liq-tag" style="font-weight:700">${lbl}</span>
+        <span class="mono" style="font-size:11px"><b class="down">${fmtP(hi)}</b> / <b class="up">${fmtP(lo)}</b></span>
       </div>`;
     };
-    const aboveHtml = sig.liq.above.map(x => rowLiq(x, true)).join('') || '<div class="liq-tag">Chưa có vùng trên gần</div>';
-    const belowHtml = sig.liq.below.map(x => rowLiq(x, false)).join('') || '<div class="liq-tag">Chưa có vùng dưới gần</div>';
-    $('#liqList').innerHTML = aboveHtml + `<div class="liq-row" style="justify-content:center;font-weight:800;color:var(--gold)">Giá hiện tại: ${fmtP(lastP)}</div>` + belowHtml;
+    const eqhTop = liq.eqh && liq.eqh.length ? liq.eqh[liq.eqh.length - 1].price : null;
+    const eqlBot = liq.eql && liq.eql.length ? liq.eql[liq.eql.length - 1].price : null;
+    const shTop = liq.swingHighs && liq.swingHighs.length ? liq.swingHighs[liq.swingHighs.length - 1].price : null;
+    const slBot = liq.swingLows && liq.swingLows.length ? liq.swingLows[liq.swingLows.length - 1].price : null;
+    const swList = (sig.sweepInfo?.sweeps || []).slice(-3).reverse();
+    const swHtml = swList.length
+      ? swList.map(s => `<div class="liq-row"><span><span class="sweep-badge ${s.dir}">${s.dir.toUpperCase()}</span> ${s.label}</span><b class="mono">${fmtP(s.levelPrice)}</b></div>`).join('')
+      : '<div class="liq-tag">Chưa phát hiện Sweep mới gần đây.</div>';
+
+    $('#liqList').innerHTML =
+      `<div class="liq-cat-title">4 nhóm thanh khoản chính</div>` +
+      fmtPair('Equal High / Low', eqhTop, eqlBot) +
+      fmtPair('PDH / PDL (Ngày trước)', liq.pdh, liq.pdl) +
+      fmtPair('Swing High / Low', shTop, slBot) +
+      fmtPair('Asia High / Low (07–14h)', liq.asiaHigh, liq.asiaLow) +
+      `<div class="liq-cat-title">Liquidity Sweep tự động</div>` + swHtml;
+  }
+
+  function renderSmcEntryFilter() {
+    const flt = evaluateSmcEntryFilter(state.sym);
+    const badge = $('#smcAccBadge');
+    const sumBox = $('#smcFilterSummary');
+    const mxBox = $('#smcMatrixBox');
+    const stBox = $('#smcStepsBox');
+    if (!flt || !badge || !sumBox || !mxBox || !stBox) return;
+
+    const viewSide = state.entryFilterSide === 'auto' ? flt.bestSide : state.entryFilterSide;
+    const isBuy = viewSide === 'long';
+    const accPct = isBuy ? flt.buyPct : flt.sellPct;
+    const accCls = accPct >= 70 ? 'high' : (accPct >= 45 ? 'mid' : 'low');
+    const barCol = isBuy ? 'var(--up)' : 'var(--down)';
+    const bt = isBuy ? flt.btLong : flt.btShort;
+    const criteria = isBuy ? flt.buyCriteria : flt.sellCriteria;
+    const steps = isBuy ? flt.buySteps : flt.sellSteps;
+    const buyMap = new Map(flt.buyCriteria.map(x => [x.key, x]));
+    const sellMap = new Map(flt.sellCriteria.map(x => [x.key, x]));
+
+    badge.className = `acc-pill ${accCls}`;
+    badge.textContent = `${isBuy ? 'BUY' : 'SELL'} ${accPct}%`;
+
+    const btText = bt.winRate != null ? `<b>${bt.winRate}%</b> (${bt.wins}/${bt.total})` : '<b>Đang thu thập</b>';
+    sumBox.innerHTML = `
+      <div class="acc-stats">
+        <span>Độ chính xác dự kiến: <b>${accPct}%</b></span>
+        <span>Backtest 1.5R: ${btText}</span>
+      </div>
+      <div class="acc-meter"><i style="width:${accPct}%;background:${barCol}"></i></div>
+    `;
+
+    $$('.flt-side-btn').forEach(b => b.classList.toggle('active', b.dataset.fside === state.entryFilterSide));
+
+    const matrixHtml = `
+      <table class="smc-matrix">
+        <thead><tr><th>Tiêu chí</th><th>BUY</th><th>SELL</th></tr></thead>
+        <tbody>
+          ${criteria.map(c => {
+            const bOk = buyMap.get(c.key)?.ok;
+            const sOk = sellMap.get(c.key)?.ok;
+            return `<tr>
+              <td><b>${c.label}</b></td>
+              <td class="${isBuy ? 'mx-hl-buy ' : ''}${bOk ? 'mx-ok' : 'mx-no'}">${bOk ? '✓ ' : ''}${c.buyText}</td>
+              <td class="${!isBuy ? 'mx-hl-sell ' : ''}${sOk ? 'mx-ok' : 'mx-no'}">${sOk ? '✓ ' : ''}${c.sellText}</td>
+            </tr>`;
+          }).join('')}
+        </tbody>
+      </table>
+    `;
+    mxBox.innerHTML = matrixHtml;
+
+    stBox.innerHTML = `<div class="liq-cat-title">Điều kiện ${isBuy ? 'BUY' : 'SELL'} (H1 → M15 → M5)</div><div class="smc-steps">` +
+      steps.map((s, idx) => `<div class="smc-step-row ${s.ok ? 'ok' : 'no'}">
+        <span>${idx + 1}. ${s.text}<small>${s.detail}</small></span>
+        <span class="${s.ok ? 'chk-ok' : 'chk-no'}">${s.ok ? '✓' : '×'}</span>
+      </div>`).join('') + `</div>`;
+
+    // Sync compact matrix inside Signal Modal if open
+    const modalWrap = $('#modalSmcFilterWrap');
+    if (modalWrap) {
+      modalWrap.innerHTML = `<div class="card" style="margin:0">
+        <div class="card-hd">
+          <span>Bộ lọc tín hiệu H1→M15→M5 · ${symMeta().label}</span>
+          <span class="acc-pill ${accCls}">BUY ${flt.buyPct}% · SELL ${flt.sellPct}%</span>
+        </div>
+        ${matrixHtml}
+      </div>`;
+    }
   }
 
   function renderSignalsPanel() {
     const sig = evaluateSignal(state.sym, state.tf);
     if (!sig) return;
+    logLiveSignalIfValid(sig);
     const boxCls = sig.status === 'valid' ? (sig.side === 'long' ? 'valid-long' : 'valid-short') : (sig.status === 'wait' ? 'wait' : '');
     const badgeCls = sig.status === 'valid' ? sig.side : sig.status;
     $('#activeSignalCard').innerHTML = `
@@ -1331,8 +2142,8 @@
         <div class="v-levels">
           <div class="v-lv"><span>Entry đề xuất</span><b>${fmtP(sig.entry)}</b></div>
           <div class="v-lv"><span>Stop Loss (SL)</span><b class="down">${fmtP(sig.sl)}</b></div>
-          <div class="v-lv"><span>TP1 · Fib 1.272 (${TF_LBL[sig.htfKey]})</span><b class="up">${fmtP(sig.tp1)}</b> <small style="color:var(--text-3)">${sig.rr1.toFixed(1)}R</small></div>
-          <div class="v-lv"><span>TP2 · Fib 1.414 (${TF_LBL[sig.htfKey]})</span><b class="up">${fmtP(sig.tp2)}</b> <small style="color:var(--text-3)">${sig.rr2.toFixed(1)}R</small></div>
+          <div class="v-lv"><span>TP1 · ${sig.tp1Label}</span><b class="up">${fmtP(sig.tp1)}</b> <small style="color:var(--text-3)">${sig.rr1.toFixed(1)}R</small></div>
+          <div class="v-lv"><span>TP2 · ${sig.tp2Label}</span><b class="up">${fmtP(sig.tp2)}</b> <small style="color:var(--text-3)">${sig.rr2.toFixed(1)}R</small></div>
         </div>
         <div class="v-reason ${sig.status === 'valid' ? 'ok' : (sig.rsi > 68 || sig.rsi < 32 ? 'warn' : '')}">${sig.reason}</div>
         <div class="act-row">
@@ -1344,7 +2155,7 @@
     `;
     $('#btnApplySigChart').addEventListener('click', () => applySignalToChart(sig));
     $('#btnCopySig').addEventListener('click', () => {
-      const txt = `${symMeta().label} ${TF_LBL[state.tf]} | ${sig.side.toUpperCase()} (${sig.statusLbl} ${sig.score}/6)\nEntry (${sig.entryType}): ${fmtP(sig.entry)}\nSL: ${fmtP(sig.sl)}\nTP1 (Fib 1.272): ${fmtP(sig.tp1)} (${sig.rr1.toFixed(1)}R)\nTP2 (Fib 1.414): ${fmtP(sig.tp2)} (${sig.rr2.toFixed(1)}R)`;
+      const txt = `${symMeta().label} ${TF_LBL[state.tf]} | ${sig.side.toUpperCase()} (${sig.statusLbl} ${sig.score}/6)\nEntry (${sig.entryType}): ${fmtP(sig.entry)}\nSL: ${fmtP(sig.sl)}\nTP1 (${sig.tp1Label}): ${fmtP(sig.tp1)} (${sig.rr1.toFixed(1)}R)\nTP2 (${sig.tp2Label}): ${fmtP(sig.tp2)} (${sig.rr2.toFixed(1)}R)`;
       if (navigator.clipboard && navigator.clipboard.writeText) {
         navigator.clipboard.writeText(txt).then(() => toast('Đã sao chép Entry / SL / TP')).catch(() => fallbackCopy(txt));
       } else { fallbackCopy(txt); }
@@ -1355,6 +2166,7 @@
       toast('Đã điền Entry / SL / TP vào mục Giả lập');
     });
 
+    renderSmcEntryFilter();
     $('#sigScoreLbl').textContent = `${sig.score}/6`;
     $('#sigChecklist').innerHTML = sig.checks.map(c =>
       `<div class="chk-row"><span>${c.label}<br><small style="color:var(--text-3)">${c.detail}</small></span><span class="${c.ok ? 'chk-ok' : 'chk-no'}">${c.ok ? '✓ Đạt' : '× Chưa'}</span></div>`
@@ -1421,7 +2233,7 @@
       return true;
     });
     if (!filtered.length) {
-      $('#fullSigTbody').innerHTML = '<tr><td colspan="13" style="text-align:center;color:var(--text-3);padding:20px">Không có tín hiệu phù hợp bộ lọc hiện tại.</td></tr>';
+      $('#fullSigTbody').innerHTML = '<tr><td colspan="14" style="text-align:center;color:var(--text-3);padding:20px">Không có tín hiệu phù hợp bộ lọc hiện tại.</td></tr>';
       return;
     }
     $('#fullSigTbody').innerHTML = filtered.map((r, i) => {
@@ -1431,6 +2243,7 @@
         <td>${TF_LBL[r.tf]}</td>
         <td><span class="v-badge ${bCls}">${r.statusLbl}</span></td>
         <td><b>${r.score}/6</b></td>
+        <td><span class="acc-pill ${r.accuracyPct >= 70 ? 'high' : (r.accuracyPct >= 45 ? 'mid' : 'low')}">${r.accuracyPct || 0}%</span></td>
         <td class="${r.side === 'long' ? 'up' : 'down'}"><b>${r.side === 'long' ? '▲ LONG' : '▼ SHORT'}</b></td>
         <td>${fmtP(r.entry, r.sym)}</td>
         <td class="down">${fmtP(r.sl, r.sym)}</td>
@@ -1454,7 +2267,327 @@
     });
   }
 
+
+  // ==================== SIGNAL HISTORY (100 GẦN NHẤT) ====================
+  function buildRecentSignalHistory(limit = 100) {
+    const items = [];
+    // 1. Live logged signals first
+    for (const s of (state.sigHistory || [])) {
+      items.push({ ...s });
+    }
+
+    // 2. Backfill from loaded historical candles (EQH/EQL, PDH/PDL, Swing, Asia -> BSL/SSL TP1)
+    for (const symMetaItem of SYMBOLS) {
+      const sym = symMetaItem.id;
+      for (const tf of ['15m', '1h', '4h']) {
+        const arr = state.candles[keyOf(sym, tf)] || [];
+        if (arr.length < 65) continue;
+        const atrArr = calcATR(arr, 14);
+        const ema50 = calcEMA(arr, 50);
+        const ema20 = calcEMA(arr, 20);
+        for (let i = 52; i < arr.length - 2; i += 4) {
+          const c = arr[i], p = arr[i - 1];
+          const atr = atrArr[i] || (c.c * 0.004);
+          const e50 = ema50[i] || c.c;
+          const e20 = ema20[i] || c.c;
+          const body = Math.abs(c.c - c.o);
+          const isLong = e20 >= e50;
+          const trendOk = isLong ? c.c > e50 : c.c < e50;
+          const prevHighs = Math.max(arr[i - 2].h, arr[i - 3].h, arr[i - 4].h, p.h);
+          const prevLows = Math.min(arr[i - 2].l, arr[i - 3].l, arr[i - 4].l, p.l);
+          const sweepLike = isLong
+            ? (c.l < prevLows && c.c > p.l)
+            : (c.h > prevHighs && c.c < p.h);
+          const dispLike = isLong ? (c.c > c.o && body >= atr * 0.9) : (c.c < c.o && body >= atr * 0.9);
+          if (!(trendOk && (sweepLike || dispLike))) continue;
+
+          const entry = c.c;
+          const slDist = Math.max(atr * 0.9, Math.min(atr * 2.0, atr * 1.25));
+          const sl = isLong ? entry - slDist : entry + slDist;
+
+          // Target BSL/SSL from prior lookback window on same timeframe
+          const look = arr.slice(Math.max(0, i - 30), i);
+          const bslPool = look.length ? Math.max(...look.map(b => b.h)) : entry + slDist * 1.6;
+          const sslPool = look.length ? Math.min(...look.map(b => b.l)) : entry - slDist * 1.6;
+          const tp1 = isLong
+            ? (bslPool > entry + slDist * 1.1 ? bslPool : entry + slDist * 1.6)
+            : (sslPool < entry - slDist * 1.1 ? sslPool : entry - slDist * 1.6);
+          const rr = Math.abs(tp1 - entry) / Math.max(1e-6, Math.abs(entry - sl));
+
+          let status = 'open';
+          const endScan = Math.min(arr.length - 1, i + 28);
+          for (let j = i + 1; j <= endScan; j++) {
+            if (isLong) {
+              if (arr[j].l <= sl) { status = 'loss'; break; }
+              if (arr[j].h >= tp1) { status = 'win'; break; }
+            } else {
+              if (arr[j].h >= sl) { status = 'loss'; break; }
+              if (arr[j].l <= tp1) { status = 'win'; break; }
+            }
+          }
+          items.push({
+            id: `bt_${sym}_${tf}_${c.t}`,
+            sym, tf,
+            side: isLong ? 'long' : 'short',
+            entry, sl, tp1,
+            tpLabel: `${isLong ? 'BSL' : 'SSL'} (${TF_LBL[tf]})`,
+            rr,
+            status,
+            time: c.t,
+            source: 'auto'
+          });
+        }
+      }
+    }
+
+    // Deduplicate by id, sort newest first, cap at 100
+    const seen = new Set();
+    const out = [];
+    items.sort((a, b) => (b.time || 0) - (a.time || 0));
+    for (const it of items) {
+      if (seen.has(it.id)) continue;
+      seen.add(it.id);
+      out.push(it);
+      if (out.length >= limit) break;
+    }
+    return out;
+  }
+
+  function logLiveSignalIfValid(sig) {
+    if (!sig || sig.status !== 'valid') return;
+    const arr = state.candles[keyOf(sig.sym, sig.tf)] || [];
+    const lastT = arr.length ? arr[arr.length - 1].t : Date.now();
+    const id = `live_${sig.sym}_${sig.tf}_${lastT}`;
+    if (!state.sigHistory) state.sigHistory = [];
+    if (state.sigHistory.some(x => x.id === id)) return;
+    state.sigHistory.unshift({
+      id, sym: sig.sym, tf: sig.tf, side: sig.side,
+      entry: sig.entry, sl: sig.sl, tp1: sig.tp1,
+      tpLabel: sig.tp1Label || (sig.side === 'long' ? 'BSL' : 'SSL'),
+      rr: sig.rr1,
+      status: 'open',
+      time: Date.now(),
+      source: 'live'
+    });
+    if (state.sigHistory.length > 100) state.sigHistory.length = 100;
+    storage.set('t49_sig_hist_v29', state.sigHistory);
+  }
+
+  function updateLiveSignalHistoryOutcomes() {
+    if (!state.sigHistory || !state.sigHistory.length) return;
+    let changed = false;
+    for (const s of state.sigHistory) {
+      if (s.status !== 'open') continue;
+      const cur = state.ticker[s.sym]?.price;
+      if (!cur) continue;
+      if (s.side === 'long') {
+        if (cur <= s.sl) { s.status = 'loss'; changed = true; }
+        else if (cur >= s.tp1) { s.status = 'win'; changed = true; }
+      } else {
+        if (cur >= s.sl) { s.status = 'loss'; changed = true; }
+        else if (cur <= s.tp1) { s.status = 'win'; changed = true; }
+      }
+    }
+    if (changed) storage.set('t49_sig_hist_v29', state.sigHistory);
+  }
+
+  function renderSignalHistoryCard() {
+    const listBox = $('#shList');
+    const sumBox = $('#shSummary');
+    const badge = $('#shWinBadge');
+    if (!listBox || !sumBox || !badge) return;
+
+    updateLiveSignalHistoryOutcomes();
+    const all = buildRecentSignalHistory(100);
+    const wins = all.filter(x => x.status === 'win').length;
+    const losses = all.filter(x => x.status === 'loss').length;
+    const opens = all.filter(x => x.status === 'open').length;
+    const closed = wins + losses;
+    const wr = closed > 0 ? Math.round((wins / closed) * 100) : 0;
+
+    badge.className = `acc-pill ${wr >= 60 ? 'high' : (wr >= 45 ? 'mid' : 'low')}`;
+    badge.textContent = closed > 0 ? `${wr}% WR` : '--% WR';
+
+    sumBox.innerHTML = `
+      <div class="sh-stats">
+        <div class="sh-stat"><span>Tổng</span><b>${all.length}</b></div>
+        <div class="sh-stat"><span>WIN</span><b class="up">${wins}</b></div>
+        <div class="sh-stat"><span>LOSS</span><b class="down">${losses}</b></div>
+        <div class="sh-stat"><span>Winrate</span><b class="gold">${closed > 0 ? wr + '%' : '—'}</b></div>
+      </div>
+      <div class="acc-meter"><i style="width:${wr}%;background:${wr >= 55 ? 'var(--up)' : (wr >= 45 ? 'var(--gold)' : 'var(--down)')}"></i></div>
+    `;
+
+    $$('.sh-flt-btn').forEach(b => b.classList.toggle('active', b.dataset.shflt === state.shFilter));
+    const flt = all.filter(x => state.shFilter === 'all' ? true : x.status === state.shFilter);
+    if (!flt.length) {
+      listBox.innerHTML = '<div class="liq-tag" style="text-align:center;padding:8px">Không có tín hiệu khớp bộ lọc.</div>';
+      return;
+    }
+    listBox.innerHTML = flt.map(s => {
+      const resLbl = s.status === 'win' ? `WIN +${(s.rr || 1.5).toFixed(1)}R` : (s.status === 'loss' ? 'LOSS -1.0R' : 'ĐANG MỞ');
+      return `<div class="sh-row ${s.status}">
+        <div class="sh-top">
+          <b>${symMeta(s.sym).label} · ${TF_LBL[s.tf]} <span class="${s.side === 'long' ? 'up' : 'down'}">${s.side === 'long' ? 'BUY' : 'SELL'}</span></b>
+          <span class="sh-res ${s.status}">${resLbl}</span>
+        </div>
+        <div class="sh-meta">
+          <span>E ${fmtP(s.entry, s.sym)} · SL ${fmtP(s.sl, s.sym)}</span>
+          <span>TP ${fmtP(s.tp1, s.sym)}</span>
+        </div>
+      </div>`;
+    }).join('');
+  }
+
   // ==================== PAPER TRADING ====================
+
+  // ==================== AUTO PAPER BOTS (XAU & BTC) ====================
+  function ensureAutoBots() {
+    if (!state.autoPaper) state.autoPaper = {};
+    for (const sym of ['PAXGUSDT', 'BTCUSDT']) {
+      if (!state.autoPaper[sym]) {
+        state.autoPaper[sym] = { enabled: true, balance: 10000, riskPct: 1, open: null, hist: [], lastBarT: 0 };
+      }
+    }
+  }
+  function saveAutoBots() { storage.set('t49_autopaper_v29', state.autoPaper); }
+
+  function closeAutoBotOrder(sym, closePrice, reasonTag) {
+    ensureAutoBots();
+    const bot = state.autoPaper[sym];
+    if (!bot.open) return;
+    const o = bot.open;
+    const pnl = (o.side === 'long' ? closePrice - o.entry : o.entry - closePrice) * o.qty;
+    bot.balance = +(bot.balance + pnl).toFixed(2);
+    bot.hist.unshift({ ...o, closePrice, pnl, reason: reasonTag, closeTime: Date.now() });
+    if (bot.hist.length > 50) bot.hist.pop();
+    bot.open = null;
+    saveAutoBots();
+    toast(`🤖 Bot ${symMeta(sym).label} ${reasonTag}: ${pnl >= 0 ? '+' : ''}$${pnl.toFixed(2)}`);
+  }
+
+  function runAutoBots() {
+    ensureAutoBots();
+    for (const sym of ['PAXGUSDT', 'BTCUSDT']) {
+      const bot = state.autoPaper[sym];
+      const curArr = state.candles[keyOf(sym, '15m')] || state.candles[keyOf(sym, '1h')] || state.candles[keyOf(sym, state.tf)] || [];
+      const lastBar = curArr[curArr.length - 1];
+      const curPrice = state.ticker[sym]?.price || lastBar?.c;
+      if (!curPrice) continue;
+
+      // 1. Check SL / TP1 (Target BSL/SSL) on open bot trade
+      if (bot.open) {
+        const o = bot.open;
+        const hi = Math.max(curPrice, lastBar && lastBar.t >= (o.barT || 0) ? lastBar.h : curPrice);
+        const lo = Math.min(curPrice, lastBar && lastBar.t >= (o.barT || 0) ? lastBar.l : curPrice);
+        if (o.side === 'long') {
+          if (lo <= o.sl) closeAutoBotOrder(sym, o.sl, 'SL');
+          else if (hi >= o.tp1) closeAutoBotOrder(sym, o.tp1, 'TP1 BSL');
+        } else {
+          if (hi >= o.sl) closeAutoBotOrder(sym, o.sl, 'SL');
+          else if (lo <= o.tp1) closeAutoBotOrder(sym, o.tp1, 'TP1 SSL');
+        }
+        continue;
+      }
+
+      // 2. If enabled and no open order, scan signals and auto-open on VALID signal
+      if (!bot.enabled) continue;
+      const tfs = [state.tf, '15m', '1h', '4h'].filter((v, i, a) => a.indexOf(v) === i);
+      for (const tf of tfs) {
+        const sig = evaluateSignal(sym, tf);
+        if (!sig || sig.status !== 'valid') continue;
+        const sArr = state.candles[keyOf(sym, tf)] || [];
+        const sBarT = sArr.length ? sArr[sArr.length - 1].t : 0;
+        if (sBarT && sBarT === bot.lastBarT) break;
+        const dist = Math.abs(sig.entry - sig.sl);
+        if (!dist) continue;
+        const riskUsd = bot.balance * ((bot.riskPct || 1) / 100);
+        const contract = symMeta(sym).contract || 1;
+        const lot = riskUsd / (dist * contract);
+        const qty = lot * contract;
+        bot.open = {
+          id: uid(), sym, tf, side: sig.side,
+          entry: sig.entry, sl: sig.sl, tp1: sig.tp1, tp2: sig.tp2,
+          tpLabel: sig.tp1Label || (sig.side === 'long' ? 'BSL' : 'SSL'),
+          lot, qty, riskUsd, barT: sBarT, openTime: Date.now()
+        };
+        bot.lastBarT = sBarT;
+        logLiveSignalIfValid(sig);
+        saveAutoBots();
+        toast(`🤖 Bot ${symMeta(sym).label} tự mở ${sig.side.toUpperCase()} (${TF_LBL[tf]})`);
+        break;
+      }
+    }
+  }
+
+  function renderAutoBots() {
+    const wrap = $('#autoBotsWrap');
+    if (!wrap) return;
+    ensureAutoBots();
+    const botDefs = [
+      { sym: 'PAXGUSDT', title: '🤖 Bot XAUUSD (Auto)' },
+      { sym: 'BTCUSDT',  title: '🤖 Bot BTCUSDT (Auto)' }
+    ];
+    wrap.innerHTML = botDefs.map(({ sym, title }) => {
+      const bot = state.autoPaper[sym];
+      const cur = state.ticker[sym]?.price || (bot.open?.entry ?? 0);
+      const unreal = bot.open ? (bot.open.side === 'long' ? cur - bot.open.entry : bot.open.entry - cur) * bot.open.qty : 0;
+      const wins = bot.hist.filter(h => h.pnl > 0).length;
+      const tot = bot.hist.length;
+      const wr = tot ? Math.round((wins / tot) * 100) : 0;
+      const openHtml = bot.open ? `<div class="bot-open">
+        <div style="display:flex;justify-content:space-between;align-items:center">
+          <b><span class="${bot.open.side === 'long' ? 'up' : 'down'}">${bot.open.side.toUpperCase()}</span> ${TF_LBL[bot.open.tf]} <small style="color:var(--text-3)">(${bot.open.lot.toFixed(2)} lot)</small></b>
+          <b class="${unreal >= 0 ? 'up' : 'down'} mono">${unreal >= 0 ? '+' : ''}$${unreal.toFixed(2)}</b>
+        </div>
+        <div style="font-size:9.8px;color:var(--text-3);margin:2px 0">E ${fmtP(bot.open.entry, sym)} · SL ${fmtP(bot.open.sl, sym)} · TP1 ${fmtP(bot.open.tp1, sym)}</div>
+        <button class="btn-sec" style="width:100%;height:21px;font-size:10px" data-bot-close="${sym}">Đóng lệnh bot ngay</button>
+      </div>` : `<div style="font-size:10.5px;color:var(--text-3);margin-bottom:4px">${bot.enabled ? 'Đang quét tín hiệu HỢP LỆ tự động…' : 'Bot đang tạm dừng.'}</div>`;
+
+      const histHtml = bot.hist.slice(0, 3).map(h =>
+        `<div class="bot-hist-row"><span>${h.side.toUpperCase()} ${TF_LBL[h.tf]} · ${h.reason}</span><b class="${h.pnl >= 0 ? 'up' : 'down'} mono">${h.pnl >= 0 ? '+' : ''}$${h.pnl.toFixed(2)}</b></div>`
+      ).join('');
+
+      return `<div class="bot-card ${bot.enabled ? '' : 'off'}">
+        <div class="bot-hd">
+          <div class="bot-title">${title}</div>
+          <div class="bot-actions">
+            <button class="bot-toggle ${bot.enabled ? 'on' : ''}" data-bot-toggle="${sym}">${bot.enabled ? '● BẬT' : 'TẮT'}</button>
+            <button class="btn-sec" style="height:21px;font-size:9.5px;padding:0 6px" data-bot-reset="${sym}">↺</button>
+          </div>
+        </div>
+        <div class="bot-stats">
+          <div class="bot-stat"><span>Số dư</span><b>$${bot.balance.toFixed(0)}</b></div>
+          <div class="bot-stat"><span>PnL mở</span><b class="${unreal >= 0 ? 'up' : 'down'}">${unreal >= 0 ? '+' : ''}$${unreal.toFixed(1)}</b></div>
+          <div class="bot-stat"><span>Winrate</span><b class="gold">${wr}% (${wins}/${tot})</b></div>
+        </div>
+        ${openHtml}
+        ${histHtml ? `<div class="bot-hist">${histHtml}</div>` : ''}
+      </div>`;
+    }).join('');
+
+    $$('[data-bot-toggle]').forEach(b => b.addEventListener('click', () => {
+      const sym = b.dataset.botToggle;
+      state.autoPaper[sym].enabled = !state.autoPaper[sym].enabled;
+      saveAutoBots();
+      renderAutoBots();
+      toast(`${state.autoPaper[sym].enabled ? 'Bật' : 'Tắt'} Bot ${symMeta(sym).label}`);
+    }));
+    $$('[data-bot-reset]').forEach(b => b.addEventListener('click', () => {
+      const sym = b.dataset.botReset;
+      state.autoPaper[sym] = { enabled: true, balance: 10000, riskPct: 1, open: null, hist: [], lastBarT: 0 };
+      saveAutoBots();
+      renderAutoBots();
+      toast(`Đã đặt lại Bot ${symMeta(sym).label} về $10,000`);
+    }));
+    $$('[data-bot-close]').forEach(b => b.addEventListener('click', () => {
+      const sym = b.dataset.botClose;
+      const cur = state.ticker[sym]?.price || state.autoPaper[sym].open?.entry;
+      if (cur) closeAutoBotOrder(sym, cur, 'Đóng tay');
+      renderAutoBots();
+    }));
+  }
+
   function prefillPaperFromSignal(force) {
     const sig = evaluateSignal(state.sym, state.tf);
     if (!sig) return;
@@ -1557,7 +2690,7 @@
     trendline: 'Trendline: chạm điểm 1 → chạm điểm 2',
     hline: 'Đường ngang: chạm vị trí giá cần kẻ',
     channel: 'Kênh song song: chạm điểm 1 → điểm 2',
-    fib: 'Fibo (0.705 OTE, 1.272, 1.414): chạm đầu sóng → cuối sóng',
+    fib: 'Fibo (0.618–0.705 OTE): chạm đầu sóng → cuối sóng',
     rect: 'Hộp / Order Block: chạm góc 1 → góc 2',
     fvg: 'FVG 50%: chạm góc 1 → góc 2',
     long: 'Vị thế LONG: chạm điểm Entry → điểm TP',
@@ -1614,9 +2747,65 @@
     `;
   }
 
+
+  function hitTestDrawing(x, y) {
+    if (state.hideDraw) return null;
+    const arr = getActiveCandles();
+    if (arr.length < 2) return null;
+    const layout = getLayout();
+    const b = getVisibleBounds(arr);
+    const { xOf, yOf } = makeCoords(layout, b);
+    const list = getDraws();
+    const tol = 11;
+    const distSeg = (px, py, x1, y1, x2, y2) => {
+      const dx = x2 - x1, dy = y2 - y1;
+      const len2 = dx * dx + dy * dy;
+      if (len2 < 1) return Math.hypot(px - x1, py - y1);
+      const t = Math.max(0, Math.min(1, ((px - x1) * dx + (py - y1) * dy) / len2));
+      return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy));
+    };
+    for (let k = list.length - 1; k >= 0; k--) {
+      const d = list[k];
+      if (d.type === 'hline' && Math.abs(y - yOf(d.p1)) <= tol) return d;
+      if ((d.type === 'trendline' || d.type === 'channel') && distSeg(x, y, xOf(d.i1), yOf(d.p1), xOf(d.i2), yOf(d.p2)) <= tol) return d;
+      if (d.type === 'rect' || d.type === 'fvg' || d.type === 'ruler' || d.type === 'fib') {
+        const x1 = Math.min(xOf(d.i1), xOf(d.i2)), x2 = Math.max(xOf(d.i1), xOf(d.i2));
+        const y1 = Math.min(yOf(d.p1), yOf(d.p2)), y2 = Math.max(yOf(d.p1), yOf(d.p2));
+        if (x >= x1 - tol && x <= x2 + tol && y >= y1 - tol && y <= y2 + tol) return d;
+      }
+      if (d.type === 'long' || d.type === 'short') {
+        const maxR = PAD.left + layout.plotW - 6;
+        const x1 = Math.max(PAD.left + 4, Math.min(Math.min(xOf(d.i1), xOf(d.i2)), maxR - 96));
+        const w = Math.max(76, Math.min(maxR - x1, Math.abs(xOf(d.i2) - xOf(d.i1))));
+        const yMin = Math.min(yOf(d.entry), yOf(d.sl), yOf(d.tp));
+        const yMax = Math.max(yOf(d.entry), yOf(d.sl), yOf(d.tp));
+        if (x >= x1 - tol && x <= x1 + w + tol && y >= yMin - tol && y <= yMax + tol) return d;
+      }
+      if (d.type === 'text') {
+        const tx = xOf(d.i1), ty = yOf(d.p1);
+        if (x >= tx - 10 && x <= tx + 130 && y >= ty - 18 && y <= ty + 8) return d;
+      }
+    }
+    return null;
+  }
+
+  function updateSelDrawBar() {
+    const bar = $('#selDrawBar');
+    if (!bar) return;
+    const obj = getDraws().find(d => d.id === state.selectedDrawId);
+    if (!obj) { bar.classList.remove('show'); return; }
+    const names = { hline: 'Đường ngang', trendline: 'Trendline', channel: 'Kênh song song', rect: 'Hộp / OB', fvg: 'FVG', fib: 'Fibonacci', long: 'Vị thế LONG', short: 'Vị thế SHORT', text: 'Ghi chú', ruler: 'Thước đo' };
+    $('#selDrawLbl').textContent = `Đã chọn: ${names[obj.type] || obj.type}`;
+    bar.classList.add('show');
+  }
+
   canvas.addEventListener('pointerdown', (ev) => {
     const pt = pointerToData(ev);
     if (state.tool === 'cursor') {
+      const hit = hitTestDrawing(pt.x, pt.y);
+      state.selectedDrawId = hit ? hit.id : null;
+      updateSelDrawBar();
+      renderChart();
       state.drag = { startX: ev.clientX, startOffset: state.viewOffset, startCount: state.viewCount };
       canvas.setPointerCapture(ev.pointerId);
       return;
@@ -1770,6 +2959,9 @@
   }
 
   function renderIndModal() {
+    if ($('#cfgSwingLen')) $('#cfgSwingLen').value = state.cfg?.swingLen || 5;
+    if ($('#cfgFibLen')) $('#cfgFibLen').value = state.cfg?.fibLen || 5;
+    if ($('#cfgIobLen')) $('#cfgIobLen').value = state.cfg?.iobLen || 3;
     $('#indGrid').innerHTML = INDICATOR_DEFS.map(d => {
       const on = Boolean(state.indicators[d.id]);
       return `<div class="ind-item ${on ? 'on' : ''}" data-ind="${d.id}">
@@ -1781,7 +2973,7 @@
       el.addEventListener('click', () => {
         const id = el.dataset.ind;
         state.indicators[id] = !state.indicators[id];
-        storage.set('t49_inds', state.indicators);
+        storage.set('t49_inds_v28', state.indicators);
         renderIndModal();
         refreshUI();
       });
@@ -1827,12 +3019,20 @@
   // ==================== WIRE EVENTS ====================
   $('#btnModeTV').addEventListener('click', () => setChartMode('tv'));
   $('#btnModeCanvas').addEventListener('click', () => setChartMode('canvas'));
-  $('#btnFeedPrimary').addEventListener('click', () => { state.tvFeed = 'primary'; storage.set('t49_tvfeed', 'primary'); renderTradingView(); });
-  $('#btnFeedAlt').addEventListener('click', () => { state.tvFeed = 'alt'; storage.set('t49_tvfeed', 'alt'); renderTradingView(); });
+  if ($('#btnFeedPrimary')) $('#btnFeedPrimary').addEventListener('click', () => renderTradingView());
+  if ($('#btnFeedAlt')) $('#btnFeedAlt').addEventListener('click', () => renderTradingView());
   $('#btnSymXau').addEventListener('click', () => switchSymbol('PAXGUSDT'));
   $('#btnSymBtc').addEventListener('click', () => switchSymbol('BTCUSDT'));
   $('#btnSymEth').addEventListener('click', () => switchSymbol('ETHUSDT'));
   $$('.tf-btn').forEach(b => b.addEventListener('click', () => switchTf(b.dataset.tf)));
+  $$('.flt-side-btn').forEach(b => b.addEventListener('click', () => {
+    state.entryFilterSide = b.dataset.fside;
+    renderSmcEntryFilter();
+  }));
+  $$('.sh-flt-btn').forEach(b => b.addEventListener('click', () => {
+    state.shFilter = b.dataset.shflt;
+    renderSignalHistoryCard();
+  }));
   $$('.side-tab').forEach(b => b.addEventListener('click', () => switchSideTab(b.dataset.tab)));
   $$('[data-tool]').forEach(b => b.addEventListener('click', () => setTool(b.dataset.tool)));
   $$('[data-close]').forEach(b => b.addEventListener('click', () => closeModal(b.dataset.close)));
@@ -1865,7 +3065,8 @@
     }, 100);
   }
   $('#btnFullscreen').addEventListener('click', () => toggleFullscreen());
-  $('#btnTvFs').addEventListener('click', () => toggleFullscreen(true));
+  if ($('#btnTvFs')) $('#btnTvFs').addEventListener('click', () => toggleFullscreen(true));
+  if ($('#btnQuickFull')) $('#btnQuickFull').addEventListener('click', () => toggleFullscreen());
   $('#btnExitFs').addEventListener('click', () => toggleFullscreen(false));
   $('#btnCancelDraw').addEventListener('click', () => setTool('cursor'));
 
@@ -1906,7 +3107,14 @@
       state.indicators.fvg = false;
       state.indicators.liq = false;
       state.indicators.fibmtf = false;
-      storage.set('t49_inds', state.indicators);
+      state.indicators.ifvg = false;
+      state.indicators.ob = false;
+      state.indicators.iob = false;
+      state.indicators.swing = false;
+      state.indicators.bos = false;
+      state.indicators.sweep = false;
+      state.indicators.fibauto = false;
+      storage.set('t49_inds_v28', state.indicators);
     }
     saveDraws();
     refreshUI();
@@ -1975,6 +3183,7 @@
   // Keyboard shortcuts
   window.addEventListener('keydown', (e) => {
     if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
+    if ((e.key === 'Delete' || e.key === 'Backspace') && state.selectedDrawId) { e.preventDefault(); pushUndo(); state.drawings[state.sym] = getDraws().filter(d => d.id !== state.selectedDrawId); state.selectedDrawId = null; updateSelDrawBar(); saveDraws(); renderChart(); toast('Đã xoá hình đang chọn'); }
     if (e.key === 'Escape') { setTool('cursor'); if ($('#app').classList.contains('fullscreen-mode')) toggleFullscreen(false); $$('.modal-back.show').forEach(m => m.classList.remove('show')); }
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); doUndo(); }
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') { e.preventDefault(); doRedo(); }
@@ -1992,6 +3201,154 @@
   // Resize observer
   new ResizeObserver(() => renderChart()).observe($('#mainArea'));
 
+
+  // Mobile bottom navigation
+  $$('.mnav-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const tab = btn.dataset.mtab;
+      $$('.mnav-btn').forEach(b => b.classList.toggle('active', b === btn));
+      if (tab === 'chart') {
+        $('#app').classList.remove('m-tab-panel');
+        setTimeout(() => { renderChart(); if (state.chartMode === 'tv') renderTradingView(); }, 60);
+      } else {
+        $('#app').classList.add('m-tab-panel');
+        switchSideTab(tab);
+      }
+    });
+  });
+
+
+  // v2.5 Pivot config inputs & quick indicator button
+  if ($('#btnQuickInd')) $('#btnQuickInd').addEventListener('click', () => { renderIndModal(); openModal('modalInd'); });
+  ['cfgSwingLen', 'cfgFibLen', 'cfgIobLen'].forEach(id => {
+    const el = $('#' + id);
+    if (!el) return;
+    el.addEventListener('change', () => {
+      if (!state.cfg) state.cfg = { swingLen: 5, fibLen: 5, iobLen: 3 };
+      const v = Math.max(2, Math.min(20, +el.value || 5));
+      el.value = v;
+      if (id === 'cfgSwingLen') state.cfg.swingLen = v;
+      if (id === 'cfgFibLen') state.cfg.fibLen = v;
+      if (id === 'cfgIobLen') state.cfg.iobLen = v;
+      storage.set('t49_cfg_v25', state.cfg);
+      renderChart();
+      toast('Đã cập nhật thông số Pivot');
+    });
+  });
+
+
+  // ==================== LIVE WEBSOCKET STREAM (AUTO-UPDATE CANVAS) ====================
+  let liveWs = null;
+  let liveWsKey = '';
+
+  function closeLiveWs() {
+    if (liveWs) { try { liveWs.close(); } catch {} liveWs = null; }
+    liveWsKey = '';
+  }
+
+  function connectLiveWs() {
+    const k = keyOf();
+    if (liveWs && liveWsKey === k && (liveWs.readyState === 0 || liveWs.readyState === 1)) return;
+    closeLiveWs();
+    liveWsKey = k;
+    try {
+      const stream = `${state.sym.toLowerCase()}@kline_${state.tf}`;
+      const ws = new WebSocket(`wss://stream.binance.com:9443/ws/${stream}`);
+      liveWs = ws;
+      ws.onmessage = (ev) => {
+        if (state.replay.active) return;
+        try {
+          const msg = JSON.parse(ev.data);
+          const kl = msg && msg.k;
+          if (!kl) return;
+          const off = state.sym === 'PAXGUSDT' ? (state.xauOffset || 0) : 0;
+          const bar = { t: +kl.t, o: +kl.o + off, h: +kl.h + off, l: +kl.l + off, c: +kl.c + off, v: +kl.v };
+          const arr = state.candles[keyOf()];
+          if (!arr || !arr.length) return;
+          const last = arr[arr.length - 1];
+          if (bar.t === last.t) {
+            arr[arr.length - 1] = bar;
+          } else if (bar.t > last.t) {
+            arr.push(bar);
+            if (arr.length > 320) arr.shift();
+          }
+          state.isLive[keyOf()] = true;
+          updateTickerFromCandles(state.sym, arr);
+          updateConnPill();
+          if (state.chartMode === 'canvas') renderChart();
+          renderWatchlist();
+          renderSignalsPanel();
+          runAutoBots();
+          renderPaper();
+          renderAutoBots();
+          renderSignalHistoryCard();
+        } catch {}
+      };
+      ws.onerror = () => { try { ws.close(); } catch {} };
+    } catch {}
+  }
+
+  // Touch pinch-to-zoom on mobile Safari/Brave
+  let pinchDist = null, pinchStartCount = null;
+  canvas.addEventListener('touchstart', (e) => {
+    if (e.touches.length === 2) {
+      const dx = e.touches[0].clientX - e.touches[1].clientX;
+      const dy = e.touches[0].clientY - e.touches[1].clientY;
+      pinchDist = Math.hypot(dx, dy);
+      pinchStartCount = state.viewCount;
+    }
+  }, { passive: true });
+  canvas.addEventListener('touchmove', (e) => {
+    if (e.touches.length === 2 && pinchDist) {
+      e.preventDefault();
+      const dx = e.touches[0].clientX - e.touches[1].clientX;
+      const dy = e.touches[0].clientY - e.touches[1].clientY;
+      const d = Math.hypot(dx, dy);
+      if (d > 10) {
+        const scale = pinchDist / d;
+        const maxLen = Math.max(40, getActiveCandles().length);
+        state.viewCount = Math.max(20, Math.min(maxLen, Math.round(pinchStartCount * scale)));
+        renderChart();
+      }
+    }
+  }, { passive: false });
+  canvas.addEventListener('touchend', () => { pinchDist = null; }, { passive: true });
+
+  // Redraw countdown timer every second when on Canvas
+  setInterval(() => {
+    if (state.chartMode === 'canvas' && !state.replay.active) renderChart();
+  }, 1000);
+
+
+  // v2.7 Draw bar toggle (hidden by default) & delete selected drawing
+  if ($('#btnQuickDraw')) {
+    $('#btnQuickDraw').addEventListener('click', () => {
+      state.showDrawBar = !state.showDrawBar;
+      $('#app').classList.toggle('hide-draw-bar', !state.showDrawBar);
+      $('#btnQuickDraw').classList.toggle('active', state.showDrawBar);
+      setTimeout(renderChart, 50);
+    });
+  }
+  if ($('#btnDelSelected')) {
+    $('#btnDelSelected').addEventListener('click', () => {
+      if (!state.selectedDrawId) return;
+      pushUndo();
+      state.drawings[state.sym] = getDraws().filter(d => d.id !== state.selectedDrawId);
+      state.selectedDrawId = null;
+      updateSelDrawBar();
+      saveDraws();
+      renderChart();
+      toast('Đã xoá hình đang chọn');
+    });
+  }
+  if ($('#btnDeselDraw')) {
+    $('#btnDeselDraw').addEventListener('click', () => {
+      state.selectedDrawId = null;
+      updateSelDrawBar();
+      renderChart();
+    });
+  }
+
   // Init
   applyTheme(state.theme);
   updateModeUI();
@@ -2001,5 +3358,5 @@
   clearInterval(state.refreshTimer);
   state.refreshTimer = setInterval(() => {
     if (!state.replay.active) loadAllForCurrent();
-  }, 30000);
+  }, 15000);
 })();

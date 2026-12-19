@@ -3,16 +3,16 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-<title>49Trading Pro — XAUUSD & BTC/USDT (TradingView · Fib MTF 1.272 / 1.414)</title>
-<link rel="stylesheet" href="style.css?v=23" />
+<title>49Trading Pro v2.8 — SMC (BOS/CHoCH · Liquidity Sweep · H1-M15-M5 Filter)</title>
+<link rel="stylesheet" href="style.css?v=29" />
 </head>
 <body>
-<div id="app" class="tv-mode">
+<div id="app" class="hide-draw-bar">
   <!-- TOP BAR -->
   <header class="topbar">
     <div class="brand">
       <div class="brand-badge">49</div>
-      <span>49Trading</span><span style="font-size:9.5px;font-weight:700;color:var(--gold);background:var(--gold-soft);padding:1px 5px;border-radius:4px">v2.3</span>
+      <span>49Trading</span><span style="font-size:9.5px;font-weight:700;color:var(--gold);background:var(--gold-soft);padding:1px 5px;border-radius:4px">v2.9</span>
     </div>
     <div class="sep"></div>
 
@@ -20,8 +20,8 @@
     <button class="tb-btn sym" id="btnSymBtc" title="Bitcoin BTC/USDT (TradingView Binance / Coinbase)">₿ BTCUSDT</button>
     <div class="sep"></div>
     <div class="mode-pill" title="Chuyển giữa TradingView Live và Canvas SMC tự vẽ">
-      <button class="mode-btn active" id="btnModeTV">TV Live</button>
-      <button class="mode-btn" id="btnModeCanvas">SMC Canvas</button>
+      <button class="mode-btn" id="btnModeTV">TV Live</button>
+      <button class="mode-btn active" id="btnModeCanvas">SMC Canvas</button>
     </div>
     <button class="tb-btn hide-mobile" id="btnSymEth" title="Ethereum (TradingView Exness)" style="display:none">Ξ ETH</button>
 
@@ -133,15 +133,26 @@
 
   <!-- MAIN CHART -->
   <main class="main-area" id="mainArea">
+    <div class="canvas-quick-bar" id="canvasQuickBar">
+      <div class="canvas-tf-bar" id="canvasTfBar" title="Đổi khung thời gian nhanh trên SMC Canvas">
+        <button class="canvas-tf-btn tf-btn" data-tf="5m">5m</button>
+        <button class="canvas-tf-btn tf-btn" data-tf="15m">15m</button>
+        <button class="canvas-tf-btn tf-btn active" data-tf="1h">1H</button>
+        <button class="canvas-tf-btn tf-btn" data-tf="4h">4H</button>
+        <button class="canvas-tf-btn tf-btn" data-tf="1d">D</button>
+      </div>
+      <button id="btnQuickDraw" title="Hiện/ẩn thanh công cụ vẽ">✎ Vẽ</button>
+      <button id="btnQuickInd" title="Bật/tắt chỉ báo SMC tự động">Chỉ báo SMC</button>
+      <button id="btnQuickFull" title="Xem toàn màn hình"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"/></svg> <span>Full</span></button>
+    </div>
     <button id="btnExitFs">× Thoát toàn màn hình</button>
+    <div id="selDrawBar"><span id="selDrawLbl">Đã chọn hình</span><button id="btnDelSelected">Xoá hình này</button><button class="desel" id="btnDeselDraw">Bỏ chọn</button></div>
     <div id="drawHint"><span id="drawHintText"></span><button id="btnCancelDraw">Huỷ (Esc)</button></div>
-    <div id="tvContainer" class="show">
+    <div id="tvContainer">
       <div class="tv-subbar">
-        <b style="color:var(--gold)">Nguồn TradingView:</b>
-        <button class="tv-feed-btn active" data-feed="primary" id="btnFeedPrimary">OANDA / Binance</button>
-        <button class="tv-feed-btn" data-feed="alt" id="btnFeedAlt">TVC:GOLD / Coinbase</button>
-        <button class="tv-feed-btn" id="btnTvFs" title="Toàn màn hình biểu đồ"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"/></svg> <span>Full</span></button>
-        <span style="margin-left:auto;white-space:nowrap" id="tvSymReadout">OANDA:XAUUSD · 1H · Fib MTF 1.272 / 1.414</span>
+        <b style="color:var(--gold)">TradingView Live:</b>
+        <span id="tvSymReadout" style="font-weight:700;color:var(--text)">OANDA:XAUUSD · 1H</span>
+        <span style="font-size:10.5px;color:var(--text-3);white-space:nowrap">· Vẽ trực tiếp bằng thanh công cụ TradingView</span>
       </div>
       <div id="tvWidgetBox"></div>
     </div>
@@ -203,6 +214,21 @@
       <section class="side-pane active" id="pane-signals">
         <div id="activeSignalCard"></div>
 
+        <div class="card" id="smcEntryFilterCard">
+          <div class="card-hd">
+            <span>Bộ lọc tín hiệu vào lệnh (H1→M15→M5)</span>
+            <span id="smcAccBadge" class="acc-pill">--%</span>
+          </div>
+          <div id="smcFilterSummary"></div>
+          <div class="flt-side-tabs">
+            <button class="flt-side-btn active" data-fside="auto">Tự động</button>
+            <button class="flt-side-btn" data-fside="long">BUY</button>
+            <button class="flt-side-btn" data-fside="short">SELL</button>
+          </div>
+          <div id="smcMatrixBox"></div>
+          <div id="smcStepsBox"></div>
+        </div>
+
         <div class="card">
           <div class="card-hd">
             <span>Checklist điều kiện vào lệnh (SMC)</span>
@@ -243,10 +269,25 @@
 
         <div class="card">
           <div class="card-hd">
-            <span>Thanh khoản dự kiến</span>
-            <span style="font-size:10px;color:var(--text-3)">EQH / EQL · PDH/PDL</span>
+            <span>Thanh khoản &amp; Sweep tự động</span>
+            <span style="font-size:10px;color:var(--text-3)">EQH/L · PDH/L · Swing · Asia</span>
           </div>
           <div id="liqList"></div>
+        </div>
+
+        <div class="card" id="sigHistCard">
+          <div class="card-hd">
+            <span>Tín hiệu gợi ý (100 gần nhất)</span>
+            <span id="shWinBadge" class="acc-pill">--% WR</span>
+          </div>
+          <div id="shSummary"></div>
+          <div class="sh-filter-row">
+            <button class="sh-flt-btn active" data-shflt="all">Tất cả</button>
+            <button class="sh-flt-btn" data-shflt="win">WIN</button>
+            <button class="sh-flt-btn" data-shflt="loss">LOSS</button>
+            <button class="sh-flt-btn" data-shflt="open">Mở</button>
+          </div>
+          <div id="shList" class="sh-list"></div>
         </div>
       </section>
 
@@ -263,13 +304,15 @@
         <div class="card">
           <div class="card-hd"><span>Nguồn giá</span></div>
           <div style="font-size:11.5px;color:var(--text-2);line-height:1.5">
-            Biểu đồ chính dùng <b>TradingView Live</b> với nguồn ổn định: <b>OANDA:XAUUSD</b> / <b>TVC:GOLD</b> cho Vàng và <b>BINANCE:BTCUSDT</b> / <b>COINBASE:BTCUSD</b> cho BTC. Bảng tín hiệu SMC &amp; <b>TP/SL Fibonacci MTF (1.272 / 1.414)</b> tính trực tiếp từ nến công khai Binance (<code>PAXGUSDT</code>/<code>BTCUSDT</code>) và đối chiếu giá XAU Spot (<code>api.gold-api.com</code>).
+            Biểu đồ chính dùng <b>TradingView Live</b> với nguồn ổn định: <b>OANDA:XAUUSD</b> / <b>TVC:GOLD</b> cho Vàng và <b>BINANCE:BTCUSDT</b> / <b>COINBASE:BTCUSD</b> cho BTC. Bảng tín hiệu SMC &amp; <b>TP1/TP2 Target BSL/SSL theo khung thời gian</b> tính trực tiếp từ nến công khai Binance (<code>PAXGUSDT</code>/<code>BTCUSDT</code>) và đối chiếu giá XAU Spot (<code>api.gold-api.com</code>).
           </div>
         </div>
       </section>
 
       <!-- TAB 4: PAPER TRADING -->
       <section class="side-pane" id="pane-paper">
+        <div id="autoBotsWrap" style="display:flex;flex-direction:column;gap:8px"></div>
+
         <div class="card">
           <div class="card-hd"><span>Tài khoản giả lập</span><button id="btnResetPaper" style="font-size:10.5px;color:var(--down-t)">Đặt lại $10k</button></div>
           <div class="kv-row"><span>Vốn ban đầu</span><b class="mono">$10,000.00</b></div>
@@ -319,6 +362,25 @@
     <button class="bb-btn" id="btnScaleLog" title="Tỷ lệ Logarit">log</button>
     <button class="bb-btn active" id="btnScaleAuto" title="Tự động co giãn trục giá">auto</button>
   </footer>
+  <!-- MOBILE BOTTOM NAV -->
+  <nav id="mobileNav" aria-label="Điều hướng điện thoại">
+    <button class="mnav-btn active" data-mtab="chart">
+      <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 17l6-6 4 4 8-8"/><path d="M14 7h7v7"/></svg>
+      <span>Biểu đồ</span>
+    </button>
+    <button class="mnav-btn" data-mtab="signals">
+      <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
+      <span>Tín hiệu</span>
+    </button>
+    <button class="mnav-btn" data-mtab="watch">
+      <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><circle cx="4" cy="6" r="1"/><circle cx="4" cy="12" r="1"/><circle cx="4" cy="18" r="1"/></svg>
+      <span>Danh sách</span>
+    </button>
+    <button class="mnav-btn" data-mtab="paper">
+      <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="5" width="20" height="14" rx="2"/><line x1="2" y1="10" x2="22" y2="10"/></svg>
+      <span>Giả lập</span>
+    </button>
+  </nav>
 </div>
 
 <!-- MODAL: FULL SIGNAL TABLE -->
@@ -338,6 +400,7 @@
         </div>
         <button class="btn-primary" id="btnRefreshAllSignals">↻ Quét lại XAU / BTC / ETH</button>
       </div>
+      <div id="modalSmcFilterWrap" style="margin-bottom:12px"></div>
       <div class="tbl-wrap">
         <table class="sig-tbl">
           <thead>
@@ -346,11 +409,12 @@
               <th>Khung</th>
               <th>Trạng thái</th>
               <th>Điểm</th>
+              <th>Chính xác %</th>
               <th>Hướng</th>
               <th>Entry</th>
               <th>SL</th>
-              <th>TP1 (Fib 1.272)</th>
-              <th>TP2 (Fib 1.414)</th>
+              <th>TP1 (BSL / SSL)</th>
+              <th>TP2 (BSL / SSL)</th>
               <th>MTF</th>
               <th>FVG / OB</th>
               <th>Thanh khoản</th>
@@ -361,13 +425,13 @@
         </table>
       </div>
       <p style="font-size:11.5px;color:var(--text-3);margin-top:10px;line-height:1.45">
-        <strong>Quy tắc TP/SL Fibonacci MTF (1.272 / 1.414) &amp; Hợp lệ (≥ 4/6 điểm):</strong>
+        <strong>Quy tắc TP1/TP2 Target BSL / SSL theo khung thời gian &amp; Hợp lệ (≥ 4/6 điểm):</strong>
         (1) Đồng thuận bias MTF khung lớn;
         (2) Cấu trúc BOS/MSS rõ ràng gần nhất;
         (3) Giá hồi về vùng FVG còn mở hoặc OB/OTE 0.618–0.786;
         (4) Có quét thanh khoản (sweep) hoặc tiến gần EQH/EQL/PDH/PDL;
         (5) Động lượng RSI14 không quá mua/bán ngược hướng;
-        (6) Bộ lọc chống FOMO: chặn cứng MUA khi RSI &gt; 68 / BÁN khi RSI &lt; 32, bắt buộc có vùng FVG/OB/OTE hoặc Sweep + nến xác nhận; TP1 đặt tại <b>Fib MTF 1.272</b>, TP2 tại <b>1.414</b>.
+        (6) Bộ lọc chống FOMO: chặn cứng MUA khi RSI &gt; 68 / BÁN khi RSI &lt; 32, bắt buộc có vùng FVG/OB/OTE hoặc Sweep + nến xác nhận; TP1 đặt tại vùng thanh khoản <b>BSL / SSL gần nhất</b> của khung thời gian, TP2 tại vùng <b>BSL / SSL kế tiếp</b>.
       </p>
     </div>
   </div>
@@ -381,6 +445,12 @@
       <button class="tb-btn" data-close="modalInd">Đóng</button>
     </div>
     <div class="modal-bd">
+      <div class="ind-cfg">
+        <label>Swing Pivot: <input type="number" id="cfgSwingLen" min="2" max="20" value="5" /></label>
+        <label>Auto Fib Pivot: <input type="number" id="cfgFibLen" min="2" max="20" value="5" /></label>
+        <label>IOB Lookback: <input type="number" id="cfgIobLen" min="2" max="10" value="3" /></label>
+        <span style="font-size:11px;color:var(--text-3);margin-left:auto">Áp dụng tức thì trên <b>SMC Canvas</b></span>
+      </div>
       <div class="ind-grid" id="indGrid"></div>
     </div>
   </div>
@@ -453,7 +523,7 @@
       Thao tác này sẽ xoá mọi hình vẽ trên mã <b id="clrSymName"></b> (bạn có thể nhấn Hoàn tác Ctrl+Z nếu lỡ tay).
       <label style="display:flex;align-items:center;gap:7px;margin-top:10px;font-size:12px;cursor:pointer">
         <input type="checkbox" id="chkClearAutoLayers" checked />
-        <span>Tắt luôn các lớp tự động trên Canvas (<b>FVG / Thanh khoản / Fib MTF</b>)</span>
+        <span>Tắt luôn các lớp tự động trên Canvas (<b>FVG / Thanh khoản / Target BSL-SSL</b>)</span>
       </label>
     </div>
     <div class="modal-ft">
@@ -465,6 +535,6 @@
 
 <div id="toast"></div>
 
-<script src="app.js?v=23"></script>
+<script src="app.js?v=29"></script>
 </body>
 </html>
