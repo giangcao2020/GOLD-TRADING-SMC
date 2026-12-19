@@ -3,8 +3,8 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-<title>49Trading Pro — XAUUSD & BTC/USDT (TradingView · Fib MTF 1.272 / 1.414)</title>
-<link rel="stylesheet" href="style.css?v=27" />
+<title>49Trading Pro v2.8 — SMC (BOS/CHoCH · Liquidity Sweep · H1-M15-M5 Filter)</title>
+<link rel="stylesheet" href="style.css?v=28" />
 </head>
 <body>
 <div id="app" class="hide-draw-bar">
@@ -12,7 +12,7 @@
   <header class="topbar">
     <div class="brand">
       <div class="brand-badge">49</div>
-      <span>49Trading</span><span style="font-size:9.5px;font-weight:700;color:var(--gold);background:var(--gold-soft);padding:1px 5px;border-radius:4px">v2.7</span>
+      <span>49Trading</span><span style="font-size:9.5px;font-weight:700;color:var(--gold);background:var(--gold-soft);padding:1px 5px;border-radius:4px">v2.8</span>
     </div>
     <div class="sep"></div>
 
@@ -133,9 +133,18 @@
 
   <!-- MAIN CHART -->
   <main class="main-area" id="mainArea">
-    <button id="btnQuickDraw" title="Hiện/ẩn thanh công cụ vẽ">✎ Vẽ</button>
-    <button id="btnQuickInd" title="Bật/tắt chỉ báo SMC tự động">Chỉ báo SMC</button>
-    <button id="btnQuickFull" title="Xem toàn màn hình"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"/></svg> <span>Full</span></button>
+    <div class="canvas-quick-bar" id="canvasQuickBar">
+      <div class="canvas-tf-bar" id="canvasTfBar" title="Đổi khung thời gian nhanh trên SMC Canvas">
+        <button class="canvas-tf-btn tf-btn" data-tf="5m">5m</button>
+        <button class="canvas-tf-btn tf-btn" data-tf="15m">15m</button>
+        <button class="canvas-tf-btn tf-btn active" data-tf="1h">1H</button>
+        <button class="canvas-tf-btn tf-btn" data-tf="4h">4H</button>
+        <button class="canvas-tf-btn tf-btn" data-tf="1d">D</button>
+      </div>
+      <button id="btnQuickDraw" title="Hiện/ẩn thanh công cụ vẽ">✎ Vẽ</button>
+      <button id="btnQuickInd" title="Bật/tắt chỉ báo SMC tự động">Chỉ báo SMC</button>
+      <button id="btnQuickFull" title="Xem toàn màn hình"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"/></svg> <span>Full</span></button>
+    </div>
     <button id="btnExitFs">× Thoát toàn màn hình</button>
     <div id="selDrawBar"><span id="selDrawLbl">Đã chọn hình</span><button id="btnDelSelected">Xoá hình này</button><button class="desel" id="btnDeselDraw">Bỏ chọn</button></div>
     <div id="drawHint"><span id="drawHintText"></span><button id="btnCancelDraw">Huỷ (Esc)</button></div>
@@ -205,6 +214,21 @@
       <section class="side-pane active" id="pane-signals">
         <div id="activeSignalCard"></div>
 
+        <div class="card" id="smcEntryFilterCard">
+          <div class="card-hd">
+            <span>Bộ lọc tín hiệu vào lệnh (H1→M15→M5)</span>
+            <span id="smcAccBadge" class="acc-pill">--%</span>
+          </div>
+          <div id="smcFilterSummary"></div>
+          <div class="flt-side-tabs">
+            <button class="flt-side-btn active" data-fside="auto">Tự động</button>
+            <button class="flt-side-btn" data-fside="long">BUY</button>
+            <button class="flt-side-btn" data-fside="short">SELL</button>
+          </div>
+          <div id="smcMatrixBox"></div>
+          <div id="smcStepsBox"></div>
+        </div>
+
         <div class="card">
           <div class="card-hd">
             <span>Checklist điều kiện vào lệnh (SMC)</span>
@@ -245,8 +269,8 @@
 
         <div class="card">
           <div class="card-hd">
-            <span>Thanh khoản dự kiến</span>
-            <span style="font-size:10px;color:var(--text-3)">EQH / EQL · PDH/PDL</span>
+            <span>Thanh khoản &amp; Sweep tự động</span>
+            <span style="font-size:10px;color:var(--text-3)">EQH/L · PDH/L · Swing · Asia</span>
           </div>
           <div id="liqList"></div>
         </div>
@@ -359,6 +383,7 @@
         </div>
         <button class="btn-primary" id="btnRefreshAllSignals">↻ Quét lại XAU / BTC / ETH</button>
       </div>
+      <div id="modalSmcFilterWrap" style="margin-bottom:12px"></div>
       <div class="tbl-wrap">
         <table class="sig-tbl">
           <thead>
@@ -367,6 +392,7 @@
               <th>Khung</th>
               <th>Trạng thái</th>
               <th>Điểm</th>
+              <th>Chính xác %</th>
               <th>Hướng</th>
               <th>Entry</th>
               <th>SL</th>
@@ -492,6 +518,6 @@
 
 <div id="toast"></div>
 
-<script src="app.js?v=27"></script>
+<script src="app.js?v=28"></script>
 </body>
 </html>
