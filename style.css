@@ -924,3 +924,85 @@
   .v-reason.ok { border-left-color: var(--up); }
   .v-reason.warn { border-left-color: var(--down); }
 
+  /* v2.4 Mobile-first Polish & Always-visible Fullscreen Pill */
+  #btnQuickFull {
+    position: absolute;
+    top: 8px;
+    right: 10px;
+    z-index: 25;
+    height: 30px;
+    padding: 0 10px;
+    border-radius: 99px;
+    background: rgba(19, 35, 42, 0.86);
+    color: #fff;
+    font-weight: 700;
+    font-size: 11.5px;
+    border: 1px solid rgba(255,255,255,0.18);
+    box-shadow: var(--shadow);
+  }
+  #btnQuickFull:hover { background: var(--gold); }
+  #app.fullscreen-mode #btnQuickFull { display: none; }
+
+  .fav-bar {
+    gap: 4px !important;
+    padding: 4px 8px !important;
+  }
+  .fav-btn {
+    padding: 0 9px !important;
+    flex-shrink: 0 !important;
+  }
+
+  /* Mobile App Bottom Navigation (Biểu đồ / Tín hiệu / Danh sách / Giả lập) */
+  #mobileNav {
+    display: none;
+    grid-area: mnav;
+    background: var(--bg-2);
+    border-top: 1px solid var(--line);
+    grid-template-columns: repeat(4, 1fr);
+    align-items: stretch;
+  }
+  .mnav-btn {
+    flex-direction: column;
+    gap: 2px;
+    font-size: 10.5px;
+    font-weight: 700;
+    color: var(--text-2);
+    border-top: 2px solid transparent;
+    padding: 4px 2px;
+  }
+  .mnav-btn.active {
+    color: var(--gold);
+    border-top-color: var(--gold);
+    background: var(--gold-soft);
+  }
+
+  @media (max-width: 900px) {
+    #app, #app.tv-mode {
+      grid-template-rows: 46px 1fr 48px !important;
+      grid-template-columns: 1fr !important;
+      grid-template-areas:
+        "top"
+        "main"
+        "mnav" !important;
+    }
+    #app .leftbar, #app .botbar, #app .sidebar { display: none !important; }
+    #app .main-area { display: block !important; min-height: 0; }
+    #app.m-tab-panel .main-area { display: none !important; }
+    #app.m-tab-panel .sidebar {
+      display: flex !important;
+      grid-area: main !important;
+      border-top: none !important;
+      height: 100%;
+    }
+    #app.fullscreen-mode #mobileNav { display: none !important; }
+    #app.fullscreen-mode .main-area { display: block !important; }
+    #mobileNav { display: grid !important; }
+    .topbar { padding: 0 6px; gap: 4px; }
+    .brand span:first-of-type { display: none; }
+    .tb-btn.sym { padding: 0 8px; font-size: 12px; }
+    .chart-hud { top: 42px; right: 10px; font-size: 10.5px; }
+    .hud-ind { display: none; }
+    .fav-bar { left: 50% !important; bottom: 8px !important; max-width: calc(100% - 14px) !important; }
+    .chart-nav { bottom: 46px !important; right: 10px !important; }
+  }
+

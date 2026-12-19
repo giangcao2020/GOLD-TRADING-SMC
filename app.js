@@ -35,7 +35,7 @@
     sym: 'PAXGUSDT',
     tf: '1h',
     theme: storage.get('t49_theme', 'light'),
-    chartMode: storage.get('t49_mode', 'tv'), // 'tv' | 'canvas'
+    chartMode: storage.get('t49_mode_v24', 'tv'), // 'tv' | 'canvas'
     tvFeed: storage.get('t49_tvfeed', 'primary'), // 'primary' | 'alt'
     tool: 'cursor',
     magnet: false,
@@ -146,7 +146,7 @@
 
   function currentTvSymbol() {
     const m = symMeta();
-    return state.tvFeed === 'primary' ? m.tvPrimary : m.tvAlt;
+    return m.tvPrimary;
   }
 
   function updateModeUI() {
@@ -155,8 +155,8 @@
     $('#tvContainer').classList.toggle('show', isTv);
     $('#btnModeTV').classList.toggle('active', isTv);
     $('#btnModeCanvas').classList.toggle('active', !isTv);
-    $('#btnFeedPrimary').classList.toggle('active', state.tvFeed === 'primary');
-    $('#btnFeedAlt').classList.toggle('active', state.tvFeed === 'alt');
+    if ($('#btnFeedPrimary')) $('#btnFeedPrimary').classList.toggle('active', true);
+    if ($('#btnFeedAlt')) $('#btnFeedAlt').classList.toggle('active', false);
     $('#tvSymReadout').textContent = `${currentTvSymbol()} · ${TF_LBL[state.tf]} · Fib MTF 1.272 / 1.414`;
   }
 
@@ -210,7 +210,7 @@
 
   function setChartMode(mode) {
     state.chartMode = mode;
-    storage.set('t49_mode', mode);
+    storage.set('t49_mode_v24', mode);
     updateModeUI();
     if (mode === 'tv') renderTradingView();
     else setTimeout(renderChart, 40);
@@ -1827,8 +1827,8 @@
   // ==================== WIRE EVENTS ====================
   $('#btnModeTV').addEventListener('click', () => setChartMode('tv'));
   $('#btnModeCanvas').addEventListener('click', () => setChartMode('canvas'));
-  $('#btnFeedPrimary').addEventListener('click', () => { state.tvFeed = 'primary'; storage.set('t49_tvfeed', 'primary'); renderTradingView(); });
-  $('#btnFeedAlt').addEventListener('click', () => { state.tvFeed = 'alt'; storage.set('t49_tvfeed', 'alt'); renderTradingView(); });
+  if ($('#btnFeedPrimary')) $('#btnFeedPrimary').addEventListener('click', () => renderTradingView());
+  if ($('#btnFeedAlt')) $('#btnFeedAlt').addEventListener('click', () => renderTradingView());
   $('#btnSymXau').addEventListener('click', () => switchSymbol('PAXGUSDT'));
   $('#btnSymBtc').addEventListener('click', () => switchSymbol('BTCUSDT'));
   $('#btnSymEth').addEventListener('click', () => switchSymbol('ETHUSDT'));
@@ -1865,7 +1865,8 @@
     }, 100);
   }
   $('#btnFullscreen').addEventListener('click', () => toggleFullscreen());
-  $('#btnTvFs').addEventListener('click', () => toggleFullscreen(true));
+  if ($('#btnTvFs')) $('#btnTvFs').addEventListener('click', () => toggleFullscreen(true));
+  if ($('#btnQuickFull')) $('#btnQuickFull').addEventListener('click', () => toggleFullscreen());
   $('#btnExitFs').addEventListener('click', () => toggleFullscreen(false));
   $('#btnCancelDraw').addEventListener('click', () => setTool('cursor'));
 
@@ -1991,6 +1992,22 @@
 
   // Resize observer
   new ResizeObserver(() => renderChart()).observe($('#mainArea'));
+
+
+  // Mobile bottom navigation
+  $$('.mnav-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const tab = btn.dataset.mtab;
+      $$('.mnav-btn').forEach(b => b.classList.toggle('active', b === btn));
+      if (tab === 'chart') {
+        $('#app').classList.remove('m-tab-panel');
+        setTimeout(() => { renderChart(); if (state.chartMode === 'tv') renderTradingView(); }, 60);
+      } else {
+        $('#app').classList.add('m-tab-panel');
+        switchSideTab(tab);
+      }
+    });
+  });
 
   // Init
   applyTheme(state.theme);
