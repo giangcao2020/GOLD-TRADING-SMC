@@ -82,11 +82,11 @@
     drag: null,
     replay: { active: false, idx: 0, playing: false, timer: null },
     paper: storage.get('t49_paper', { balance: 10000, open: [], hist: [] }),
-    autoPaper: storage.get('t49_autopaper_v33', {
+    autoPaper: storage.get('t49_autopaper_v34', {
       PAXGUSDT: { enabled: true, setup: 'h4', balance: 10000, riskPct: 1, open: null, hist: [], lastBarT: 0 },
       BTCUSDT:  { enabled: true, setup: 'h4', balance: 10000, riskPct: 1, open: null, hist: [], lastBarT: 0 }
     }),
-    sigHistory: storage.get('t49_sig_hist_v31', []),
+    sigHistory: storage.get('t49_sig_hist_v34', []),
     shFilter: 'all',
     shSym: 'PAXGUSDT',
     customBots: storage.get('t49_custom_bots_v30', []),
@@ -1416,9 +1416,9 @@
     } else if (!htfOk) {
       status = 'skip'; statusLbl = 'BỎ QUA';
       reason = `Khung lớn (4H/D) chưa đồng thuận hướng ${isLong ? 'Tăng' : 'Giảm'} — đứng ngoài tránh nhiễu.`;
-    } else if (score >= 4 && zoneOk && rr1 >= 1.5) {
+    } else if (score >= 5 && htfOk && structOk && zoneOk && confirmOk && rr1 >= 1.5) {
       status = 'valid'; statusLbl = 'HỢP LỆ';
-      reason = `Đủ điều kiện SMC (${score}/6): ưu tiên ${entryType} tại ${fmtP(entry, sym)}, chốt tại ${tp1Label} (${rr1.toFixed(1)}R) và ${tp2Label} (${rr2.toFixed(1)}R).`;
+      reason = `Đủ xác nhận SMC (${score}/6 · đã có cấu trúc + vùng + nến xác nhận): ưu tiên ${entryType} tại ${fmtP(entry, sym)}, chốt tại ${tp1Label} (${rr1.toFixed(1)}R) và ${tp2Label} (${rr2.toFixed(1)}R).`;
     } else if (score >= 3) {
       status = 'wait'; statusLbl = 'CHỜ XÁC NHẬN';
       reason = !zoneOk
@@ -2608,21 +2608,31 @@
         const atrArr = calcATR(arr, 14);
         const ema50 = calcEMA(arr, 50);
         const ema20 = calcEMA(arr, 20);
-        for (let i = 52; i < arr.length - 2; i += 4) {
+        let lastEntryIdx = -99;
+        let tfHasOpen = false;
+        for (let i = 52; i < arr.length - 2; i += 2) {
+          if (i - lastEntryIdx < 8) continue;
           const c = arr[i], p = arr[i - 1];
           const atr = atrArr[i] || (c.c * 0.004);
           const e50 = ema50[i] || c.c;
           const e20 = ema20[i] || c.c;
           const body = Math.abs(c.c - c.o);
+          const rng = Math.max(1e-6, c.h - c.l);
           const isLong = e20 >= e50;
-          const trendOk = isLong ? c.c > e50 : c.c < e50;
+          const trendOk = isLong ? (c.c > e50 && p.c >= e50 * 0.999) : (c.c < e50 && p.c <= e50 * 1.001);
           const prevHighs = Math.max(arr[i - 2].h, arr[i - 3].h, arr[i - 4].h, p.h);
           const prevLows = Math.min(arr[i - 2].l, arr[i - 3].l, arr[i - 4].l, p.l);
           const sweepLike = isLong
             ? (c.l < prevLows && c.c > p.l)
             : (c.h > prevHighs && c.c < p.h);
-          const dispLike = isLong ? (c.c > c.o && body >= atr * 0.9) : (c.c < c.o && body >= atr * 0.9);
-          if (!(trendOk && (sweepLike || dispLike))) continue;
+          const dispLike = isLong ? (c.c > c.o && body >= atr * 0.95) : (c.c < c.o && body >= atr * 0.95);
+          const lw = (Math.min(c.o, c.c) - c.l) / rng;
+          const uw = (c.h - Math.max(c.o, c.c)) / rng;
+          const confirmCandle = isLong
+            ? ((c.c > c.o && p.c < p.o && c.c >= p.o) || (lw >= 0.45 && c.c >= c.o) || (c.c > c.o && body / rng >= 0.62))
+            : ((c.c < c.o && p.c > p.o && c.c <= p.o) || (uw >= 0.45 && c.c <= c.o) || (c.c < c.o && body / rng >= 0.62));
+          // Strictly require Trend + Confirmation Candle + (Sweep OR strong Displacement)
+          if (!(trendOk && confirmCandle && (sweepLike || (dispLike && (isLong ? c.c > p.h : c.c < p.l))))) continue;
 
           const entry = c.c;
           // Tìm FVG / OB gần nhất quanh điểm vào để đặt SL ngoài biên + đệm ATR (tránh SL ngắn)
@@ -2659,6 +2669,11 @@
               if (arr[j].l <= tp1) { status = 'win'; break; }
             }
           }
+          if (status === 'open') {
+            if (tfHasOpen) continue; // Only allow 1 active OPEN signal per (sym, tf)
+            tfHasOpen = true;
+          }
+          lastEntryIdx = i;
           const sess = getSessionNameUtc7(c.t);
           const grade = (nearFvg && nearOb && sweepLike && rr >= 1.5) ? 'A+' : ((nearFvg || nearOb) && rr >= 1.5 ? 'A' : 'B');
           items.push({
@@ -2697,6 +2712,7 @@
     const id = `live_${sig.sym}_${sig.tf}_${lastT}`;
     if (!state.sigHistory) state.sigHistory = [];
     if (state.sigHistory.some(x => x.id === id)) return;
+    if (state.sigHistory.some(x => x.status === 'open' && x.sym === sig.sym && x.tf === sig.tf)) return;
     state.sigHistory.unshift({
       id, sym: sig.sym, tf: sig.tf, side: sig.side,
       entry: sig.entry, sl: sig.sl, tp1: sig.tp1,
@@ -2707,7 +2723,7 @@
       source: 'live'
     });
     if (state.sigHistory.length > 100) state.sigHistory.length = 100;
-    storage.set('t49_sig_hist_v31', state.sigHistory);
+    storage.set('t49_sig_hist_v34', state.sigHistory);
   }
 
   function updateLiveSignalHistoryOutcomes() {
@@ -2725,7 +2741,7 @@
         else if (cur <= s.tp1) { s.status = 'win'; changed = true; }
       }
     }
-    if (changed) storage.set('t49_sig_hist_v31', state.sigHistory);
+    if (changed) storage.set('t49_sig_hist_v34', state.sigHistory);
   }
 
   function renderSignalHistoryCard() {
@@ -2804,7 +2820,7 @@
       }
     }
   }
-  function saveAutoBots() { storage.set('t49_autopaper_v33', state.autoPaper); }
+  function saveAutoBots() { storage.set('t49_autopaper_v34', state.autoPaper); }
 
   function closeAutoBotOrder(sym, closePrice, reasonTag) {
     ensureAutoBots();
@@ -3040,20 +3056,28 @@
     let bal = 10000;
     const hist = [];
 
+    let nextFreeIdx = 52;
     for (let i = 52; i < arr.length - 10; i += 2) {
+      if (i < nextFreeIdx) continue; // Strictly 1 trade at a time, no overlapping orders
       const c = arr[i], p = arr[i - 1];
       if (!isTimeInSchedule(c.t, days, startHr, endHr)) continue;
       const atr = atrArr[i] || (c.c * 0.004);
       const e50 = ema50[i] || c.c;
       const e20 = ema20[i] || c.c;
       const body = Math.abs(c.c - c.o);
+      const rng = Math.max(1e-6, c.h - c.l);
       const isLong = e20 >= e50;
-      const trendOk = isLong ? c.c > e50 : c.c < e50;
+      const trendOk = isLong ? (c.c > e50 && p.c >= e50 * 0.999) : (c.c < e50 && p.c <= e50 * 1.001);
       const prevH = Math.max(arr[i-2].h, arr[i-3].h, arr[i-4].h, p.h);
       const prevL = Math.min(arr[i-2].l, arr[i-3].l, arr[i-4].l, p.l);
       const sweepLike = isLong ? (c.l < prevL && c.c > p.l) : (c.h > prevH && c.c < p.h);
-      const dispLike = isLong ? (c.c > c.o && body >= atr * 0.9) : (c.c < c.o && body >= atr * 0.9);
-      if (!(trendOk && (sweepLike || dispLike))) continue;
+      const dispLike = isLong ? (c.c > c.o && body >= atr * 0.95) : (c.c < c.o && body >= atr * 0.95);
+      const lw = (Math.min(c.o, c.c) - c.l) / rng;
+      const uw = (c.h - Math.max(c.o, c.c)) / rng;
+      const confirmCandle = isLong
+        ? ((c.c > c.o && p.c < p.o && c.c >= p.o) || (lw >= 0.45 && c.c >= c.o) || (c.c > c.o && body / rng >= 0.62))
+        : ((c.c < c.o && p.c > p.o && c.c <= p.o) || (uw >= 0.45 && c.c <= c.o) || (c.c < c.o && body / rng >= 0.62));
+      if (!(trendOk && confirmCandle && (sweepLike || (dispLike && (isLong ? c.c > p.h : c.c < p.l))))) continue;
 
       const entry = c.c;
       let nearFvg = null, nearOb = null;
@@ -3078,17 +3102,18 @@
       const sl = smartB.sl;
       const tp1 = smartB.tp1;
 
-      let closeP = null, reason = '';
+      let closeP = null, reason = '', closeIdx = i + 8;
       for (let j = i + 1; j <= Math.min(arr.length - 1, i + 45); j++) {
         if (isLong) {
-          if (arr[j].l <= sl) { closeP = sl; reason = 'SL'; break; }
-          if (arr[j].h >= tp1) { closeP = tp1; reason = 'TP1 BSL'; break; }
+          if (arr[j].l <= sl) { closeP = sl; reason = 'SL'; closeIdx = j; break; }
+          if (arr[j].h >= tp1) { closeP = tp1; reason = 'TP1 BSL'; closeIdx = j; break; }
         } else {
-          if (arr[j].h >= sl) { closeP = sl; reason = 'SL'; break; }
-          if (arr[j].l <= tp1) { closeP = tp1; reason = 'TP1 SSL'; break; }
+          if (arr[j].h >= sl) { closeP = sl; reason = 'SL'; closeIdx = j; break; }
+          if (arr[j].l <= tp1) { closeP = tp1; reason = 'TP1 SSL'; closeIdx = j; break; }
         }
       }
       if (closeP == null) continue;
+      nextFreeIdx = Math.max(closeIdx + 2, i + 8);
       const riskUsd = bal * (riskPct / 100);
       const qty = riskUsd / slDist;
       const pnl = (isLong ? closeP - entry : entry - closeP) * qty;
