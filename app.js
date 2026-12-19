@@ -54,6 +54,8 @@
     cfg: storage.get('t49_cfg_v25', { swingLen: 5, fibLen: 5, iobLen: 3 }),
     candles: {},      // key: `${sym}_${tf}` -> [{t,o,h,l,c,v}]
     spotXau: null,
+    xauOffset: 0,
+    showDrawBar: false,
     isLive: {},       // key -> bool
     ticker: {},       // sym -> {price, chg, pct}
     viewCount: 110,
@@ -274,6 +276,9 @@
       const raw = await res.json();
       if (!Array.isArray(raw) || raw.length < 30) throw new Error('Bad data');
       const arr = raw.map(r => ({ t: +r[0], o: +r[1], h: +r[2], l: +r[3], c: +r[4], v: +r[5] }));
+      if (sym === 'PAXGUSDT' && state.xauOffset) {
+        for (const b of arr) { b.o += state.xauOffset; b.h += state.xauOffset; b.l += state.xauOffset; b.c += state.xauOffset; }
+      }
       state.candles[k] = arr;
       state.isLive[k] = true;
       updateTickerFromCandles(sym, arr);
@@ -297,8 +302,33 @@
       clearTimeout(t);
       if (!res.ok) return;
       const d = await res.json();
-      if (d && Number.isFinite(+d.price)) state.spotXau = +d.price;
+      if (d && Number.isFinite(+d.price)) {
+        state.spotXau = +d.price;
+        syncXauSpotBasis();
+      }
     } catch {}
+  }
+
+
+  function syncXauSpotBasis() {
+    if (!state.spotXau) return;
+    const arr = state.candles[keyOf('PAXGUSDT', state.tf)] || state.candles[keyOf('PAXGUSDT', '1h')];
+    if (!arr || !arr.length) return;
+    const last = arr[arr.length - 1];
+    const diff = state.spotXau - last.c;
+    // Apply only if reasonable basis (< 3% of price) so bad API ticks never break chart
+    if (Math.abs(diff) > 0.05 && Math.abs(diff) <= state.spotXau * 0.03) {
+      state.xauOffset = +(state.xauOffset + diff).toFixed(2);
+      for (const tf of TFS) {
+        const k = keyOf('PAXGUSDT', tf);
+        const list = state.candles[k];
+        if (!list) continue;
+        for (const bar of list) {
+          bar.o += diff; bar.h += diff; bar.l += diff; bar.c += diff;
+        }
+        updateTickerFromCandles('PAXGUSDT', list);
+      }
+    }
   }
 
   function updateTickerFromCandles(sym, arr) {
@@ -318,7 +348,7 @@
     pill.classList.remove('live', 'mock', 'err');
     if (live) {
       pill.classList.add('live');
-      $('#connText').textContent = 'Live · Binance';
+      $('#connText').textContent = (state.sym === 'PAXGUSDT' && state.spotXau) ? 'Live · XAU Spot' : 'Live · Binance';
     } else {
       pill.classList.add('mock');
       $('#connText').textContent = 'Mô phỏng dự phòng';
@@ -838,8 +868,10 @@
   }
 
   function makeCoords(layout, b) {
-    const xOf = (idx) => PAD.left + ((idx - b.startIdx + 0.5) / Math.max(1, b.count)) * layout.plotW;
-    const idxOfX = (x) => Math.round(b.startIdx + ((x - PAD.left) / Math.max(1, layout.plotW)) * b.count - 0.5);
+    const rightPad = state.viewOffset === 0 ? Math.max(8, Math.round(b.count * 0.16)) : 0;
+    const span = Math.max(1, b.count + rightPad);
+    const xOf = (idx) => PAD.left + ((idx - b.startIdx + 0.5) / span) * layout.plotW;
+    const idxOfX = (x) => Math.round(b.startIdx + ((x - PAD.left) / Math.max(1, layout.plotW)) * span - 0.5);
     const valToT = (p) => state.scaleLog ? Math.log(Math.max(1e-8, p)) : p;
     const minT = valToT(b.minP), maxT = valToT(b.maxP);
     const yOf = (p) => PAD.top + (1 - (valToT(p) - minT) / Math.max(1e-9, maxT - minT)) * layout.plotH;
@@ -1822,9 +1854,65 @@
     `;
   }
 
+
+  function hitTestDrawing(x, y) {
+    if (state.hideDraw) return null;
+    const arr = getActiveCandles();
+    if (arr.length < 2) return null;
+    const layout = getLayout();
+    const b = getVisibleBounds(arr);
+    const { xOf, yOf } = makeCoords(layout, b);
+    const list = getDraws();
+    const tol = 11;
+    const distSeg = (px, py, x1, y1, x2, y2) => {
+      const dx = x2 - x1, dy = y2 - y1;
+      const len2 = dx * dx + dy * dy;
+      if (len2 < 1) return Math.hypot(px - x1, py - y1);
+      const t = Math.max(0, Math.min(1, ((px - x1) * dx + (py - y1) * dy) / len2));
+      return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy));
+    };
+    for (let k = list.length - 1; k >= 0; k--) {
+      const d = list[k];
+      if (d.type === 'hline' && Math.abs(y - yOf(d.p1)) <= tol) return d;
+      if ((d.type === 'trendline' || d.type === 'channel') && distSeg(x, y, xOf(d.i1), yOf(d.p1), xOf(d.i2), yOf(d.p2)) <= tol) return d;
+      if (d.type === 'rect' || d.type === 'fvg' || d.type === 'ruler' || d.type === 'fib') {
+        const x1 = Math.min(xOf(d.i1), xOf(d.i2)), x2 = Math.max(xOf(d.i1), xOf(d.i2));
+        const y1 = Math.min(yOf(d.p1), yOf(d.p2)), y2 = Math.max(yOf(d.p1), yOf(d.p2));
+        if (x >= x1 - tol && x <= x2 + tol && y >= y1 - tol && y <= y2 + tol) return d;
+      }
+      if (d.type === 'long' || d.type === 'short') {
+        const maxR = PAD.left + layout.plotW - 6;
+        const x1 = Math.max(PAD.left + 4, Math.min(Math.min(xOf(d.i1), xOf(d.i2)), maxR - 96));
+        const w = Math.max(76, Math.min(maxR - x1, Math.abs(xOf(d.i2) - xOf(d.i1))));
+        const yMin = Math.min(yOf(d.entry), yOf(d.sl), yOf(d.tp));
+        const yMax = Math.max(yOf(d.entry), yOf(d.sl), yOf(d.tp));
+        if (x >= x1 - tol && x <= x1 + w + tol && y >= yMin - tol && y <= yMax + tol) return d;
+      }
+      if (d.type === 'text') {
+        const tx = xOf(d.i1), ty = yOf(d.p1);
+        if (x >= tx - 10 && x <= tx + 130 && y >= ty - 18 && y <= ty + 8) return d;
+      }
+    }
+    return null;
+  }
+
+  function updateSelDrawBar() {
+    const bar = $('#selDrawBar');
+    if (!bar) return;
+    const obj = getDraws().find(d => d.id === state.selectedDrawId);
+    if (!obj) { bar.classList.remove('show'); return; }
+    const names = { hline: 'Đường ngang', trendline: 'Trendline', channel: 'Kênh song song', rect: 'Hộp / OB', fvg: 'FVG', fib: 'Fibonacci', long: 'Vị thế LONG', short: 'Vị thế SHORT', text: 'Ghi chú', ruler: 'Thước đo' };
+    $('#selDrawLbl').textContent = `Đã chọn: ${names[obj.type] || obj.type}`;
+    bar.classList.add('show');
+  }
+
   canvas.addEventListener('pointerdown', (ev) => {
     const pt = pointerToData(ev);
     if (state.tool === 'cursor') {
+      const hit = hitTestDrawing(pt.x, pt.y);
+      state.selectedDrawId = hit ? hit.id : null;
+      updateSelDrawBar();
+      renderChart();
       state.drag = { startX: ev.clientX, startOffset: state.viewOffset, startCount: state.viewCount };
       canvas.setPointerCapture(ev.pointerId);
       return;
@@ -2192,6 +2280,7 @@
   // Keyboard shortcuts
   window.addEventListener('keydown', (e) => {
     if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
+    if ((e.key === 'Delete' || e.key === 'Backspace') && state.selectedDrawId) { e.preventDefault(); pushUndo(); state.drawings[state.sym] = getDraws().filter(d => d.id !== state.selectedDrawId); state.selectedDrawId = null; updateSelDrawBar(); saveDraws(); renderChart(); toast('Đã xoá hình đang chọn'); }
     if (e.key === 'Escape') { setTool('cursor'); if ($('#app').classList.contains('fullscreen-mode')) toggleFullscreen(false); $$('.modal-back.show').forEach(m => m.classList.remove('show')); }
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); doUndo(); }
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') { e.preventDefault(); doRedo(); }
@@ -2269,7 +2358,8 @@
           const msg = JSON.parse(ev.data);
           const kl = msg && msg.k;
           if (!kl) return;
-          const bar = { t: +kl.t, o: +kl.o, h: +kl.h, l: +kl.l, c: +kl.c, v: +kl.v };
+          const off = state.sym === 'PAXGUSDT' ? (state.xauOffset || 0) : 0;
+          const bar = { t: +kl.t, o: +kl.o + off, h: +kl.h + off, l: +kl.l + off, c: +kl.c + off, v: +kl.v };
           const arr = state.candles[keyOf()];
           if (!arr || !arr.length) return;
           const last = arr[arr.length - 1];
@@ -2322,6 +2412,36 @@
   setInterval(() => {
     if (state.chartMode === 'canvas' && !state.replay.active) renderChart();
   }, 1000);
+
+
+  // v2.7 Draw bar toggle (hidden by default) & delete selected drawing
+  if ($('#btnQuickDraw')) {
+    $('#btnQuickDraw').addEventListener('click', () => {
+      state.showDrawBar = !state.showDrawBar;
+      $('#app').classList.toggle('hide-draw-bar', !state.showDrawBar);
+      $('#btnQuickDraw').classList.toggle('active', state.showDrawBar);
+      setTimeout(renderChart, 50);
+    });
+  }
+  if ($('#btnDelSelected')) {
+    $('#btnDelSelected').addEventListener('click', () => {
+      if (!state.selectedDrawId) return;
+      pushUndo();
+      state.drawings[state.sym] = getDraws().filter(d => d.id !== state.selectedDrawId);
+      state.selectedDrawId = null;
+      updateSelDrawBar();
+      saveDraws();
+      renderChart();
+      toast('Đã xoá hình đang chọn');
+    });
+  }
+  if ($('#btnDeselDraw')) {
+    $('#btnDeselDraw').addEventListener('click', () => {
+      state.selectedDrawId = null;
+      updateSelDrawBar();
+      renderChart();
+    });
+  }
 
   // Init
   applyTheme(state.theme);

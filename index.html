@@ -4,15 +4,15 @@
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
 <title>49Trading Pro — XAUUSD & BTC/USDT (TradingView · Fib MTF 1.272 / 1.414)</title>
-<link rel="stylesheet" href="style.css?v=26" />
+<link rel="stylesheet" href="style.css?v=27" />
 </head>
 <body>
-<div id="app">
+<div id="app" class="hide-draw-bar">
   <!-- TOP BAR -->
   <header class="topbar">
     <div class="brand">
       <div class="brand-badge">49</div>
-      <span>49Trading</span><span style="font-size:9.5px;font-weight:700;color:var(--gold);background:var(--gold-soft);padding:1px 5px;border-radius:4px">v2.6</span>
+      <span>49Trading</span><span style="font-size:9.5px;font-weight:700;color:var(--gold);background:var(--gold-soft);padding:1px 5px;border-radius:4px">v2.7</span>
     </div>
     <div class="sep"></div>
 
@@ -133,9 +133,11 @@
 
   <!-- MAIN CHART -->
   <main class="main-area" id="mainArea">
+    <button id="btnQuickDraw" title="Hiện/ẩn thanh công cụ vẽ">✎ Vẽ</button>
     <button id="btnQuickInd" title="Bật/tắt chỉ báo SMC tự động">Chỉ báo SMC</button>
     <button id="btnQuickFull" title="Xem toàn màn hình"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"/></svg> <span>Full</span></button>
     <button id="btnExitFs">× Thoát toàn màn hình</button>
+    <div id="selDrawBar"><span id="selDrawLbl">Đã chọn hình</span><button id="btnDelSelected">Xoá hình này</button><button class="desel" id="btnDeselDraw">Bỏ chọn</button></div>
     <div id="drawHint"><span id="drawHintText"></span><button id="btnCancelDraw">Huỷ (Esc)</button></div>
     <div id="tvContainer">
       <div class="tv-subbar">
@@ -490,6 +492,6 @@
 
 <div id="toast"></div>
 
-<script src="app.js?v=26"></script>
+<script src="app.js?v=27"></script>
 </body>
 </html>
