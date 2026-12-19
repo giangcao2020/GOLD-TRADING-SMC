@@ -1794,7 +1794,10 @@
     $$('#objListBody [data-del-obj]').forEach(b => b.addEventListener('click', () => {
       pushUndo();
       state.drawings[state.sym] = getDraws().filter(x => x.id !== b.dataset.delObj);
+      if (state.selectedDrawId === b.dataset.delObj) state.selectedDrawId = null;
+      state.draft = null;
       saveDraws(); renderObjListModal(); renderChart();
+      toast('Đã xoá đối tượng');
     }));
   }
 
@@ -1888,7 +1891,21 @@
   $('#btnObjList').addEventListener('click', () => { renderObjListModal(); openModal('modalObjs'); });
   $('#btnClearDraw').addEventListener('click', () => { $('#clrSymName').textContent = symMeta().label; openModal('modalClear'); });
   $('#btnConfirmClear').addEventListener('click', () => {
-    pushUndo(); state.drawings[state.sym] = []; saveDraws(); renderChart(); closeModal('modalClear'); toast('Đã xoá toàn bộ hình vẽ');
+    pushUndo();
+    state.drawings[state.sym] = [];
+    state.draft = null;
+    state.selectedDrawId = null;
+    const chk = $('#chkClearAutoLayers');
+    if (chk && chk.checked) {
+      state.indicators.fvg = false;
+      state.indicators.liq = false;
+      state.indicators.fibmtf = false;
+      storage.set('t49_inds', state.indicators);
+    }
+    saveDraws();
+    refreshUI();
+    closeModal('modalClear');
+    toast(chk && chk.checked ? 'Đã xoá hình vẽ & tắt lớp tự động' : 'Đã xoá toàn bộ hình vẽ');
   });
 
   $('#btnConfirmText').addEventListener('click', () => {

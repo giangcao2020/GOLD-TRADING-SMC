@@ -4,7 +4,7 @@
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
 <title>49Trading Pro — XAUUSD & BTC/USDT (TradingView · Fib MTF 1.272 / 1.414)</title>
-<link rel="stylesheet" href="style.css" />
+<link rel="stylesheet" href="style.css?v=22" />
 </head>
 <body>
 <div id="app" class="tv-mode">
@@ -12,7 +12,7 @@
   <header class="topbar">
     <div class="brand">
       <div class="brand-badge">49</div>
-      <span>49Trading</span>
+      <span>49Trading</span><span style="font-size:9.5px;font-weight:700;color:var(--gold);background:var(--gold-soft);padding:1px 5px;border-radius:4px">v2.2</span>
     </div>
     <div class="sep"></div>
 
@@ -449,7 +449,13 @@
 <div class="modal-back" id="modalClear">
   <div class="modal sm">
     <div class="modal-hd"><span>Xoá toàn bộ hình vẽ?</span><button class="tb-btn" data-close="modalClear">✕</button></div>
-    <div class="modal-bd">Thao tác này sẽ xoá mọi hình vẽ trên mã <b id="clrSymName"></b>. Bạn vẫn có thể nhấn Hoàn tác (Ctrl+Z) nếu lỡ tay.</div>
+    <div class="modal-bd">
+      Thao tác này sẽ xoá mọi hình vẽ trên mã <b id="clrSymName"></b> (bạn có thể nhấn Hoàn tác Ctrl+Z nếu lỡ tay).
+      <label style="display:flex;align-items:center;gap:7px;margin-top:10px;font-size:12px;cursor:pointer">
+        <input type="checkbox" id="chkClearAutoLayers" checked />
+        <span>Tắt luôn các lớp tự động trên Canvas (<b>FVG / Thanh khoản / Fib MTF</b>)</span>
+      </label>
+    </div>
     <div class="modal-ft">
       <button class="btn-sec" data-close="modalClear">Huỷ</button>
       <button class="btn-down" id="btnConfirmClear">Xoá hết</button>
@@ -459,6 +465,6 @@
 
 <div id="toast"></div>
 
-<script src="app.js"></script>
+<script src="app.js?v=22"></script>
 </body>
 </html>
