@@ -13,15 +13,20 @@
   const THEMES = ['light', 'dark', 'oled'];
 
   const INDICATOR_DEFS = [
+    { id: 'swing', name: 'Swing High/Low Pivot', desc: 'Đánh dấu HH/LH/HL/LL (tuỳ chỉnh Pivot)', color: '#f59e0b' },
+    { id: 'fvg', name: 'FVG (co theo râu nến)', desc: 'Phần lấp tô xám + % còn lại', color: '#0ea5e9' },
+    { id: 'ifvg', name: 'IFVG (Đảo chiều)', desc: 'FVG bị đóng nến xuyên qua giữ nguyên khung', color: '#8b5cf6' },
+    { id: 'ob', name: 'OB (Order Block)', desc: 'Khối lệnh Swing trước nhịp phá vỡ', color: '#12936d' },
+    { id: 'iob', name: 'IOB (Internal OB)', desc: 'Khối lệnh cấu trúc nội bộ ngắn hạn', color: '#14b8a6' },
+    { id: 'fibauto', name: 'Auto Fib Retracement', desc: 'Tự kẻ Fib từ Pivot 5 (+ 0.705 OTE, 1.272, 1.414)', color: '#d19c22' },
+    { id: 'fibmtf', name: 'Fib MTF (1.272 / 1.414)', desc: 'Đường TP mở rộng đa khung', color: '#10b981' },
+    { id: 'liq', name: 'Thanh khoản (EQH/EQL)', desc: 'Đỉnh/đáy bằng nhau & PDH/PDL', color: '#f97316' },
     { id: 'ema20', name: 'EMA 20', desc: 'Trung bình luỹ thừa nhanh', color: '#2563eb' },
     { id: 'ema50', name: 'EMA 50', desc: 'Xu hướng trung hạn SMC', color: '#d19c22' },
     { id: 'ema200', name: 'EMA 200', desc: 'Xu hướng dài hạn', color: '#8b5cf6' },
     { id: 'bb', name: 'Bollinger Bands', desc: 'Dải biến động 20, 2', color: '#64748b' },
     { id: 'vwap', name: 'VWAP phiên', desc: 'Giá bình quân gia quyền khối lượng', color: '#ec4899' },
     { id: 'supertrend', name: 'SuperTrend', desc: 'Bám xu hướng ATR (10, 3)', color: '#12936d' },
-    { id: 'fvg', name: 'FVG tự động', desc: 'Khoảng trống giá trị chưa lấp đầy', color: '#0ea5e9' },
-    { id: 'fibmtf', name: 'Fib MTF (1.272 / 1.414)', desc: 'TP mở rộng đa khung & SL swing', color: '#10b981' },
-    { id: 'liq', name: 'Thanh khoản (EQH/EQL)', desc: 'Đỉnh/đáy bằng nhau & PDH/PDL', color: '#f59e0b' },
     { id: 'vol', name: 'Khối lượng (Volume)', desc: 'Cột khối lượng phía dưới biểu đồ', color: '#94a3b8' },
     { id: 'rsi', name: 'RSI 14', desc: 'Khung dao động động lượng phụ', color: '#a855f7' }
   ];
@@ -35,7 +40,7 @@
     sym: 'PAXGUSDT',
     tf: '1h',
     theme: storage.get('t49_theme', 'light'),
-    chartMode: storage.get('t49_mode_v24', 'tv'), // 'tv' | 'canvas'
+    chartMode: storage.get('t49_mode_v26', 'canvas'), // 'tv' | 'canvas'
     tvFeed: storage.get('t49_tvfeed', 'primary'), // 'primary' | 'alt'
     tool: 'cursor',
     magnet: false,
@@ -45,7 +50,8 @@
     scalePct: false,
     scaleLog: false,
     scaleAuto: true,
-    indicators: storage.get('t49_inds', { ema50: true, fvg: true, fibmtf: true, liq: true, vol: true, rsi: true }),
+    indicators: storage.get('t49_inds_v25', { swing: true, fvg: true, ifvg: true, ob: true, iob: true, fibauto: true, fibmtf: false, liq: true, ema50: true, vol: true, rsi: true }),
+    cfg: storage.get('t49_cfg_v25', { swingLen: 5, fibLen: 5, iobLen: 3 }),
     candles: {},      // key: `${sym}_${tf}` -> [{t,o,h,l,c,v}]
     spotXau: null,
     isLive: {},       // key -> bool
@@ -210,7 +216,7 @@
 
   function setChartMode(mode) {
     state.chartMode = mode;
-    storage.set('t49_mode_v24', mode);
+    storage.set('t49_mode_v26', mode);
     updateModeUI();
     if (mode === 'tv') renderTradingView();
     else setTimeout(renderChart, 40);
@@ -332,6 +338,7 @@
     updateConnPill();
     prefillPaperFromSignal(false);
     refreshUI();
+    connectLiveWs();
   }
 
   async function scanAllSignals() {
@@ -455,44 +462,90 @@
     return { st, dir };
   }
 
-  function detectFVGs(arr) {
+  function detectPivots(arr, len = 5) {
+    const highs = [], lows = [];
+    const L = Math.max(2, Math.min(20, len | 0));
+    for (let i = L; i < arr.length - L; i++) {
+      let isH = true, isL = true;
+      for (let k = 1; k <= L; k++) {
+        if (arr[i].h <= arr[i - k].h || arr[i].h < arr[i + k].h) isH = false;
+        if (arr[i].l >= arr[i - k].l || arr[i].l > arr[i + k].l) isL = false;
+      }
+      if (isH) {
+        const prev = highs[highs.length - 1];
+        highs.push({ idx: i, price: arr[i].h, tag: !prev ? 'SH' : (arr[i].h > prev.price ? 'HH' : 'LH') });
+      }
+      if (isL) {
+        const prev = lows[lows.length - 1];
+        lows.push({ idx: i, price: arr[i].l, tag: !prev ? 'SL' : (arr[i].l < prev.price ? 'LL' : 'HL') });
+      }
+    }
+    return { highs, lows };
+  }
+
+  // FVG co theo giá điền vào tính luôn râu nến (wick-shrinking) + giữ IFVG khi bị phá đóng nến hoàn toàn
+  function detectFVGsAndIFVGs(arr) {
     const fvgs = [];
+    const ifvgs = [];
     for (let i = 2; i < arr.length; i++) {
       const a = arr[i - 2], c = arr[i];
       // Bullish FVG
       if (c.l > a.h) {
-        const top = c.l, bot = a.h, size = top - bot;
-        let filled = 0;
+        const origTop = c.l, origBot = a.h, size = origTop - origBot;
+        let curTop = origTop;
+        let filled = false, inverted = false, invIdx = -1;
         for (let j = i + 1; j < arr.length; j++) {
-          if (arr[j].l <= bot) { filled = 1; break; }
-          if (arr[j].l < top) filled = Math.max(filled, (top - arr[j].l) / size);
+          // Track wick penetration inside Bullish FVG
+          if (arr[j].l < curTop) curTop = Math.max(origBot, arr[j].l);
+          if (arr[j].c < origBot) { inverted = true; invIdx = j; break; }
+          if (curTop <= origBot + size * 0.02) { filled = true; break; }
         }
-        if (filled < 0.98) fvgs.push({ type: 'bull', idx: i - 1, top, bot, ce: (top + bot) / 2, rem: Math.round((1 - filled) * 100) });
+        if (inverted) {
+          // Bearish IFVG retained at full size until completely closed/filled above origTop
+          let ifvgGone = false;
+          for (let j = invIdx + 1; j < arr.length; j++) {
+            if (arr[j].c > origTop) { ifvgGone = true; break; }
+          }
+          if (!ifvgGone) ifvgs.push({ type: 'bear', idx: invIdx, top: origTop, bot: origBot, mid: (origTop + origBot) / 2 });
+        } else if (!filled) {
+          const rem = Math.round(((curTop - origBot) / Math.max(1e-6, size)) * 100);
+          fvgs.push({ type: 'bull', idx: i - 1, origTop, origBot, curTop, curBot: origBot, top: curTop, bot: origBot, ce: (curTop + origBot) / 2, rem });
+        }
       }
       // Bearish FVG
       if (c.h < a.l) {
-        const top = a.l, bot = c.h, size = top - bot;
-        let filled = 0;
+        const origTop = a.l, origBot = c.h, size = origTop - origBot;
+        let curBot = origBot;
+        let filled = false, inverted = false, invIdx = -1;
         for (let j = i + 1; j < arr.length; j++) {
-          if (arr[j].h >= top) { filled = 1; break; }
-          if (arr[j].h > bot) filled = Math.max(filled, (arr[j].h - bot) / size);
+          if (arr[j].h > curBot) curBot = Math.min(origTop, arr[j].h);
+          if (arr[j].c > origTop) { inverted = true; invIdx = j; break; }
+          if (curBot >= origTop - size * 0.02) { filled = true; break; }
         }
-        if (filled < 0.98) fvgs.push({ type: 'bear', idx: i - 1, top, bot, ce: (top + bot) / 2, rem: Math.round((1 - filled) * 100) });
+        if (inverted) {
+          let ifvgGone = false;
+          for (let j = invIdx + 1; j < arr.length; j++) {
+            if (arr[j].c < origBot) { ifvgGone = true; break; }
+          }
+          if (!ifvgGone) ifvgs.push({ type: 'bull', idx: invIdx, top: origTop, bot: origBot, mid: (origTop + origBot) / 2 });
+        } else if (!filled) {
+          const rem = Math.round(((origTop - curBot) / Math.max(1e-6, size)) * 100);
+          fvgs.push({ type: 'bear', idx: i - 1, origTop, origBot, curTop: origTop, curBot, top: origTop, bot: curBot, ce: (origTop + curBot) / 2, rem });
+        }
       }
     }
-    return fvgs.slice(-8);
+    return { fvgs: fvgs.slice(-7), ifvgs: ifvgs.slice(-5) };
   }
 
+  function detectFVGs(arr) { return detectFVGsAndIFVGs(arr).fvgs; }
 
-  function detectOBs(arr) {
+  function detectOBs(arr, mult = 1.15, limit = 4) {
     const obs = [];
     const atrArr = calcATR(arr, 14);
     for (let i = 3; i < arr.length - 1; i++) {
       const atr = atrArr[i] || (arr[i].c * 0.004);
-      const prev = arr[i - 1];
-      const cur = arr[i];
-      const impulse = Math.abs(cur.c - cur.o);
-      if (impulse < atr * 1.15) continue;
+      const prev = arr[i - 1], cur = arr[i];
+      if (Math.abs(cur.c - cur.o) < atr * mult) continue;
       if (prev.c < prev.o && cur.c > cur.o && cur.c > prev.h) {
         let broken = false;
         for (let j = i + 1; j < arr.length; j++) { if (arr[j].c < prev.l) { broken = true; break; } }
@@ -504,7 +557,29 @@
         if (!broken) obs.push({ type: 'bear', idx: i - 1, top: prev.h, bot: prev.l, mid: (prev.h + prev.l) / 2 });
       }
     }
-    return obs.slice(-6);
+    return obs.slice(-limit);
+  }
+
+  function detectIOBs(arr, lookback = 3) {
+    const iobs = [];
+    const L = Math.max(2, Math.min(10, lookback | 0));
+    for (let i = L + 1; i < arr.length - 1; i++) {
+      const prevH = Math.max(...arr.slice(i - L, i).map(c => c.h));
+      const prevL = Math.min(...arr.slice(i - L, i).map(c => c.l));
+      if (arr[i].c > prevH && arr[i - 1].c < arr[i - 1].o) {
+        const ob = arr[i - 1];
+        let broken = false;
+        for (let j = i + 1; j < arr.length; j++) { if (arr[j].c < ob.l) { broken = true; break; } }
+        if (!broken) iobs.push({ type: 'bull', idx: i - 1, top: ob.h, bot: ob.l, mid: (ob.h + ob.l) / 2 });
+      }
+      if (arr[i].c < prevL && arr[i - 1].c > arr[i - 1].o) {
+        const ob = arr[i - 1];
+        let broken = false;
+        for (let j = i + 1; j < arr.length; j++) { if (arr[j].c > ob.h) { broken = true; break; } }
+        if (!broken) iobs.push({ type: 'bear', idx: i - 1, top: ob.h, bot: ob.l, mid: (ob.h + ob.l) / 2 });
+      }
+    }
+    return iobs.slice(-4);
   }
 
   function detectLiquidity(arr) {
@@ -860,22 +935,142 @@
     ctx.rect(PAD.left, PAD.top, layout.plotW, layout.plotH);
     ctx.clip();
 
-    // Auto FVG
-    if (state.indicators.fvg) {
-      const fvgs = detectFVGs(arr);
-      for (const f of fvgs) {
-        const x1 = xOf(Math.max(b.startIdx - 2, f.idx));
-        const y1 = yOf(f.top), y2 = yOf(f.bot);
-        ctx.fillStyle = f.type === 'bull' ? 'rgba(18,147,109,0.12)' : 'rgba(210,63,42,0.12)';
-        ctx.fillRect(x1, Math.min(y1, y2), layout.w - PAD.right - x1, Math.abs(y2 - y1));
-        ctx.strokeStyle = f.type === 'bull' ? 'rgba(18,147,109,0.5)' : 'rgba(210,63,42,0.5)';
-        ctx.setLineDash([3, 3]);
-        ctx.beginPath(); ctx.moveTo(x1, yOf(f.ce)); ctx.lineTo(layout.w - PAD.right, yOf(f.ce)); ctx.stroke();
-        ctx.setLineDash([]);
-        ctx.fillStyle = f.type === 'bull' ? cUp : cDn;
-        ctx.font = 'bold 9.5px sans-serif';
-        ctx.textAlign = 'right';
-        ctx.fillText(`FVG ${f.rem}%`, PAD.left + layout.plotW - 6, yOf(f.ce) - 3);
+    // Auto FVG (co theo râu nến: phần đã lấp tô xám, phần còn lại giữ màu) & IFVG
+    if (state.indicators.fvg || state.indicators.ifvg) {
+      const { fvgs, ifvgs } = detectFVGsAndIFVGs(arr);
+      if (state.indicators.fvg) {
+        for (const f of fvgs) {
+          const x1 = xOf(Math.max(b.startIdx - 2, f.idx));
+          const xEnd = PAD.left + layout.plotW;
+          // Filled portion in gray (wick-based mitigation)
+          if (f.type === 'bull' && f.origTop > f.curTop) {
+            ctx.fillStyle = 'rgba(100,116,139,0.16)';
+            ctx.fillRect(x1, yOf(f.origTop), xEnd - x1, Math.max(1, yOf(f.curTop) - yOf(f.origTop)));
+          } else if (f.type === 'bear' && f.curBot > f.origBot) {
+            ctx.fillStyle = 'rgba(100,116,139,0.16)';
+            ctx.fillRect(x1, yOf(f.curBot), xEnd - x1, Math.max(1, yOf(f.origBot) - yOf(f.curBot)));
+          }
+          // Remaining unfilled portion
+          const y1 = yOf(f.curTop), y2 = yOf(f.curBot);
+          ctx.fillStyle = f.type === 'bull' ? 'rgba(14,165,233,0.15)' : 'rgba(249,115,22,0.15)';
+          ctx.fillRect(x1, Math.min(y1, y2), xEnd - x1, Math.max(1, Math.abs(y2 - y1)));
+          ctx.strokeStyle = f.type === 'bull' ? 'rgba(14,165,233,0.55)' : 'rgba(249,115,22,0.55)';
+          ctx.setLineDash([3, 3]);
+          ctx.beginPath(); ctx.moveTo(x1, yOf(f.ce)); ctx.lineTo(xEnd, yOf(f.ce)); ctx.stroke();
+          ctx.setLineDash([]);
+          ctx.fillStyle = f.type === 'bull' ? '#0284c7' : '#ea580c';
+          ctx.font = 'bold 9.5px sans-serif';
+          ctx.textAlign = 'right';
+          ctx.fillText(`FVG ${f.rem}%`, xEnd - 6, yOf(f.ce) - 2);
+        }
+      }
+      if (state.indicators.ifvg) {
+        for (const iv of ifvgs) {
+          const x1 = xOf(Math.max(b.startIdx - 2, iv.idx));
+          const xEnd = PAD.left + layout.plotW;
+          const y1 = yOf(iv.top), y2 = yOf(iv.bot);
+          ctx.fillStyle = iv.type === 'bull' ? 'rgba(99,102,241,0.12)' : 'rgba(168,85,247,0.12)';
+          ctx.fillRect(x1, Math.min(y1, y2), xEnd - x1, Math.max(1, Math.abs(y2 - y1)));
+          ctx.strokeStyle = iv.type === 'bull' ? '#6366f1' : '#a855f7';
+          ctx.setLineDash([5, 3]);
+          ctx.strokeRect(x1, Math.min(y1, y2), xEnd - x1, Math.max(1, Math.abs(y2 - y1)));
+          ctx.setLineDash([]);
+          ctx.fillStyle = iv.type === 'bull' ? '#4f46e5' : '#9333ea';
+          ctx.font = 'bold 9px sans-serif';
+          ctx.textAlign = 'left';
+          ctx.fillText(iv.type === 'bull' ? 'IFVG+' : 'IFVG-', x1 + 4, Math.min(y1, y2) + 10);
+        }
+      }
+    }
+
+    // Swing OB (Order Block)
+    if (state.indicators.ob) {
+      const obs = detectOBs(arr, 1.25, 4);
+      for (const o of obs) {
+        const x1 = xOf(Math.max(b.startIdx - 2, o.idx));
+        const xEnd = PAD.left + layout.plotW;
+        const y1 = yOf(o.top), y2 = yOf(o.bot);
+        ctx.fillStyle = o.type === 'bull' ? 'rgba(18,147,109,0.14)' : 'rgba(210,63,42,0.14)';
+        ctx.fillRect(x1, Math.min(y1, y2), xEnd - x1, Math.max(2, Math.abs(y2 - y1)));
+        ctx.strokeStyle = o.type === 'bull' ? 'rgba(18,147,109,0.65)' : 'rgba(210,63,42,0.65)';
+        ctx.strokeRect(x1, Math.min(y1, y2), xEnd - x1, Math.max(2, Math.abs(y2 - y1)));
+        ctx.fillStyle = o.type === 'bull' ? cUp : cDn;
+        ctx.font = 'bold 9px sans-serif';
+        ctx.textAlign = 'left';
+        ctx.fillText(o.type === 'bull' ? 'OB+' : 'OB-', x1 + 4, Math.min(y1, y2) + 10);
+      }
+    }
+
+    // Internal OB (IOB)
+    if (state.indicators.iob) {
+      const iobs = detectIOBs(arr, state.cfg?.iobLen || 3);
+      for (const o of iobs) {
+        const x1 = xOf(Math.max(b.startIdx - 2, o.idx));
+        const xEnd = PAD.left + layout.plotW;
+        const y1 = yOf(o.top), y2 = yOf(o.bot);
+        ctx.fillStyle = o.type === 'bull' ? 'rgba(20,184,166,0.10)' : 'rgba(244,63,94,0.10)';
+        ctx.fillRect(x1, Math.min(y1, y2), xEnd - x1, Math.max(2, Math.abs(y2 - y1)));
+        ctx.fillStyle = o.type === 'bull' ? '#0d9488' : '#e11d48';
+        ctx.font = '600 8.5px sans-serif';
+        ctx.textAlign = 'left';
+        ctx.fillText(o.type === 'bull' ? 'IOB+' : 'IOB-', x1 + 4, Math.max(y1, y2) - 2);
+      }
+    }
+
+    // Swing High / Low Pivot (HH/LH/HL/LL)
+    if (state.indicators.swing) {
+      const pv = detectPivots(arr, state.cfg?.swingLen || 5);
+      ctx.font = 'bold 9px sans-serif';
+      ctx.textAlign = 'center';
+      pv.highs.slice(-10).forEach(p => {
+        if (p.idx < b.startIdx || p.idx >= b.endIdx) return;
+        const x = xOf(p.idx), y = yOf(p.price) - 7;
+        ctx.fillStyle = cDn;
+        ctx.fillText(`${p.tag}`, x, y - 3);
+        ctx.beginPath(); ctx.arc(x, yOf(p.price) - 2, 2.3, 0, Math.PI * 2); ctx.fill();
+      });
+      pv.lows.slice(-10).forEach(p => {
+        if (p.idx < b.startIdx || p.idx >= b.endIdx) return;
+        const x = xOf(p.idx), y = yOf(p.price) + 12;
+        ctx.fillStyle = cUp;
+        ctx.fillText(`${p.tag}`, x, y + 3);
+        ctx.beginPath(); ctx.arc(x, yOf(p.price) + 2, 2.3, 0, Math.PI * 2); ctx.fill();
+      });
+    }
+
+    // Auto Fibonacci Retracement (Pivot 5 default + OTE 0.705 + Ext 1.272 / 1.414)
+    if (state.indicators.fibauto) {
+      const fp = detectPivots(arr, state.cfg?.fibLen || 5);
+      const lastH = fp.highs[fp.highs.length - 1];
+      const lastL = fp.lows[fp.lows.length - 1];
+      if (lastH && lastL) {
+        const upWave = lastH.idx > lastL.idx;
+        const p0 = upWave ? lastH.price : lastL.price;
+        const p1 = upWave ? lastL.price : lastH.price;
+        const xStart = xOf(Math.max(b.startIdx, Math.min(lastH.idx, lastL.idx)));
+        const xEnd = PAD.left + layout.plotW;
+        // Highlight OTE zone 0.618 - 0.786
+        const y618 = yOf(p0 + (p1 - p0) * 0.618);
+        const y786 = yOf(p0 + (p1 - p0) * 0.786);
+        ctx.fillStyle = 'rgba(209,156,34,0.09)';
+        ctx.fillRect(xStart, Math.min(y618, y786), xEnd - xStart, Math.abs(y786 - y618));
+
+        [0, 0.382, 0.5, 0.618, 0.705, 0.786, 1, -0.272, -0.414].forEach(lvl => {
+          const price = p0 + (p1 - p0) * lvl;
+          const y = yOf(price);
+          if (y < PAD.top - 2 || y > PAD.top + layout.plotH + 2) return;
+          const isKey = lvl === 0.705 || lvl === -0.272 || lvl === -0.414;
+          ctx.strokeStyle = lvl === 0.705 ? '#d19c22' : (lvl < 0 ? '#10b981' : 'rgba(100,116,139,0.52)');
+          ctx.lineWidth = isKey ? 1.4 : 0.9;
+          ctx.setLineDash(lvl < 0 ? [6, 3] : [3, 3]);
+          ctx.beginPath(); ctx.moveTo(xStart, y); ctx.lineTo(xEnd, y); ctx.stroke();
+          ctx.setLineDash([]);
+          const lbl = lvl === -0.272 ? '1.272' : lvl === -0.414 ? '1.414' : (lvl === 0.705 ? '0.705 OTE' : String(lvl));
+          ctx.fillStyle = lvl === 0.705 ? '#b7861c' : (lvl < 0 ? '#059669' : cssVar('--text-2'));
+          ctx.font = isKey ? 'bold 9.5px monospace' : '9px monospace';
+          ctx.textAlign = 'left';
+          ctx.fillText(`Fib ${lbl} (${fmtP(price)})`, xStart + 4, y - 2);
+        });
       }
     }
 
@@ -1028,6 +1223,19 @@
       ctx.font = 'bold 11px ui-monospace, Menlo, monospace';
       ctx.textAlign = 'left';
       ctx.fillText(fmtP(last.c), PAD.left + layout.plotW + 5, yLast + 3.5);
+      // Candle close countdown timer
+      const stepMs = TF_MS[state.tf] || 3600000;
+      const remSec = Math.max(0, Math.floor(((last.t + stepMs) - Date.now()) / 1000));
+      const hh = Math.floor(remSec / 3600);
+      const mm = Math.floor((remSec % 3600) / 60);
+      const ss = remSec % 60;
+      const pad2 = (n) => String(n).padStart(2, '0');
+      const cdTxt = hh > 0 ? `${pad2(hh)}:${pad2(mm)}:${pad2(ss)}` : `${pad2(mm)}:${pad2(ss)}`;
+      ctx.fillStyle = 'rgba(19, 35, 42, 0.85)';
+      ctx.fillRect(PAD.left + layout.plotW + 1, yLast + 10, PAD.right - 2, 14);
+      ctx.fillStyle = '#f0c75e';
+      ctx.font = 'bold 9.5px ui-monospace, Menlo, monospace';
+      ctx.fillText(cdTxt, PAD.left + layout.plotW + 7, yLast + 20.5);
     }
 
     // Axis border lines
@@ -1770,6 +1978,9 @@
   }
 
   function renderIndModal() {
+    if ($('#cfgSwingLen')) $('#cfgSwingLen').value = state.cfg?.swingLen || 5;
+    if ($('#cfgFibLen')) $('#cfgFibLen').value = state.cfg?.fibLen || 5;
+    if ($('#cfgIobLen')) $('#cfgIobLen').value = state.cfg?.iobLen || 3;
     $('#indGrid').innerHTML = INDICATOR_DEFS.map(d => {
       const on = Boolean(state.indicators[d.id]);
       return `<div class="ind-item ${on ? 'on' : ''}" data-ind="${d.id}">
@@ -1781,7 +1992,7 @@
       el.addEventListener('click', () => {
         const id = el.dataset.ind;
         state.indicators[id] = !state.indicators[id];
-        storage.set('t49_inds', state.indicators);
+        storage.set('t49_inds_v25', state.indicators);
         renderIndModal();
         refreshUI();
       });
@@ -1907,7 +2118,12 @@
       state.indicators.fvg = false;
       state.indicators.liq = false;
       state.indicators.fibmtf = false;
-      storage.set('t49_inds', state.indicators);
+      state.indicators.ifvg = false;
+      state.indicators.ob = false;
+      state.indicators.iob = false;
+      state.indicators.swing = false;
+      state.indicators.fibauto = false;
+      storage.set('t49_inds_v25', state.indicators);
     }
     saveDraws();
     refreshUI();
@@ -2009,6 +2225,104 @@
     });
   });
 
+
+  // v2.5 Pivot config inputs & quick indicator button
+  if ($('#btnQuickInd')) $('#btnQuickInd').addEventListener('click', () => { renderIndModal(); openModal('modalInd'); });
+  ['cfgSwingLen', 'cfgFibLen', 'cfgIobLen'].forEach(id => {
+    const el = $('#' + id);
+    if (!el) return;
+    el.addEventListener('change', () => {
+      if (!state.cfg) state.cfg = { swingLen: 5, fibLen: 5, iobLen: 3 };
+      const v = Math.max(2, Math.min(20, +el.value || 5));
+      el.value = v;
+      if (id === 'cfgSwingLen') state.cfg.swingLen = v;
+      if (id === 'cfgFibLen') state.cfg.fibLen = v;
+      if (id === 'cfgIobLen') state.cfg.iobLen = v;
+      storage.set('t49_cfg_v25', state.cfg);
+      renderChart();
+      toast('Đã cập nhật thông số Pivot');
+    });
+  });
+
+
+  // ==================== LIVE WEBSOCKET STREAM (AUTO-UPDATE CANVAS) ====================
+  let liveWs = null;
+  let liveWsKey = '';
+
+  function closeLiveWs() {
+    if (liveWs) { try { liveWs.close(); } catch {} liveWs = null; }
+    liveWsKey = '';
+  }
+
+  function connectLiveWs() {
+    const k = keyOf();
+    if (liveWs && liveWsKey === k && (liveWs.readyState === 0 || liveWs.readyState === 1)) return;
+    closeLiveWs();
+    liveWsKey = k;
+    try {
+      const stream = `${state.sym.toLowerCase()}@kline_${state.tf}`;
+      const ws = new WebSocket(`wss://stream.binance.com:9443/ws/${stream}`);
+      liveWs = ws;
+      ws.onmessage = (ev) => {
+        if (state.replay.active) return;
+        try {
+          const msg = JSON.parse(ev.data);
+          const kl = msg && msg.k;
+          if (!kl) return;
+          const bar = { t: +kl.t, o: +kl.o, h: +kl.h, l: +kl.l, c: +kl.c, v: +kl.v };
+          const arr = state.candles[keyOf()];
+          if (!arr || !arr.length) return;
+          const last = arr[arr.length - 1];
+          if (bar.t === last.t) {
+            arr[arr.length - 1] = bar;
+          } else if (bar.t > last.t) {
+            arr.push(bar);
+            if (arr.length > 320) arr.shift();
+          }
+          state.isLive[keyOf()] = true;
+          updateTickerFromCandles(state.sym, arr);
+          updateConnPill();
+          if (state.chartMode === 'canvas') renderChart();
+          renderWatchlist();
+          renderSignalsPanel();
+          renderPaper();
+        } catch {}
+      };
+      ws.onerror = () => { try { ws.close(); } catch {} };
+    } catch {}
+  }
+
+  // Touch pinch-to-zoom on mobile Safari/Brave
+  let pinchDist = null, pinchStartCount = null;
+  canvas.addEventListener('touchstart', (e) => {
+    if (e.touches.length === 2) {
+      const dx = e.touches[0].clientX - e.touches[1].clientX;
+      const dy = e.touches[0].clientY - e.touches[1].clientY;
+      pinchDist = Math.hypot(dx, dy);
+      pinchStartCount = state.viewCount;
+    }
+  }, { passive: true });
+  canvas.addEventListener('touchmove', (e) => {
+    if (e.touches.length === 2 && pinchDist) {
+      e.preventDefault();
+      const dx = e.touches[0].clientX - e.touches[1].clientX;
+      const dy = e.touches[0].clientY - e.touches[1].clientY;
+      const d = Math.hypot(dx, dy);
+      if (d > 10) {
+        const scale = pinchDist / d;
+        const maxLen = Math.max(40, getActiveCandles().length);
+        state.viewCount = Math.max(20, Math.min(maxLen, Math.round(pinchStartCount * scale)));
+        renderChart();
+      }
+    }
+  }, { passive: false });
+  canvas.addEventListener('touchend', () => { pinchDist = null; }, { passive: true });
+
+  // Redraw countdown timer every second when on Canvas
+  setInterval(() => {
+    if (state.chartMode === 'canvas' && !state.replay.active) renderChart();
+  }, 1000);
+
   // Init
   applyTheme(state.theme);
   updateModeUI();
@@ -2018,5 +2332,5 @@
   clearInterval(state.refreshTimer);
   state.refreshTimer = setInterval(() => {
     if (!state.replay.active) loadAllForCurrent();
-  }, 30000);
+  }, 15000);
 })();
