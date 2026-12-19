@@ -82,11 +82,11 @@
     drag: null,
     replay: { active: false, idx: 0, playing: false, timer: null },
     paper: storage.get('t49_paper', { balance: 10000, open: [], hist: [] }),
-    autoPaper: storage.get('t49_autopaper_v37', {
+    autoPaper: storage.get('t49_autopaper_v38', {
       PAXGUSDT: { enabled: true, setup: 'h4', balance: 10000, riskPct: 1, open: null, hist: [], lastBarT: 0 },
       BTCUSDT:  { enabled: true, setup: 'h4', balance: 10000, riskPct: 1, open: null, hist: [], lastBarT: 0 }
     }),
-    sigHistory: storage.get('t49_sig_hist_v37', []),
+    sigHistory: storage.get('t49_sig_hist_v38', []),
     shFilter: 'all',
     shSym: 'PAXGUSDT',
     customBots: storage.get('t49_custom_bots_v30', []),
@@ -2831,7 +2831,7 @@
       source: 'live'
     });
     if (state.sigHistory.length > 100) state.sigHistory.length = 100;
-    storage.set('t49_sig_hist_v37', state.sigHistory);
+    storage.set('t49_sig_hist_v38', state.sigHistory);
   }
 
   function updateLiveSignalHistoryOutcomes() {
@@ -2851,7 +2851,7 @@
         else if (cur <= s.tp1) { s.status = 'win'; changed = true; }
       }
     }
-    if (changed) storage.set('t49_sig_hist_v37', state.sigHistory);
+    if (changed) storage.set('t49_sig_hist_v38', state.sigHistory);
   }
 
   function renderSignalHistoryCard() {
@@ -2934,7 +2934,7 @@
       }
     }
   }
-  function saveAutoBots() { storage.set('t49_autopaper_v37', state.autoPaper); }
+  function saveAutoBots() { storage.set('t49_autopaper_v38', state.autoPaper); }
 
   function closeAutoBotOrder(sym, closePrice, reasonTag) {
     ensureAutoBots();
@@ -2944,7 +2944,7 @@
     const pnl = (o.side === 'long' ? closePrice - o.entry : o.entry - closePrice) * o.qty;
     bot.balance = +(bot.balance + pnl).toFixed(2);
     bot.hist.unshift({ ...o, closePrice, pnl, reason: reasonTag, closeTime: Date.now() });
-    if (bot.hist.length > 50) bot.hist.pop();
+    if (bot.hist.length > 500) bot.hist.pop();
     bot.open = null;
     saveAutoBots();
     toast(`🤖 Bot ${symMeta(sym).label} ${reasonTag}: ${pnl >= 0 ? '+' : ''}$${pnl.toFixed(2)}`);
@@ -2957,7 +2957,7 @@
       const curArr = state.candles[keyOf(sym, '15m')] || state.candles[keyOf(sym, '1h')] || state.candles[keyOf(sym, state.tf)] || [];
       const lastBar = curArr[curArr.length - 1];
       const curPrice = state.ticker[sym]?.price || lastBar?.c;
-      if (!curPrice) continue;
+      if (!Number.isFinite(curPrice) || curPrice <= 0) continue;
 
       // 1. Auto-cancel overnight orders (UTC+7), BE shield at +0.85R, then check SL / TP1
       if (bot.open) {
@@ -3024,7 +3024,7 @@
     for (const bSym of ['PAXGUSDT', 'BTCUSDT']) {
       if ((!state.autoPaper[bSym].hist || state.autoPaper[bSym].hist.length === 0) &&
           (state.candles[keyOf(bSym, '15m')]?.length >= 65 || state.candles[keyOf(bSym, '1h')]?.length >= 65)) {
-        runBotBacktestPast(state.autoPaper[bSym], bSym, '15m', [1,2,3,4,5], 7, 23, state.autoPaper[bSym].riskPct || 1);
+        runBotBacktestPast(state.autoPaper[bSym], bSym, '15m', [0,1,2,3,4,5,6], 0, 24, state.autoPaper[bSym].riskPct || 1);
         saveAutoBots();
       }
     }
@@ -3032,7 +3032,7 @@
       { sym: 'PAXGUSDT', title: '🤖 Bot XAUUSD (Auto)' },
       { sym: 'BTCUSDT',  title: '🤖 Bot BTCUSDT (Auto)' }
     ];
-    wrap.innerHTML = botDefs.map(({ sym, title }) => {
+    let botsHtml = botDefs.map(({ sym, title }) => {
       const bot = state.autoPaper[sym];
       const cur = state.ticker[sym]?.price || (bot.open?.entry ?? 0);
       const unreal = bot.open ? (bot.open.side === 'long' ? cur - bot.open.entry : bot.open.entry - cur) * bot.open.qty : 0;
@@ -3051,7 +3051,7 @@
 
       const bSt = calcPerfStats(bot.hist || []);
       const totalPnl = +bSt.totalPnl.toFixed(2);
-      const pnlRowHtml = `<div class="bot-pnl-row"><div class="bot-pnl-box"><span>PnL (${tot}/100)</span><b class="${totalPnl >= 0 ? 'up' : 'down'}">${totalPnl >= 0 ? '+' : ''}$${totalPnl.toFixed(2)}</b></div><div class="bot-pnl-box"><span>PF / DD</span><b>${bSt.pf} / ${bSt.maxDd}%</b></div></div>`;
+      const pnlRowHtml = `<div class="bot-pnl-row"><div class="bot-pnl-box"><span>Tổng lệnh: ${tot} · PnL</span><b class="${totalPnl >= 0 ? 'up' : 'down'}">${totalPnl >= 0 ? '+' : ''}$${totalPnl.toFixed(2)}</b></div><div class="bot-pnl-box"><span>PF / DD</span><b>${bSt.pf} / ${bSt.maxDd}%</b></div></div>`;
       const histOpenRow = bot.open ? `<div class="bot-hist-item expanded" data-bhist-toggle>
         <div class="bot-hist-row"><span><span class="bot-open-badge">MỞ</span>${bot.open.side.toUpperCase()} ${TF_LBL[bot.open.tf] || bot.open.tf}<br><small style="color:var(--text-3);font-size:9px">🕒 ${fmtTimeUtc7(bot.open.openTime || bot.open.barT)}</small></span><b class="${unreal >= 0 ? 'up' : 'down'} mono">${unreal >= 0 ? '+' : ''}$${unreal.toFixed(2)}</b></div>
         <div class="bot-hist-detail">
@@ -3061,7 +3061,7 @@
           <span>TP1: <b class="up">${fmtP(bot.open.tp1, sym)}</b></span>
         </div>
       </div>` : '';
-      const histHtml = histOpenRow + bot.hist.slice(0, 100).map(h =>
+      const histHtml = histOpenRow + bot.hist.map(h =>
         `<div class="bot-hist-item" data-bhist-toggle>
           <div class="bot-hist-row"><span>${h.side.toUpperCase()} ${TF_LBL[h.tf] || h.tf} · ${h.reason} <small style="color:var(--text-3)">▾</small><br><small style="color:var(--text-3);font-size:9px">🕒 ${fmtTimeUtc7(h.openTime || h.closeTime)}</small></span><b class="${h.pnl >= 0 ? 'up' : 'down'} mono">${h.pnl >= 0 ? '+' : ''}$${h.pnl.toFixed(2)}</b></div>
           <div class="bot-hist-detail">
@@ -3098,13 +3098,41 @@
         ${histHtml ? `<div class="bot-hist">${histHtml}</div>` : ''}
       </div>`;
     }).join('');
+    const customListTop = state.customBots || [];
+    if (customListTop.length) {
+      const dowNames = ['CN','T2','T3','T4','T5','T6','T7'];
+      botsHtml += customListTop.map(cb => {
+        const wins = (cb.hist || []).filter(h => h.pnl > 0).length;
+        const tot = (cb.hist || []).length;
+        const wr = tot ? Math.round((wins / tot) * 100) : 0;
+        const dLbl = (cb.days || [0,1,2,3,4,5,6]).map(d => dowNames[d]).join(',');
+        return `<div class="bot-card ${cb.enabled ? '' : 'off'}">
+          <div class="bot-hd">
+            <div class="bot-title">🛠️ ${cb.name} <small style="color:var(--text-3)">(${symMeta(cb.sym).label}·${TF_LBL[cb.tf] || cb.tf})</small></div>
+            <div class="bot-actions">
+              <button class="bot-toggle ${cb.enabled ? 'on' : ''}" data-cbot-toggle="${cb.id}">${cb.enabled ? '● BẬT' : 'TẮT'}</button>
+              <button class="btn-sec" style="height:21px;font-size:9.5px;padding:0 6px" data-cbot-scan="${cb.id}" title="Quét quá khứ">↻</button>
+              <button class="btn-sec" style="height:21px;font-size:9.5px;padding:0 6px;color:var(--down-t)" data-cbot-del="${cb.id}" title="Xoá bot">×</button>
+            </div>
+          </div>
+          <span class="bot-sched-tag">Lịch: ${dLbl} · ${String(cb.startHr).padStart(2,'0')}:00–${String(cb.endHr).padStart(2,'0')}:00 UTC+7 · Risk ${cb.riskPct}%</span>
+          <div class="bot-stats">
+            <div class="bot-stat"><span>Số dư</span><b>$${(cb.balance || 10000).toFixed(0)}</b></div>
+            <div class="bot-stat"><span>Số lệnh</span><b>${tot}</b></div>
+            <div class="bot-stat"><span>Winrate</span><b class="gold">${wr}% (${wins}/${tot})</b></div>
+          </div>
+          ${(cb.hist && cb.hist.length) ? `<div class="bot-hist">${cb.hist.map(h => `<div class="bot-hist-item" data-bhist-toggle><div class="bot-hist-row"><span>${h.side.toUpperCase()} ${TF_LBL[h.tf] || h.tf} · ${h.reason} <small style="color:var(--text-3)">▾</small><br><small style="color:var(--text-3);font-size:9px">🕒 ${fmtTimeUtc7(h.openTime || h.closeTime)}</small></span><b class="${h.pnl >= 0 ? 'up' : 'down'} mono">${h.pnl >= 0 ? '+' : ''}$${h.pnl.toFixed(2)}</b></div><div class="bot-hist-detail"><span>Vào: <b>${fmtTimeUtc7(h.openTime || h.closeTime)}</b></span><span>Entry: <b>${fmtP(h.entry, h.sym || cb.sym)}</b></span><span>SL: <b class="down">${fmtP(h.sl, h.sym || cb.sym)}</b></span><span>TP: <b class="up">${fmtP(h.tp1, h.sym || cb.sym)}</b></span></div></div>`).join('')}</div>` : ''}
+        </div>`;
+      }).join('');
+    }
+    wrap.innerHTML = botsHtml;
 
     $$('[data-bot-setup]').forEach(sel => sel.addEventListener('change', (e) => {
       const sym = sel.dataset.botSetup;
       const newSetup = e.target.value;
       state.autoPaper[sym].setup = newSetup;
       const scanTf = newSetup === 'h1' ? '45m' : '4h';
-      runBotBacktestPast(state.autoPaper[sym], sym, scanTf, [1,2,3,4,5], 7, 23, state.autoPaper[sym].riskPct || 1);
+      runBotBacktestPast(state.autoPaper[sym], sym, scanTf, [0,1,2,3,4,5,6], 0, 24, state.autoPaper[sym].riskPct || 1);
       saveAutoBots();
       renderAutoBots();
     }));
@@ -3130,39 +3158,13 @@
     }));
     $$('[data-bot-scan]').forEach(b => b.addEventListener('click', () => {
       const sym = b.dataset.botScan;
-      runBotBacktestPast(state.autoPaper[sym], sym, b.dataset.bottf || '15m', [1,2,3,4,5], 7, 23, 1);
+      runBotBacktestPast(state.autoPaper[sym], sym, b.dataset.bottf || '15m', [0,1,2,3,4,5,6], 0, 24, 1);
       saveAutoBots();
       renderAutoBots();
     }));
 
-    // Render User Custom Bots
-    const customList = state.customBots || [];
-    if (customList.length) {
-      const dowNames = ['CN','T2','T3','T4','T5','T6','T7'];
-      wrap.innerHTML += customList.map(cb => {
-        const wins = (cb.hist || []).filter(h => h.pnl > 0).length;
-        const tot = (cb.hist || []).length;
-        const wr = tot ? Math.round((wins / tot) * 100) : 0;
-        const dLbl = (cb.days || [1,2,3,4,5]).map(d => dowNames[d]).join(',');
-        return `<div class="bot-card ${cb.enabled ? '' : 'off'}">
-          <div class="bot-hd">
-            <div class="bot-title">🛠️ ${cb.name} <small style="color:var(--text-3)">(${symMeta(cb.sym).label}·${TF_LBL[cb.tf]})</small></div>
-            <div class="bot-actions">
-              <button class="bot-toggle ${cb.enabled ? 'on' : ''}" data-cbot-toggle="${cb.id}">${cb.enabled ? '● BẬT' : 'TẮT'}</button>
-              <button class="btn-sec" style="height:21px;font-size:9.5px;padding:0 6px" data-cbot-scan="${cb.id}" title="Quét quá khứ">↻</button>
-              <button class="btn-sec" style="height:21px;font-size:9.5px;padding:0 6px;color:var(--down-t)" data-cbot-del="${cb.id}" title="Xoá bot">×</button>
-            </div>
-          </div>
-          <span class="bot-sched-tag">Lịch: ${dLbl} · ${String(cb.startHr).padStart(2,'0')}:00–${String(cb.endHr).padStart(2,'0')}:00 UTC+7 · Risk ${cb.riskPct}%</span>
-          <div class="bot-stats">
-            <div class="bot-stat"><span>Số dư</span><b>$${(cb.balance || 10000).toFixed(0)}</b></div>
-            <div class="bot-stat"><span>Số lệnh</span><b>${tot}</b></div>
-            <div class="bot-stat"><span>Winrate</span><b class="gold">${wr}% (${wins}/${tot})</b></div>
-          </div>
-          ${(cb.hist && cb.hist.length) ? `<div class="bot-hist">${cb.hist.slice(0, 20).map(h => `<div class="bot-hist-item" data-bhist-toggle><div class="bot-hist-row"><span>${h.side.toUpperCase()} ${TF_LBL[h.tf] || h.tf} · ${h.reason} <small style="color:var(--text-3)">▾</small><br><small style="color:var(--text-3);font-size:9px">🕒 ${fmtTimeUtc7(h.openTime || h.closeTime)}</small></span><b class="${h.pnl >= 0 ? 'up' : 'down'} mono">${h.pnl >= 0 ? '+' : ''}$${h.pnl.toFixed(2)}</b></div><div class="bot-hist-detail"><span>Vào: <b>${fmtTimeUtc7(h.openTime || h.closeTime)}</b></span><span>Entry: <b>${fmtP(h.entry, h.sym || cb.sym)}</b></span><span>SL: <b class="down">${fmtP(h.sl, h.sym || cb.sym)}</b></span><span>TP: <b class="up">${fmtP(h.tp1, h.sym || cb.sym)}</b></span></div></div>`).join('')}</div>` : ''}
-        </div>`;
-      }).join('');
-
+    // Bind User Custom Bots actions
+    if (customListTop.length) {
       $$('[data-cbot-toggle]').forEach(b => b.addEventListener('click', () => {
         const cb = state.customBots.find(x => x.id === b.dataset.cbotToggle);
         if (cb) { cb.enabled = !cb.enabled; storage.set('t49_custom_bots_v30', state.customBots); renderAutoBots(); }
@@ -3289,7 +3291,7 @@
       hist.unshift({ id: uid(), sym, tf, side: isLong ? 'long' : 'short', entry, sl, tp1, closePrice: closeP, pnl, reason, openTime: c.t, closeTime: arr[closeIdx]?.t || c.t });
     }
     botObj.balance = bal;
-    botObj.hist = hist.slice(0, 100);
+    botObj.hist = hist.slice(0, 500);
     const _st = calcPerfStats(botObj.hist);
     botObj.totalPnl = +_st.totalPnl.toFixed(2);
     botObj.pf = _st.pf;
@@ -3333,29 +3335,48 @@
     const pnl = (o.side === 'long' ? cur - o.entry : o.entry - cur) * o.qty;
     state.paper.balance += pnl;
     state.paper.hist.unshift({ ...o, closePrice: cur, pnl, closeTime: Date.now() });
-    if (state.paper.hist.length > 30) state.paper.hist.pop();
+    if (state.paper.hist.length > 500) state.paper.hist.pop();
     storage.set('t49_paper', state.paper);
     renderPaper();
     toast(`Đã đóng lệnh: ${pnl >= 0 ? '+' : ''}$${pnl.toFixed(2)}`);
   }
 
   function renderPaper() {
+    ensureAutoBots();
     let unreal = 0;
-    $('#ptOpenCnt').textContent = state.paper.open.length;
-    $('#ptOpenList').innerHTML = state.paper.open.length ? state.paper.open.map(o => {
+    const botOpens = ['PAXGUSDT', 'BTCUSDT']
+      .map(sym => state.autoPaper[sym]?.open)
+      .filter(Boolean);
+    const totalOpenCnt = state.paper.open.length + botOpens.length;
+    $('#ptOpenCnt').textContent = totalOpenCnt;
+    const manualHtml = state.paper.open.map(o => {
       const cur = state.ticker[o.sym]?.price || o.entry;
       const pnl = (o.side === 'long' ? cur - o.entry : o.entry - cur) * o.qty;
       unreal += pnl;
       return `<div class="pos-item">
         <div style="display:flex;justify-content:space-between;align-items:center">
-          <b><span class="${o.side === 'long' ? 'up' : 'down'}">${o.side.toUpperCase()}</span> ${symMeta(o.sym).label} ${o.lot ? `<small style="color:var(--gold)">(${o.lot.toFixed(2)} lot)</small>` : ''}</b>
+          <b><span class="bot-open-badge">TAY</span><span class="${o.side === 'long' ? 'up' : 'down'}">${o.side.toUpperCase()}</span> ${symMeta(o.sym).label} ${o.lot ? `<small style="color:var(--gold)">(${o.lot.toFixed(2)} lot)</small>` : ''}</b>
           <b class="${pnl >= 0 ? 'up' : 'down'} mono">${pnl >= 0 ? '+' : ''}$${pnl.toFixed(2)}</b>
         </div>
         <div style="color:var(--text-3);font-size:11px">Entry ${fmtP(o.entry, o.sym)} · SL ${fmtP(o.sl, o.sym)} ${o.tp ? `· TP ${fmtP(o.tp, o.sym)}` : ''}</div>
         <div style="color:var(--text-3);font-size:10px">🕒 Vào lệnh: ${fmtTimeUtc7(o.time)}</div>
         <button class="btn-sec" style="height:24px;font-size:11px" data-close-pos="${o.id}">Đóng theo giá hiện tại (${fmtP(cur, o.sym)})</button>
       </div>`;
-    }).join('') : '<div style="font-size:11.5px;color:var(--text-3)">Chưa có lệnh đang mở.</div>';
+    }).join('');
+    const botOpenHtml = botOpens.map(o => {
+      const cur = state.ticker[o.sym]?.price || o.entry;
+      const pnl = (o.side === 'long' ? cur - o.entry : o.entry - cur) * o.qty;
+      unreal += pnl;
+      return `<div class="pos-item">
+        <div style="display:flex;justify-content:space-between;align-items:center">
+          <b><span class="bot-open-badge">BOT</span><span class="${o.side === 'long' ? 'up' : 'down'}">${o.side.toUpperCase()}</span> ${symMeta(o.sym).label} · ${TF_LBL[o.tf] || o.tf}</b>
+          <b class="${pnl >= 0 ? 'up' : 'down'} mono">${pnl >= 0 ? '+' : ''}$${pnl.toFixed(2)}</b>
+        </div>
+        <div style="color:var(--text-3);font-size:11px">Entry ${fmtP(o.entry, o.sym)} · SL ${fmtP(o.sl, o.sym)} · TP ${fmtP(o.tp1, o.sym)}</div>
+        <div style="color:var(--text-3);font-size:10px">🕒 Vào lệnh: ${fmtTimeUtc7(o.openTime || o.barT)}</div>
+      </div>`;
+    }).join('');
+    $('#ptOpenList').innerHTML = (manualHtml + botOpenHtml) || '<div style="font-size:11.5px;color:var(--text-3)">Chưa có lệnh đang mở.</div>';
 
     $$('#ptOpenList [data-close-pos]').forEach(b => b.addEventListener('click', () => closePaperOrder(b.dataset.closePos)));
 
@@ -3368,7 +3389,8 @@
     const tot = state.paper.hist.length;
     $('#ptWinrate').textContent = `${tot ? Math.round((wins / tot) * 100) : 0}% (${wins}/${tot})`;
     $('#ptHistCnt').textContent = tot;
-    $('#ptHistList').innerHTML = state.paper.hist.slice(0, 8).map(h =>
+    $('#ptHistList').classList.add('pt-hist-scroll');
+    $('#ptHistList').innerHTML = state.paper.hist.map(h =>
       `<div class="kv-row"><span>${h.side.toUpperCase()} ${symMeta(h.sym).label}<br><small style="color:var(--text-3);font-size:9.5px">🕒 ${fmtTimeUtc7(h.time || h.closeTime)}</small></span><b class="${h.pnl >= 0 ? 'up' : 'down'}">${h.pnl >= 0 ? '+' : ''}$${h.pnl.toFixed(2)}</b></div>`
     ).join('') || '<div style="font-size:11.5px;color:var(--text-3)">Chưa có lịch sử.</div>';
   }
@@ -4124,11 +4146,47 @@
     });
   }
 
-  // Init
+  // Unified 1-click full data scan (Tín hiệu & Danh sách)
+  let _isScanningAll = false;
+  async function scanAllDataUnified() {
+    if (_isScanningAll) return;
+    _isScanningAll = true;
+    const btns = $$('[data-scan-all]');
+    btns.forEach(b => { b.disabled = true; b.textContent = '⏳ Đang quét toàn bộ…'; });
+    try {
+      await loadAllForCurrent();
+      await scanAllSignals();
+      ensureAutoBots();
+      for (const bSym of ['PAXGUSDT', 'BTCUSDT']) {
+        const b = state.autoPaper[bSym];
+        const sTf = b.setup === 'h1' ? '45m' : '4h';
+        runBotBacktestPast(b, bSym, sTf, [0,1,2,3,4,5,6], 0, 24, b.riskPct || 1);
+      }
+      saveAutoBots();
+      runAutoBots();
+      refreshUI();
+      if (state.chartMode === 'canvas') renderChart();
+      toast('✅ Đã quét xong toàn bộ dữ liệu XAU · BTC · ETH');
+    } catch {
+      toast('⚠️ Có lỗi khi quét dữ liệu, vui lòng thử lại');
+    } finally {
+      _isScanningAll = false;
+      btns.forEach(b => { b.disabled = false; b.textContent = '🔄 Quét toàn bộ dữ liệu'; });
+    }
+  }
+  $$('[data-scan-all]').forEach(b => b.addEventListener('click', scanAllDataUnified));
+
+  // Init — immediately paint chart and refresh all data on HTML open
   applyTheme(state.theme);
   updateModeUI();
   if (state.chartMode === 'tv') renderTradingView();
-  loadAllForCurrent();
+  requestAnimationFrame(() => renderChart());
+  setTimeout(() => renderChart(), 180);
+  loadAllForCurrent().then(() => {
+    refreshUI();
+    if (state.chartMode === 'canvas') renderChart();
+    scanAllSignals();
+  });
   // Auto refresh every 30s
   clearInterval(state.refreshTimer);
   state.refreshTimer = setInterval(() => {

@@ -1847,3 +1847,8 @@
   .sh-res.expired, .sh-res.be { background: rgba(148,163,184,0.16); color: var(--text-2); }
   .sh-row.expired { opacity: 0.72; }
   .sh-row.be { border-left: 2px solid var(--gold); }
+
+  .btn-scan-all { display: flex; align-items: center; justify-content: center; gap: 6px; font-weight: 700; font-size: 12px; height: 34px; border-radius: 8px; cursor: pointer; }
+  .btn-scan-all[disabled] { opacity: 0.65; cursor: wait; }
+  .bot-hist { max-height: 260px; overflow-y: auto; }
+  .pt-hist-scroll { max-height: 240px; overflow-y: auto; }
