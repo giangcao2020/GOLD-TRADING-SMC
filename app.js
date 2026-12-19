@@ -82,11 +82,11 @@
     drag: null,
     replay: { active: false, idx: 0, playing: false, timer: null },
     paper: storage.get('t49_paper', { balance: 10000, open: [], hist: [] }),
-    autoPaper: storage.get('t49_autopaper_v34', {
+    autoPaper: storage.get('t49_autopaper_v35', {
       PAXGUSDT: { enabled: true, setup: 'h4', balance: 10000, riskPct: 1, open: null, hist: [], lastBarT: 0 },
       BTCUSDT:  { enabled: true, setup: 'h4', balance: 10000, riskPct: 1, open: null, hist: [], lastBarT: 0 }
     }),
-    sigHistory: storage.get('t49_sig_hist_v34', []),
+    sigHistory: storage.get('t49_sig_hist_v35', []),
     shFilter: 'all',
     shSym: 'PAXGUSDT',
     customBots: storage.get('t49_custom_bots_v30', []),
@@ -112,6 +112,18 @@
     const d = new Date(ms);
     const pad = (n) => String(n).padStart(2, '0');
     return `${pad(d.getDate())}/${pad(d.getMonth() + 1)} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  };
+  const fmtTimeUtc7 = (ms) => {
+    if (!ms) return '—';
+    const d = new Date(ms + 7 * 3600000);
+    const pad = (n) => String(n).padStart(2, '0');
+    return `${pad(d.getUTCDate())}/${pad(d.getUTCMonth() + 1)} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())} UTC+7`;
+  };
+  // Checklist 10 bước: vẫn cho vào lệnh nếu đạt đủ các mục ngoại trừ mục 3, 5, 10 (index 2, 4, 9)
+  const OPTIONAL_STEP10_IDX = new Set([2, 4, 9]);
+  const isChecklist10CorePassed = (steps) => {
+    if (!steps || steps.length < 10) return false;
+    return steps.every((s, idx) => OPTIONAL_STEP10_IDX.has(idx) || Boolean(s.ok));
   };
   const toast = (msg) => {
     const el = $('#toast');
@@ -1020,26 +1032,46 @@
       { key: 'target', label: 'Target', buyText: targetBsl ? `BSL ${fmtP(targetBsl.price, sym)}` : 'BSL', sellText: targetSsl ? `SSL ${fmtP(targetSsl.price, sym)}` : 'SSL', ok: Boolean(targetSsl), w: 15 }
     ];
 
-    const buyPct = Math.min(100, Math.round(scoreOf(buyCriteria) * (h1BullOk ? 1 : 0.72)));
-    const sellPct = Math.min(100, Math.round(scoreOf(sellCriteria) * (h1BearOk ? 1 : 0.72)));
+    const m15Struct = detectStructure(m15, Math.min(4, state.cfg?.swingLen || 5));
+    const h1ObsFvg = (isBuy) => isBuy
+      ? (inBullDemand || h1Obs.some(o => o.type === 'bull') || detectFVGs(h1).some(f => f.type === 'bull'))
+      : (inBearSupply || h1Obs.some(o => o.type === 'bear') || detectFVGs(h1).some(f => f.type === 'bear'));
+    const sigM5 = evaluateSignal(sym, '5m') || evaluateSignal(sym, '15m');
+    const rrOkH1 = sigM5 ? (sigM5.rr2 >= 2.0 || sigM5.rr1 >= 1.8) : false;
 
-    const sellSteps = [
-      { text: 'H1 xác định xu hướng giảm hoặc vùng cung quan trọng.', ok: h1BearOk, detail: inBearSupply ? 'Giá trong Supply/Bearish OB H1' : (h1Bias === 'dn' ? 'Bias H1: Giảm' : 'H1 chưa giảm') },
-      { text: 'M15 quét Buy-side Liquidity (BSL).', ok: m15SweepBsl, detail: m15Sweeps.recentBsl ? `${m15Sweeps.recentBsl.label} (${fmtP(m15Sweeps.recentBsl.levelPrice, sym)})` : 'Chưa thấy Sweep BSL' },
-      { text: 'M5 xuất hiện Bearish MSS/CHoCH.', ok: m5BearChoch || m5BearMss, detail: m5BearChoch ? 'Có Bearish CHoCH/MSS' : (m5BearMss ? 'Có Bearish BOS' : 'Chưa đảo chiều M5') },
-      { text: 'Có Bearish Displacement tạo FVG.', ok: m5Disp.bear && Boolean(bearFvg), detail: `${m5Disp.bear ? 'Có Displacement giảm' : 'Thiếu lực giảm'} · ${bearFvg ? 'Có FVG-' : 'Chưa có FVG-'}` },
-      { text: 'Xác định Bearish OB.', ok: Boolean(bearOb), detail: bearOb ? `${fmtP(bearOb.bot, sym)} – ${fmtP(bearOb.top, sym)}` : 'Chưa có OB-' },
-      { text: 'Giá hồi về OB + FVG + Fibonacci 0.618–0.705.', ok: fibSellOk && nearBearZone, detail: `Fib 0.618–0.705: ${fmtP(fibSellLo, sym)} – ${fmtP(fibSellHi, sym)}` }
+    const makeH1Checklist10 = (isBuy) => [
+      { text: '1. H1 đã xác định xu hướng chính.', ok: isBuy ? h1BullOk : h1BearOk, detail: isBuy ? (inBullDemand ? 'Demand/OB+ H1' : `H1 ${h1Bias.toUpperCase()}`) : (inBearSupply ? 'Supply/OB- H1' : `H1 ${h1Bias.toUpperCase()}`) },
+      { text: '2. M15 có cấu trúc rõ ràng.', ok: Boolean(m15Struct.lastEvent), detail: m15Struct.lastEvent ? `${m15Struct.lastEvent.tag} ${m15Struct.lastEvent.dir === 'up' ? '↑' : '↓'}` : 'Đang tích luỹ' },
+      { text: '3. Giá về vùng Fibonacci 0.618–0.705 (tuỳ chọn).', ok: isBuy ? fibBuyOk : fibSellOk, optional: true, detail: isBuy ? `${fmtP(fibBuyLo, sym)}–${fmtP(fibBuyHi, sym)}` : `${fmtP(fibSellLo, sym)}–${fmtP(fibSellHi, sym)}` },
+      { text: '4. Có OB hoặc FVG H1/M15 hợp lưu.', ok: h1ObsFvg(isBuy), detail: h1ObsFvg(isBuy) ? 'Đã hợp lưu vùng H1' : 'Chưa trùng vùng' },
+      { text: '5. M15 đã quét thanh khoản (Sweep, tuỳ chọn).', ok: isBuy ? m15SweepSsl : m15SweepBsl, optional: true, detail: isBuy ? (m15Sweeps.recentSsl?.label || 'Chưa quét SSL') : (m15Sweeps.recentBsl?.label || 'Chưa quét BSL') },
+      { text: '6. M5 đã xác nhận MSS/CHoCH.', ok: isBuy ? (m5BullChoch || m5BullMss) : (m5BearChoch || m5BearMss), detail: isBuy ? (m5BullChoch ? 'Bullish CHoCH/MSS' : (m5BullMss ? 'Bullish BOS' : 'Chưa phá')) : (m5BearChoch ? 'Bearish CHoCH/MSS' : (m5BearMss ? 'Bearish BOS' : 'Chưa phá')) },
+      { text: '7. Có FVG hoặc OB M5 tìm Entry.', ok: isBuy ? Boolean(bullFvg || bullOb) : Boolean(bearFvg || bearOb), detail: isBuy ? (bullFvg ? 'FVG+' : (bullOb ? 'OB+' : 'Chưa có')) : (bearFvg ? 'FVG-' : (bearOb ? 'OB-' : 'Chưa có')) },
+      { text: '8. Giá đã retest vùng Entry.', ok: isBuy ? nearBullZone : nearBearZone, detail: (isBuy ? nearBullZone : nearBearZone) ? 'Đang retest vùng M5' : 'Chờ giá hồi' },
+      { text: '9. Đã xác định SL & TP (BSL/SSL).', ok: Boolean(sigM5), detail: sigM5 ? `SL ${fmtP(sigM5.sl, sym)} · TP ${fmtP(sigM5.tp1, sym)}` : '—' },
+      { text: '10. Risk/Reward đạt tối thiểu 1:2 (tuỳ chọn).', ok: rrOkH1, optional: true, detail: sigM5 ? `TP1 ${sigM5.rr1.toFixed(1)}R · TP2 ${sigM5.rr2.toFixed(1)}R` : '—' }
     ];
 
-    const buySteps = [
-      { text: 'H1 xác định xu hướng tăng hoặc vùng cầu quan trọng.', ok: h1BullOk, detail: inBullDemand ? 'Giá trong Demand/Bullish OB H1' : (h1Bias === 'up' ? 'Bias H1: Tăng' : 'H1 chưa tăng') },
-      { text: 'M15 quét Sell-side Liquidity (SSL).', ok: m15SweepSsl, detail: m15Sweeps.recentSsl ? `${m15Sweeps.recentSsl.label} (${fmtP(m15Sweeps.recentSsl.levelPrice, sym)})` : 'Chưa thấy Sweep SSL' },
-      { text: 'M5 xuất hiện Bullish MSS/CHoCH.', ok: m5BullChoch || m5BullMss, detail: m5BullChoch ? 'Có Bullish CHoCH/MSS' : (m5BullMss ? 'Có Bullish BOS' : 'Chưa đảo chiều M5') },
-      { text: 'Có Bullish Displacement tạo FVG.', ok: m5Disp.bull && Boolean(bullFvg), detail: `${m5Disp.bull ? 'Có Displacement tăng' : 'Thiếu lực tăng'} · ${bullFvg ? 'Có FVG+' : 'Chưa có FVG+'}` },
-      { text: 'Xác định Bullish OB.', ok: Boolean(bullOb), detail: bullOb ? `${fmtP(bullOb.bot, sym)} – ${fmtP(bullOb.top, sym)}` : 'Chưa có OB+' },
-      { text: 'Giá hồi về OB + FVG + Fibonacci 0.618–0.705.', ok: fibBuyOk && nearBullZone, detail: `Fib 0.618–0.705: ${fmtP(fibBuyLo, sym)} – ${fmtP(fibBuyHi, sym)}` }
-    ];
+    const buySteps = makeH1Checklist10(true);
+    const sellSteps = makeH1Checklist10(false);
+    const buyCoreOk = isChecklist10CorePassed(buySteps);
+    const sellCoreOk = isChecklist10CorePassed(sellSteps);
+    const buyPct = Math.round((buySteps.filter(x => x.ok).length / 10) * 100);
+    const sellPct = Math.round((sellSteps.filter(x => x.ok).length / 10) * 100);
+
+    const confBuy = detectConfirmCandle(m5, true);
+    const confSell = detectConfirmCandle(m5, false);
+    const gradeH1 = (isBuy) => {
+      const coreOk = isBuy ? buyCoreOk : sellCoreOk;
+      const sw = isBuy ? m15SweepSsl : m15SweepBsl;
+      const cf = isBuy ? confBuy.ok : confSell.ok;
+      const bothZ = isBuy ? (bullFvg && bullOb) : (bearFvg && bearOb);
+      if (coreOk && sw && bothZ && cf && rrOkH1) return 'A+';
+      if (coreOk && cf) return 'A';
+      return 'B';
+    };
+    const buyGrade = gradeH1(true);
+    const sellGrade = gradeH1(false);
 
     const bestSide = sellPct > buyPct ? 'short' : 'long';
     const btLong = calcHistoricalAccuracy(m15.length >= 70 ? m15 : h1, 'long');
@@ -1047,7 +1079,7 @@
 
     return {
       sym, bestSide,
-      buyPct, sellPct,
+      buyPct, sellPct, buyGrade, sellGrade, buyCoreOk, sellCoreOk,
       buyCriteria, sellCriteria,
       buySteps, sellSteps,
       btLong, btShort,
@@ -1179,20 +1211,22 @@
     const makeChecklist = (isBuy) => [
       { text: '1. D1 đã xác định xu hướng chính.', ok: isBuy ? d1BullOk : d1BearOk, detail: `D1 ${d1Bias.toUpperCase()} (${d1Struct.lastBias})` },
       { text: '2. H4 có cấu trúc rõ ràng.', ok: Boolean(h4Struct.lastEvent), detail: h4Struct.lastEvent ? `${h4Struct.lastEvent.tag} ${h4Struct.lastEvent.dir === 'up' ? '↑' : '↓'}` : 'Đang tích luỹ' },
-      { text: '3. Giá về vùng Fibonacci 0.618–0.786 (ưu tiên 0.705).', ok: isBuy ? h4FibBuy : h4FibSell, detail: isBuy ? `${fmtP(fibBuyLo, sym)}–${fmtP(fibBuyHi, sym)}` : `${fmtP(fibSellLo, sym)}–${fmtP(fibSellHi, sym)}` },
+      { text: '3. Giá về vùng Fibonacci 0.618–0.786 (ưu tiên 0.705, tuỳ chọn).', ok: isBuy ? h4FibBuy : h4FibSell, optional: true, detail: isBuy ? `${fmtP(fibBuyLo, sym)}–${fmtP(fibBuyHi, sym)}` : `${fmtP(fibSellLo, sym)}–${fmtP(fibSellHi, sym)}` },
       { text: '4. Có OB hoặc FVG H4 hợp lưu.', ok: isBuy ? h4BullObFvg : h4BearObFvg, detail: (isBuy ? h4BullObFvg : h4BearObFvg) ? 'Đã hợp lưu vùng H4' : 'Chưa trùng vùng' },
-      { text: '5. M15 đã quét thanh khoản (Sweep).', ok: isBuy ? m15SweepSsl : m15SweepBsl, detail: isBuy ? (m15Sweeps.recentSsl?.label || 'Chưa quét SSL') : (m15Sweeps.recentBsl?.label || 'Chưa quét BSL') },
+      { text: '5. M15 đã quét thanh khoản (Sweep, tuỳ chọn).', ok: isBuy ? m15SweepSsl : m15SweepBsl, optional: true, detail: isBuy ? (m15Sweeps.recentSsl?.label || 'Chưa quét SSL') : (m15Sweeps.recentBsl?.label || 'Chưa quét BSL') },
       { text: '6. M15 đã xác nhận MSS/CHoCH.', ok: isBuy ? m15BullMss : m15BearMss, detail: (isBuy ? m15BullMss : m15BearMss) ? 'Đã phá cấu trúc M15' : 'Chưa phá' },
       { text: '7. Có FVG hoặc OB M15 tìm Entry.', ok: isBuy ? Boolean(m15BullFvg || m15BullOb) : Boolean(m15BearFvg || m15BearOb), detail: (isBuy ? (m15BullFvg ? 'FVG+' : (m15BullOb ? 'OB+' : 'Chưa có')) : (m15BearFvg ? 'FVG-' : (m15BearOb ? 'OB-' : 'Chưa có'))) },
       { text: '8. Giá đã retest vùng Entry.', ok: isBuy ? m15RetestBuy : m15RetestSell, detail: (isBuy ? m15RetestBuy : m15RetestSell) ? 'Đang retest vùng' : 'Chờ giá hồi' },
       { text: '9. Đã xác định SL & TP (BSL/SSL).', ok: Boolean(sigM15), detail: sigM15 ? `SL ${fmtP(sigM15.sl, sym)} · TP ${fmtP(sigM15.tp1, sym)}` : '—' },
-      { text: '10. Risk/Reward đạt tối thiểu 1:2.', ok: rrOk, detail: sigM15 ? `TP1 ${sigM15.rr1.toFixed(1)}R · TP2 ${sigM15.rr2.toFixed(1)}R` : '—' }
+      { text: '10. Risk/Reward đạt tối thiểu 1:2 (tuỳ chọn).', ok: rrOk, optional: true, detail: sigM15 ? `TP1 ${sigM15.rr1.toFixed(1)}R · TP2 ${sigM15.rr2.toFixed(1)}R` : '—' }
     ];
 
     const confBuy = detectConfirmCandle(m15, true);
     const confSell = detectConfirmCandle(m15, false);
     const buyChecks = makeChecklist(true);
     const sellChecks = makeChecklist(false);
+    const buyCoreOk = isChecklist10CorePassed(buyChecks);
+    const sellCoreOk = isChecklist10CorePassed(sellChecks);
     const buyPct = Math.round((buyChecks.filter(x => x.ok).length / 10) * 100);
     const sellPct = Math.round((sellChecks.filter(x => x.ok).length / 10) * 100);
     const bestSide = sellPct > buyPct ? 'short' : 'long';
@@ -1234,7 +1268,7 @@
     ];
 
     return {
-      sym, bestSide, buyPct, sellPct, buyGrade, sellGrade,
+      sym, bestSide, buyPct, sellPct, buyGrade, sellGrade, buyCoreOk, sellCoreOk,
       confBuy, confSell,
       buyCriteria, sellCriteria,
       buySteps: buyChecks, sellSteps: sellChecks,
@@ -1396,13 +1430,15 @@
       isLong, entry, atr, matchFvg, matchOb, liq.allPools || [], tf, htfKey, htfHigh, htfLow
     );
 
+    const rrOk7 = rr1 >= 1.5;
     const checks = [
       { label: '1. Thuận xu hướng MTF (4H/D)', ok: htfOk, detail: `4H ${mtf['4h'].toUpperCase()} · 1H ${mtf['1h'].toUpperCase()}` },
       { label: '2. Cấu trúc BOS / CHoCH / MSS', ok: structOk, detail: structInfo.lastEvent ? `${structInfo.lastEvent.tag} ${structInfo.lastEvent.dir === 'up' ? 'Tăng ↑' : 'Giảm ↓'}` : (isLong ? (bosBull ? 'BOS Tăng' : 'Chưa phá đỉnh') : (bosBear ? 'BOS Giảm' : 'Chưa phá đáy')) },
       { label: '3. Vùng FVG / OB / OTE', ok: zoneOk, detail: zoneRef ? zoneRef.name : (inOte ? 'Đang trong OTE' : 'Giá chưa hồi vùng') },
       { label: '4. Thanh khoản (Sweep / EQH-L)', ok: liqOk, detail: (isLong ? sweepLow : sweepHigh) ? 'Đã quét SL' : (liqOk ? 'Sát vùng TK' : 'Chưa quét') },
       { label: '5. Động lượng RSI14 an toàn', ok: momOk, detail: rsiExt ? `RSI ${rsi.toFixed(1)} (QUÁ MỨC)` : `RSI ${rsi.toFixed(1)}` },
-      { label: '6. Nến xác nhận & R:R ≥ 1.5', ok: confirmOk && rr1 >= 1.5, detail: `${confirmOk ? 'Có nến xác nhận' : 'Chưa xác nhận'} · ${rr1.toFixed(1)}R` }
+      { label: '6. Nến xác nhận', ok: confirmOk, detail: confirmOk ? 'Có nến xác nhận đóng cửa' : 'Chưa có nến xác nhận' },
+      { label: '7. Risk/Reward ≥ 1.5 (ATR nếu chưa đạt)', ok: rrOk7, detail: `${rr1.toFixed(1)}R${rrOk7 ? ' (đạt R:R)' : ' (dùng SL/TP theo ATR)'}` }
     ];
     const score = checks.filter(c => c.ok).length;
 
@@ -1416,23 +1452,23 @@
     } else if (!htfOk) {
       status = 'skip'; statusLbl = 'BỎ QUA';
       reason = `Khung lớn (4H/D) chưa đồng thuận hướng ${isLong ? 'Tăng' : 'Giảm'} — đứng ngoài tránh nhiễu.`;
-    } else if (score >= 5 && htfOk && structOk && zoneOk && confirmOk && rr1 >= 1.5) {
+    } else if (score >= 5 && htfOk) {
       status = 'valid'; statusLbl = 'HỢP LỆ';
-      reason = `Đủ xác nhận SMC (${score}/6 · đã có cấu trúc + vùng + nến xác nhận): ưu tiên ${entryType} tại ${fmtP(entry, sym)}, chốt tại ${tp1Label} (${rr1.toFixed(1)}R) và ${tp2Label} (${rr2.toFixed(1)}R).`;
+      reason = `Đạt xác nhận SMC (${score}/7${rrOk7 ? '' : ' · vào lệnh theo ATR vì chưa đạt RR'}): ưu tiên ${entryType} tại ${fmtP(entry, sym)}, chốt tại ${tp1Label} (${rr1.toFixed(1)}R) và ${tp2Label} (${rr2.toFixed(1)}R).`;
     } else if (score >= 3) {
       status = 'wait'; statusLbl = 'CHỜ XÁC NHẬN';
       reason = !zoneOk
         ? `Giá chưa về vùng đẹp — chờ hồi về ${fmtP(entry, sym)} (FVG/OB/OTE) rồi mới xét lệnh.`
-        : `Thiếu nến xác nhận hoặc quét thanh khoản. Theo dõi sát tại ${fmtP(entry, sym)}.`;
+        : `Cần đạt tối thiểu 5/7 tiêu chí (hiện ${score}/7). Theo dõi sát tại ${fmtP(entry, sym)}.`;
     } else {
-      reason = `Chưa đủ hội tụ SMC (${score}/6) — tiếp tục quan sát.`;
+      reason = `Chưa đủ hội tụ SMC (${score}/7) — tiếp tục quan sát.`;
     }
 
     return {
-      sym, tf, htfKey, side, status, statusLbl, score, checks, reason, entryType,
+      sym, tf, htfKey, side, status, statusLbl, score, totalChecks: 7, checks, reason, entryType,
       entry, sl, tp1, tp2, tp1Label, tp2Label, sideLiq, htfLow, htfHigh, rr1, rr2, atr, rsi, e20, e50,
       mtf, mtfSummary, liq, structInfo, sweepInfo,
-      accuracyPct: Math.min(96, Math.max(12, Math.round((score / 6) * 72 + (htfOk ? 10 : 0) + (zoneOk ? 8 : 0) + ((isLong ? sweepLow : sweepHigh) ? 6 : 0)))),
+      accuracyPct: Math.min(96, Math.max(12, Math.round((score / 7) * 72 + (htfOk ? 10 : 0) + (zoneOk ? 8 : 0) + ((isLong ? sweepLow : sweepHigh) ? 6 : 0)))),
       fvgLabel: zoneRef ? zoneRef.name : (inOte ? 'Vùng OTE' : '—'),
       liqLabel: (isLong ? sweepInfo.recentSsl : sweepInfo.recentBsl) ? (isLong ? sweepInfo.recentSsl.label : sweepInfo.recentBsl.label) : ((isLong ? sweepLow : sweepHigh) ? 'Đã Sweep' : (liqOk ? 'Gần TK' : '—')),
       idxStart: Math.max(0, arr.length - 12),
@@ -2367,9 +2403,10 @@
     const buyMap = new Map(flt.buyCriteria.map(x => [x.key, x]));
     const sellMap = new Map(flt.sellCriteria.map(x => [x.key, x]));
 
-    const curGrade = isH4 ? (isBuy ? flt.buyGrade : flt.sellGrade) : null;
+    const curGrade = isBuy ? flt.buyGrade : flt.sellGrade;
+    const coreOk = isBuy ? flt.buyCoreOk : flt.sellCoreOk;
     const gCls = curGrade === 'A+' ? 'ap' : (curGrade === 'A' ? 'a' : 'b');
-    badge.className = `acc-pill ${accCls}`;
+    badge.className = `acc-pill ${coreOk ? 'high' : accCls}`;
     badge.textContent = `${isBuy ? 'BUY' : 'SELL'} ${accPct}%${curGrade ? ` · ${curGrade}` : ''}`;
 
     const btText = bt.winRate != null ? `<b>${bt.winRate}%</b> (${bt.wins}/${bt.total})` : '<b>Đang thu thập</b>';
@@ -2421,10 +2458,11 @@
     `;
     mxBox.innerHTML = matrixHtml;
 
-    stBox.innerHTML = `<div class="liq-cat-title">${isH4 ? 'Checklist 10 bước' : 'Điều kiện'} ${isBuy ? 'BUY' : 'SELL'} (${isH4 ? 'D1 → H4 → M15' : 'H1 → M15 → M5'})</div><div class="smc-steps">` +
-      steps.map((s, idx) => `<div class="smc-step-row ${s.ok ? 'ok' : 'no'}">
-        <span>${isH4 ? s.text : `${idx + 1}. ${s.text}`}<small>${s.detail}</small></span>
-        <span class="${s.ok ? 'chk-ok' : 'chk-no'}">${s.ok ? '✓' : '×'}</span>
+    const coreBadge = coreOk ? ' <span class="chk-ok" style="font-size:10px">· ĐỦ ĐK VÀO LỆNH (cho phép bỏ qua 3, 5, 10)</span>' : ' <span style="color:var(--text-3);font-size:10px">· Cho phép bỏ qua mục 3, 5, 10</span>';
+    stBox.innerHTML = `<div class="liq-cat-title">Checklist 10 bước ${isBuy ? 'BUY' : 'SELL'} (${isH4 ? 'D1 → H4 → M15' : 'H1 → M15 → M5'})${coreBadge}</div><div class="smc-steps">` +
+      steps.map((s, idx) => `<div class="smc-step-row ${s.ok ? 'ok' : (s.optional ? 'wait' : 'no')}">
+        <span>${s.text}<small>${s.detail}</small></span>
+        <span class="${s.ok ? 'chk-ok' : 'chk-no'}">${s.ok ? '✓' : (s.optional ? '○' : '×')}</span>
       </div>`).join('') + `</div>`;
 
     // Sync compact matrix inside Signal Modal (kept strictly separated by H1 vs H4 report)
@@ -2461,7 +2499,7 @@
             <div style="font-weight:800;font-size:13.5px">${symMeta().label} · ${TF_LBL[state.tf]}</div>
             <div style="font-size:11px;color:var(--text-2)">${sig.side === 'long' ? 'Ưu tiên MUA (Long)' : 'Ưu tiên BÁN (Short)'} · ${sig.mtfSummary}</div>
           </div>
-          <span class="v-badge ${badgeCls}">${sig.statusLbl} ${sig.score}/6</span>
+          <span class="v-badge ${badgeCls}">${sig.statusLbl} ${sig.score}/7</span>
         </div>
         <div class="v-levels">
           <div class="v-lv"><span>Entry đề xuất</span><b>${fmtP(sig.entry)}</b></div>
@@ -2479,7 +2517,7 @@
     `;
     $('#btnApplySigChart').addEventListener('click', () => applySignalToChart(sig));
     $('#btnCopySig').addEventListener('click', () => {
-      const txt = `${symMeta().label} ${TF_LBL[state.tf]} | ${sig.side.toUpperCase()} (${sig.statusLbl} ${sig.score}/6)\nEntry (${sig.entryType}): ${fmtP(sig.entry)}\nSL: ${fmtP(sig.sl)}\nTP1 (${sig.tp1Label}): ${fmtP(sig.tp1)} (${sig.rr1.toFixed(1)}R)\nTP2 (${sig.tp2Label}): ${fmtP(sig.tp2)} (${sig.rr2.toFixed(1)}R)`;
+      const txt = `${symMeta().label} ${TF_LBL[state.tf]} | ${sig.side.toUpperCase()} (${sig.statusLbl} ${sig.score}/7)\nEntry (${sig.entryType}): ${fmtP(sig.entry)}\nSL: ${fmtP(sig.sl)}\nTP1 (${sig.tp1Label}): ${fmtP(sig.tp1)} (${sig.rr1.toFixed(1)}R)\nTP2 (${sig.tp2Label}): ${fmtP(sig.tp2)} (${sig.rr2.toFixed(1)}R)`;
       if (navigator.clipboard && navigator.clipboard.writeText) {
         navigator.clipboard.writeText(txt).then(() => toast('Đã sao chép Entry / SL / TP')).catch(() => fallbackCopy(txt));
       } else { fallbackCopy(txt); }
@@ -2491,7 +2529,7 @@
     });
 
     renderSmcEntryFilter();
-    $('#sigScoreLbl').textContent = `${sig.score}/6`;
+    $('#sigScoreLbl').textContent = `${sig.score}/7`;
     $('#sigChecklist').innerHTML = sig.checks.map(c =>
       `<div class="chk-row"><span>${c.label}<br><small style="color:var(--text-3)">${c.detail}</small></span><span class="${c.ok ? 'chk-ok' : 'chk-no'}">${c.ok ? '✓ Đạt' : '× Chưa'}</span></div>`
     ).join('');
@@ -2566,7 +2604,7 @@
         <td><b>${symMeta(r.sym).label}</b></td>
         <td>${TF_LBL[r.tf]}</td>
         <td><span class="v-badge ${bCls}">${r.statusLbl}</span></td>
-        <td><b>${r.score}/6</b></td>
+        <td><b>${r.score}/7</b></td>
         <td><span class="acc-pill ${r.accuracyPct >= 70 ? 'high' : (r.accuracyPct >= 45 ? 'mid' : 'low')}">${r.accuracyPct || 0}%</span></td>
         <td class="${r.side === 'long' ? 'up' : 'down'}"><b>${r.side === 'long' ? '▲ LONG' : '▼ SHORT'}</b></td>
         <td>${fmtP(r.entry, r.sym)}</td>
@@ -2723,7 +2761,7 @@
       source: 'live'
     });
     if (state.sigHistory.length > 100) state.sigHistory.length = 100;
-    storage.set('t49_sig_hist_v34', state.sigHistory);
+    storage.set('t49_sig_hist_v35', state.sigHistory);
   }
 
   function updateLiveSignalHistoryOutcomes() {
@@ -2741,7 +2779,7 @@
         else if (cur <= s.tp1) { s.status = 'win'; changed = true; }
       }
     }
-    if (changed) storage.set('t49_sig_hist_v34', state.sigHistory);
+    if (changed) storage.set('t49_sig_hist_v35', state.sigHistory);
   }
 
   function renderSignalHistoryCard() {
@@ -2805,6 +2843,10 @@
           <span>E ${fmtP(s.entry, s.sym)} · SL ${fmtP(s.sl, s.sym)}</span>
           <span>TP ${fmtP(s.tp1, s.sym)}</span>
         </div>
+        <div class="sh-meta" style="margin-top:2px;color:var(--text-3);font-size:9.8px">
+          <span>🕒 Vào lệnh: ${fmtTimeUtc7(s.time)}</span>
+          <span>${s.source === 'live' ? 'Live' : 'Lịch sử'}</span>
+        </div>
       </div>`;
     }).join('');
   }
@@ -2820,7 +2862,7 @@
       }
     }
   }
-  function saveAutoBots() { storage.set('t49_autopaper_v34', state.autoPaper); }
+  function saveAutoBots() { storage.set('t49_autopaper_v35', state.autoPaper); }
 
   function closeAutoBotOrder(sym, closePrice, reasonTag) {
     ensureAutoBots();
@@ -2918,6 +2960,7 @@
           <b class="${unreal >= 0 ? 'up' : 'down'} mono">${unreal >= 0 ? '+' : ''}$${unreal.toFixed(2)}</b>
         </div>
         <div style="font-size:9.8px;color:var(--text-3);margin:2px 0">E ${fmtP(bot.open.entry, sym)} · SL ${fmtP(bot.open.sl, sym)} · TP1 ${fmtP(bot.open.tp1, sym)}</div>
+        <div style="font-size:9.4px;color:var(--text-3);margin-bottom:3px">🕒 Vào lệnh: ${fmtTimeUtc7(bot.open.openTime || bot.open.barT)}</div>
         <button class="btn-sec" style="width:100%;height:21px;font-size:10px" data-bot-close="${sym}">Đóng lệnh bot ngay</button>
       </div>` : `<div style="font-size:10.5px;color:var(--text-3);margin-bottom:4px">${bot.enabled ? 'Đang quét tín hiệu HỢP LỆ tự động…' : 'Bot đang tạm dừng.'}</div>`;
 
@@ -2925,7 +2968,7 @@
       const totalPnl = +bSt.totalPnl.toFixed(2);
       const pnlRowHtml = `<div class="bot-pnl-row"><div class="bot-pnl-box"><span>PnL (${tot}/100)</span><b class="${totalPnl >= 0 ? 'up' : 'down'}">${totalPnl >= 0 ? '+' : ''}$${totalPnl.toFixed(2)}</b></div><div class="bot-pnl-box"><span>PF / DD</span><b>${bSt.pf} / ${bSt.maxDd}%</b></div></div>`;
       const histHtml = bot.hist.slice(0, 100).map(h =>
-        `<div class="bot-hist-row"><span>${h.side.toUpperCase()} ${TF_LBL[h.tf]} · ${h.reason}</span><b class="${h.pnl >= 0 ? 'up' : 'down'} mono">${h.pnl >= 0 ? '+' : ''}$${h.pnl.toFixed(2)}</b></div>`
+        `<div class="bot-hist-row"><span>${h.side.toUpperCase()} ${TF_LBL[h.tf]} · ${h.reason}<br><small style="color:var(--text-3);font-size:9px">🕒 ${fmtTimeUtc7(h.openTime || h.closeTime)}</small></span><b class="${h.pnl >= 0 ? 'up' : 'down'} mono">${h.pnl >= 0 ? '+' : ''}$${h.pnl.toFixed(2)}</b></div>`
       ).join('');
 
       return `<div class="bot-card ${bot.enabled ? '' : 'off'}">
@@ -3012,7 +3055,7 @@
             <div class="bot-stat"><span>Số lệnh</span><b>${tot}</b></div>
             <div class="bot-stat"><span>Winrate</span><b class="gold">${wr}% (${wins}/${tot})</b></div>
           </div>
-          ${(cb.hist && cb.hist.length) ? `<div class="bot-hist">${cb.hist.slice(0, 3).map(h => `<div class="bot-hist-row"><span>${h.side.toUpperCase()} ${TF_LBL[h.tf]} · ${h.reason}</span><b class="${h.pnl >= 0 ? 'up' : 'down'} mono">${h.pnl >= 0 ? '+' : ''}$${h.pnl.toFixed(2)}</b></div>`).join('')}</div>` : ''}
+          ${(cb.hist && cb.hist.length) ? `<div class="bot-hist">${cb.hist.slice(0, 3).map(h => `<div class="bot-hist-row"><span>${h.side.toUpperCase()} ${TF_LBL[h.tf]} · ${h.reason}<br><small style="color:var(--text-3);font-size:9px">🕒 ${fmtTimeUtc7(h.openTime || h.closeTime)}</small></span><b class="${h.pnl >= 0 ? 'up' : 'down'} mono">${h.pnl >= 0 ? '+' : ''}$${h.pnl.toFixed(2)}</b></div>`).join('')}</div>` : ''}
         </div>`;
       }).join('');
 
@@ -3118,7 +3161,7 @@
       const qty = riskUsd / slDist;
       const pnl = (isLong ? closeP - entry : entry - closeP) * qty;
       bal = +(bal + pnl).toFixed(2);
-      hist.unshift({ id: uid(), sym, tf, side: isLong ? 'long' : 'short', entry, sl, tp1, closePrice: closeP, pnl, reason, closeTime: c.t });
+      hist.unshift({ id: uid(), sym, tf, side: isLong ? 'long' : 'short', entry, sl, tp1, closePrice: closeP, pnl, reason, openTime: c.t, closeTime: arr[closeIdx]?.t || c.t });
     }
     botObj.balance = bal;
     botObj.hist = hist.slice(0, 100);
@@ -3184,6 +3227,7 @@
           <b class="${pnl >= 0 ? 'up' : 'down'} mono">${pnl >= 0 ? '+' : ''}$${pnl.toFixed(2)}</b>
         </div>
         <div style="color:var(--text-3);font-size:11px">Entry ${fmtP(o.entry, o.sym)} · SL ${fmtP(o.sl, o.sym)} ${o.tp ? `· TP ${fmtP(o.tp, o.sym)}` : ''}</div>
+        <div style="color:var(--text-3);font-size:10px">🕒 Vào lệnh: ${fmtTimeUtc7(o.time)}</div>
         <button class="btn-sec" style="height:24px;font-size:11px" data-close-pos="${o.id}">Đóng theo giá hiện tại (${fmtP(cur, o.sym)})</button>
       </div>`;
     }).join('') : '<div style="font-size:11.5px;color:var(--text-3)">Chưa có lệnh đang mở.</div>';
@@ -3200,7 +3244,7 @@
     $('#ptWinrate').textContent = `${tot ? Math.round((wins / tot) * 100) : 0}% (${wins}/${tot})`;
     $('#ptHistCnt').textContent = tot;
     $('#ptHistList').innerHTML = state.paper.hist.slice(0, 8).map(h =>
-      `<div class="kv-row"><span>${h.side.toUpperCase()} ${symMeta(h.sym).label}</span><b class="${h.pnl >= 0 ? 'up' : 'down'}">${h.pnl >= 0 ? '+' : ''}$${h.pnl.toFixed(2)}</b></div>`
+      `<div class="kv-row"><span>${h.side.toUpperCase()} ${symMeta(h.sym).label}<br><small style="color:var(--text-3);font-size:9.5px">🕒 ${fmtTimeUtc7(h.time || h.closeTime)}</small></span><b class="${h.pnl >= 0 ? 'up' : 'down'}">${h.pnl >= 0 ? '+' : ''}$${h.pnl.toFixed(2)}</b></div>`
     ).join('') || '<div style="font-size:11.5px;color:var(--text-3)">Chưa có lịch sử.</div>';
   }
 
