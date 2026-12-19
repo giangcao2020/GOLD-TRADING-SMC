@@ -29,7 +29,7 @@
     { id: 'ob', name: 'OB (Order Block)', desc: 'Khối lệnh Swing trước nhịp phá vỡ', color: '#12936d' },
     { id: 'iob', name: 'IOB (Internal OB)', desc: 'Khối lệnh cấu trúc nội bộ ngắn hạn', color: '#14b8a6' },
     { id: 'fibauto', name: 'Auto Fib Retracement', desc: 'Tự kẻ Fib từ Pivot 5 (0.5 · 0.618 · 0.705 · 0.786 OTE)', color: '#d19c22' },
-    { id: 'fibmtf', name: 'Target TP1/TP2 (BSL/SSL)', desc: 'Đường mục tiêu chốt lời theo thanh khoản BSL/SSL khung hiện tại', color: '#10b981' },
+    { id: 'fibmtf', name: 'Target TP1/TP2/TP3 (FVG · Fib 0.5 · OB)', desc: 'TP1: FVG gần nhất · TP2: Fib 0.5 · TP3: OB phía trên/dưới', color: '#10b981' },
     { id: 'liq', name: 'Thanh khoản (4 nhóm)', desc: 'EQH/EQL, PDH/PDL, Swing H/L, Asia H/L', color: '#f97316' },
     { id: 'ema20', name: 'EMA 20', desc: 'Trung bình luỹ thừa nhanh', color: '#2563eb' },
     { id: 'ema50', name: 'EMA 50', desc: 'Xu hướng trung hạn SMC', color: '#d19c22' },
@@ -1322,69 +1322,328 @@
     };
   }
 
-  // Smart SMC SL/TP: SL dưới/trên 50% FVG hoặc OB đến ngoài biên theo ATR; TP1/TP2 đo theo khoảng cách SL
-  function computeSmartSlTp(isLong, entry, atr, fvgZone, obZone, pools = [], tf = '1h', htfKey = '4h', htfHigh = null, htfLow = null) {
-    const safeAtr = Math.max(1e-6, atr || entry * 0.004);
-    const candidates = [];
+  // Chọn khung nhỏ (LTF) để kiểm tra phản ứng giá với OB trước khi vào lệnh
+  function getLtfKey(tf) {
+    if (tf === '15m' || tf === '30m' || tf === '45m') return '5m';
+    if (tf === '1h' || tf === '2h') return '15m';
+    if (tf === '4h' || tf === '6h' || tf === '8h' || tf === '12h') return '15m';
+    if (tf === '1d' || tf === '3d' || tf === '1w') return '1h';
+    return null;
+  }
 
-    if (fvgZone) {
+  // Kiểm tra phản ứng khung nhỏ (LTF) với vùng OB + chấm điểm OB Hold Score (0-100%)
+  function checkLtfObReaction(sym, tf, obZone, isLong, atr) {
+    const ltfKey = getLtfKey(tf);
+    const ltfCandles = ltfKey ? (state.candles[keyOf(sym, ltfKey)] || []) : [];
+    const curCandles = state.candles[keyOf(sym, tf)] || [];
+    const usedTf = ltfCandles.length >= 20 ? ltfKey : tf;
+    const arr = ltfCandles.length >= 20 ? ltfCandles : curCandles;
+
+    if (!obZone || arr.length < 10) {
+      return {
+        ok: false, tapped: false, hasRejectCandle: false, hasLtfShift: false, obBroken: false,
+        ltfKey: usedTf, sweepExtreme: null,
+        holdScore: 0, holdLabel: 'Chưa có OB', holdTone: 'low', priorTouches: 0,
+        breakdown: [],
+        detail: !obZone ? 'Chưa có OB hợp lệ' : 'Chưa đủ nến LTF'
+      };
+    }
+
+    const safeAtr = Math.max(1e-6, atr || arr[arr.length - 1].c * 0.004);
+    const ltfAtrArr = calcATR(arr, 14);
+    const ltfAtr = Math.max(1e-6, ltfAtrArr[ltfAtrArr.length - 1] || safeAtr);
+    const obMid = obZone.mid ?? (obZone.top + obZone.bot) / 2;
+    const tol = Math.min(safeAtr * 0.15, Math.max(1e-6, (obZone.top - obZone.bot) * 0.12));
+    const lookback = Math.min(arr.length, usedTf === ltfKey ? 24 : 10);
+    const recent = arr.slice(-lookback);
+    const startAbsIdx = arr.length - lookback;
+
+    // 1. Độ tươi của OB (Freshness - 20%): đếm số đợt chạm riêng biệt TRƯỚC cụm phản ứng hiện tại trên khung chính
+    let priorTouches = 0;
+    if (curCandles.length > 10 && Number.isFinite(obZone.idx)) {
+      const scanStart = Math.max(0, obZone.idx + 2);
+      const scanEnd = Math.max(scanStart, curCandles.length - 4);
+      let inTouch = false;
+      for (let i = scanStart; i < scanEnd; i++) {
+        const b = curCandles[i];
+        const hit = b.l <= obZone.top + tol && b.h >= obZone.bot - tol;
+        if (hit && !inTouch) { priorTouches++; inTouch = true; }
+        else if (!hit) { inTouch = false; }
+      }
+    }
+    const freshScore = priorTouches === 0 ? 20 : (priorTouches === 1 ? 10 : 0);
+    const freshTxt = priorTouches === 0 ? 'OB tươi (0 lần test)' : (priorTouches === 1 ? 'Đã test 1 lần' : `Đã test ${priorTouches} lần (mỏng)`);
+
+    // Tìm lần chạm OB trong cửa sổ LTF hiện tại
+    let tapped = false;
+    let tapIdx = -1;
+    let sweepExtreme = isLong ? obZone.bot : obZone.top;
+    for (let i = 0; i < recent.length; i++) {
+      const bar = recent[i];
+      const touchesOb = bar.l <= obZone.top + tol && bar.h >= obZone.bot - tol;
+      if (touchesOb) {
+        if (!tapped) tapIdx = i;
+        tapped = true;
+        if (isLong) sweepExtreme = Math.min(sweepExtreme, bar.l);
+        else sweepExtreme = Math.max(sweepExtreme, bar.h);
+      }
+    }
+
+    const lastBar = recent[recent.length - 1];
+    // Kiểm tra OB đã bị phá đóng nến hoàn toàn hay chưa
+    const obBroken = tapped && (isLong ? lastBar.c < obZone.bot : lastBar.c > obZone.top);
+
+    // 2. Giữ được 50% Mean Threshold của OB (20%)
+    let mtScore = 0;
+    let mtTxt = 'Chưa chạm OB';
+    if (tapped) {
+      let breachedCount = 0;
+      for (let i = tapIdx; i < recent.length; i++) {
+        const c = recent[i];
+        if (isLong ? c.c < obMid : c.c > obMid) breachedCount++;
+      }
+      const lastHoldsMt = isLong ? lastBar.c >= obMid : lastBar.c <= obMid;
+      if (obBroken) { mtScore = 0; mtTxt = 'Đóng nến thủng OB'; }
+      else if (breachedCount === 0) { mtScore = 20; mtTxt = 'Giữ vững 50% OB'; }
+      else if (lastHoldsMt) { mtScore = 10; mtTxt = 'Quét 50% rồi rút lại'; }
+      else { mtScore = 0; mtTxt = 'Đóng nến qua 50% OB'; }
+    }
+
+    // 3. Cách tiếp cận yếu (5%) + Nến từ chối/đảo chiều (10%) = 15%
+    let weakApproach = false;
+    if (tapped && tapIdx >= 3) {
+      const ap = recent.slice(tapIdx - 3, tapIdx);
+      const avgBody = ap.reduce((s, x) => s + Math.abs(x.c - x.o), 0) / ap.length;
+      weakApproach = avgBody <= ltfAtr * 1.1;
+    }
+
+    let hasRejectCandle = false;
+    let rejectName = '';
+    const checkStart = tapIdx >= 0 ? tapIdx : Math.max(0, recent.length - 3);
+    for (let i = checkStart; i < recent.length; i++) {
+      const c = recent[i];
+      const p = i > 0 ? recent[i - 1] : c;
+      const rng = Math.max(1e-6, c.h - c.l);
+      const body = Math.abs(c.c - c.o);
+      const lw = (Math.min(c.o, c.c) - c.l) / rng;
+      const uw = (c.h - Math.max(c.o, c.c)) / rng;
+      if (isLong) {
+        if (lw >= 0.45 && c.c >= c.o && c.c > obZone.bot) {
+          hasRejectCandle = true; rejectName = 'Pin Bar rút chân';
+        } else if (c.c > c.o && p.c < p.o && c.c >= p.o && c.o <= p.c) {
+          hasRejectCandle = true; rejectName = 'Bullish Engulfing';
+        } else if (c.c > c.o && body / rng >= 0.58 && c.c > obMid) {
+          hasRejectCandle = true; rejectName = 'Nến tăng thoát OB';
+        }
+      } else {
+        if (uw >= 0.45 && c.c <= c.o && c.c < obZone.top) {
+          hasRejectCandle = true; rejectName = 'Pin Bar rút râu';
+        } else if (c.c < c.o && p.c > p.o && c.c <= p.o && c.o >= p.c) {
+          hasRejectCandle = true; rejectName = 'Bearish Engulfing';
+        } else if (c.c < c.o && body / rng >= 0.58 && c.c < obMid) {
+          hasRejectCandle = true; rejectName = 'Nến giảm thoát OB';
+        }
+      }
+    }
+    const candleScore = (hasRejectCandle ? 10 : 0) + (weakApproach ? 5 : 0);
+
+    // 4. Volume bật ra (10%) + FVG mới cùng hướng sau khi chạm OB (10%) = 20%
+    let hasVolBounce = false;
+    let hasNewFvg = false;
+    if (tapped) {
+      const volWin = arr.slice(Math.max(0, startAbsIdx + tapIdx - 20), startAbsIdx + tapIdx);
+      const volMa20 = volWin.length ? volWin.reduce((s, x) => s + (x.v || 0), 0) / volWin.length : 0;
+      for (let i = tapIdx; i < recent.length; i++) {
+        const c = recent[i];
+        const rightDir = isLong ? c.c > c.o : c.c < c.o;
+        if (rightDir && volMa20 > 0 && (c.v || 0) >= volMa20 * 1.25) hasVolBounce = true;
+        if (i >= Math.max(2, tapIdx + 1)) {
+          const a = recent[i - 2];
+          if (isLong ? c.l > a.h : c.h < a.l) hasNewFvg = true;
+        }
+      }
+    }
+    const momentumScore = (hasVolBounce ? 10 : 0) + (hasNewFvg ? 10 : 0);
+
+    // 5. Xác nhận cấu trúc LTF CHoCH/MSS/BOS sau khi chạm OB (25%)
+    const ltfStruct = detectStructure(arr, Math.min(4, state.cfg?.swingLen || 5));
+    const minBreakIdx = startAbsIdx + Math.max(0, tapIdx);
+    const hasLtfShift = tapped && !obBroken && ltfStruct.events.some(e =>
+      e.breakIdx >= minBreakIdx &&
+      e.dir === (isLong ? 'up' : 'dn') &&
+      (e.type === 'choch' || e.isMss || e.tag === 'BOS')
+    );
+    const shiftScore = hasLtfShift ? 25 : 0;
+
+    // Tổng hợp OB Hold Score (nếu chưa chạm chỉ hiển thị điểm tiềm năng từ độ tươi)
+    const rawScore = tapped ? (freshScore + mtScore + candleScore + momentumScore + shiftScore) : freshScore;
+    const holdScore = obBroken ? 0 : Math.min(100, Math.max(0, rawScore));
+    const holdTone = holdScore >= 65 ? 'high' : (holdScore >= 40 ? 'mid' : 'low');
+    const holdLabel = obBroken
+      ? 'OB đã gãy'
+      : (!tapped ? 'Chưa chạm' : (holdScore >= 65 ? 'Giữ giá tốt' : (holdScore >= 40 ? 'Trung bình' : 'Yếu / dễ gãy')));
+
+    // Vào lệnh khi đã chạm, chưa gãy, có nến từ chối hoặc MSS và OB Hold Score >= 60%
+    const ok = tapped && !obBroken && (hasRejectCandle || hasLtfShift) && holdScore >= 60;
+
+    const breakdown = [
+      { label: 'Độ tươi OB', score: freshScore, max: 20, txt: freshTxt },
+      { label: 'Giữ 50% OB', score: mtScore, max: 20, txt: mtTxt },
+      { label: 'Nến / Tiếp cận', score: candleScore, max: 15, txt: hasRejectCandle ? rejectName : (weakApproach ? 'Hồi nén yếu' : 'Chưa từ chối') },
+      { label: 'Vol / FVG mới', score: momentumScore, max: 20, txt: `${hasVolBounce ? 'Vol+' : 'Vol–'} · ${hasNewFvg ? 'Có FVG mới' : 'Chưa FVG'}` },
+      { label: 'Cấu trúc LTF', score: shiftScore, max: 25, txt: hasLtfShift ? 'Có CHoCH/MSS' : 'Chưa phá cấu trúc' }
+    ];
+
+    const parts = [];
+    if (obBroken) parts.push(`OB đã bị đóng nến xuyên thủng (${TF_LBL[usedTf] || usedTf})`);
+    else if (!tapped) parts.push(`${TF_LBL[usedTf] || usedTf} chưa chạm OB · ${freshTxt}`);
+    else {
+      parts.push(`OB ${holdScore}% (${holdLabel})`);
+      if (hasRejectCandle) parts.push(rejectName);
+      if (hasLtfShift) parts.push('CHoCH/MSS');
+      if (hasVolBounce) parts.push('Vol+');
+      if (hasNewFvg) parts.push('FVG mới');
+    }
+
+    return {
+      ok, tapped, hasRejectCandle, hasLtfShift, obBroken,
+      ltfKey: usedTf, sweepExtreme,
+      holdScore, holdLabel, holdTone, priorTouches,
+      breakdown, detail: parts.join(' · ')
+    };
+  }
+
+  // Smart SMC SL/TP mới:
+  // - SL đặt strictly dưới đáy OB (BUY) / trên đỉnh OB (SELL) + buffer ngoài râu quét LTF (không kẹp ngược vào trong OB)
+  // - TP1: FVG gần nhất phía trên (BUY) / phía dưới (SELL)
+  // - TP2: vùng 0.5 Fibonacci (Equilibrium khung hiện tại hoặc khung lớn)
+  // - TP3: OB đối nghịch phía trên (BUY) / phía dưới (SELL)
+  function computeSmartSlTp(isLong, entry, atr, fvgZone, obZone, pools = [], tf = '1h', htfKey = '4h', htfHigh = null, htfLow = null, opts = {}) {
+    const safeAtr = Math.max(1e-6, atr || entry * 0.004);
+    const sideLiq = isLong ? 'BSL' : 'SSL';
+
+    // 1. SL đặt dưới OB (Long) hoặc trên OB (Short) + đệm ngoài râu quét
+    let rawSl;
+    if (obZone) {
+      const obH = Math.max(0, obZone.top - obZone.bot);
+      const buffer = Math.max(safeAtr * 0.65, obH * 0.18);
+      let anchor = isLong ? obZone.bot : obZone.top;
+      if (Number.isFinite(opts.sweepExtreme)) {
+        if (isLong && opts.sweepExtreme < anchor && (anchor - opts.sweepExtreme) <= safeAtr * 1.6) {
+          anchor = opts.sweepExtreme;
+        } else if (!isLong && opts.sweepExtreme > anchor && (opts.sweepExtreme - anchor) <= safeAtr * 1.6) {
+          anchor = opts.sweepExtreme;
+        }
+      }
+      rawSl = isLong ? anchor - buffer : anchor + buffer;
+    } else if (fvgZone) {
       const fBot = fvgZone.origBot ?? fvgZone.bot ?? fvgZone.curBot;
       const fTop = fvgZone.origTop ?? fvgZone.top ?? fvgZone.curTop;
-      const fMid = (fBot + fTop) / 2;
-      if (isLong) candidates.push(Math.min(fBot, fMid));
-      else candidates.push(Math.max(fTop, fMid));
-    }
-    if (obZone) {
-      const oBot = obZone.bot;
-      const oTop = obZone.top;
-      const oMid = (oBot + oTop) / 2;
-      if (isLong) candidates.push(Math.min(oBot, oMid));
-      else candidates.push(Math.max(oTop, oMid));
-    }
-
-    let rawSl;
-    const buffer = safeAtr * 0.85;
-    if (candidates.length) {
-      rawSl = isLong
-        ? Math.min(...candidates) - buffer
-        : Math.max(...candidates) + buffer;
+      const buffer = safeAtr * 0.75;
+      rawSl = isLong ? fBot - buffer : fTop + buffer;
     } else {
       rawSl = isLong ? entry - safeAtr * 2.2 : entry + safeAtr * 2.2;
     }
 
-    // Ensure SL is strictly outside wicks & noise to drastically reduce false SL hits
-    const minDist = safeAtr * 2.0;
-    const maxDist = safeAtr * 4.2;
+    // Chỉ đảm bảo SL tối thiểu 1.5*ATR (tránh nhiễu), KHÔNG kẹp maxDist làm SL chui vào bên trong OB
+    const minDist = safeAtr * 1.5;
     const rawDist = isLong ? (entry - rawSl) : (rawSl - entry);
-    const slDist = Math.max(minDist, Math.min(maxDist, rawDist > 0 ? rawDist : minDist));
+    const slDist = Math.max(minDist, rawDist > 0 ? rawDist : minDist);
     const sl = isLong ? entry - slDist : entry + slDist;
 
-    // TP1 tuned for high intraday hit rate (1.3R default, snap 1.1R-1.7R BSL/SSL); TP2 at 2.4R
-    const sideLiq = isLong ? 'BSL' : 'SSL';
+    // Helper: sắp xếp ứng viên FVG đối nghịch gần nhất phía trên/dưới Entry
+    const pickNearestFvg = (list, minGap, srcLbl) => {
+      if (!Array.isArray(list) || !list.length) return null;
+      const cands = [];
+      for (const f of list) {
+        const fBot = f.origBot ?? f.bot ?? f.curBot;
+        const fTop = f.origTop ?? f.top ?? f.curTop;
+        const fCe = f.ce ?? (fBot + fTop) / 2;
+        // Dùng mép gần nhất để dễ khớp, nếu mép gần quá sát thì lấy CE
+        const edge = isLong ? fBot : fTop;
+        const target = isLong
+          ? (edge >= entry + minGap ? edge : (fCe >= entry + minGap ? fCe : null))
+          : (edge <= entry - minGap ? edge : (fCe <= entry - minGap ? fCe : null));
+        if (target != null) cands.push({ price: target, srcLbl });
+      }
+      cands.sort((a, b) => isLong ? a.price - b.price : b.price - a.price);
+      return cands[0] || null;
+    };
+
+    // Helper: sắp xếp OB đối nghịch phía trên/dưới mức tham chiếu
+    const pickNearestOb = (list, refPrice, minGap, srcLbl) => {
+      if (!Array.isArray(list) || !list.length) return null;
+      const cands = [];
+      for (const o of list) {
+        const wantType = isLong ? 'bear' : 'bull';
+        if (o.type && o.type !== wantType) continue;
+        const target = isLong ? (o.bot > refPrice + minGap ? o.bot : (o.mid > refPrice + minGap ? o.mid : null))
+                              : (o.top < refPrice - minGap ? o.top : (o.mid < refPrice - minGap ? o.mid : null));
+        if (target != null) cands.push({ price: target, srcLbl });
+      }
+      cands.sort((a, b) => isLong ? a.price - b.price : b.price - a.price);
+      return cands[0] || null;
+    };
+
+    // 2. TP1: FVG gần nhất phía trên (BUY) / phía dưới (SELL)
+    const tp1MinGap = slDist * 0.8;
+    const fvgTp1 = pickNearestFvg(opts.allFvgs, tp1MinGap, TF_LBL[tf] || tf)
+                || pickNearestFvg(opts.htfFvgs, tp1MinGap, TF_LBL[htfKey] || htfKey);
     const sortedPools = (pools || [])
       .filter(p => isLong ? (p.dir === 'up' && p.price > entry) : (p.dir === 'dn' && p.price < entry))
       .sort((a, b) => isLong ? (a.price - b.price) : (b.price - a.price));
+    const fallbackPool1 = sortedPools.find(p => Math.abs(p.price - entry) >= slDist * 1.1) || null;
+    const tp1 = fvgTp1
+      ? fvgTp1.price
+      : (fallbackPool1 ? fallbackPool1.price : (isLong ? entry + slDist * 1.5 : entry - slDist * 1.5));
 
-    const tp1Pool = sortedPools.find(p => {
-      const d = Math.abs(p.price - entry);
-      return d >= slDist * 1.1 && d <= slDist * 1.7;
-    }) || null;
-    const tp1 = tp1Pool ? tp1Pool.price : (isLong ? entry + slDist * 1.3 : entry - slDist * 1.3);
+    // 3. TP2: vùng 0.5 Fibonacci (ưu tiên khung hiện tại, nếu đã qua thì lấy khung lớn HTF)
+    const curFib05 = (Number.isFinite(opts.swingHigh) && Number.isFinite(opts.swingLow))
+      ? (opts.swingHigh + opts.swingLow) / 2
+      : null;
+    const htfFib05 = (Number.isFinite(htfHigh) && Number.isFinite(htfLow))
+      ? (htfHigh + htfLow) / 2
+      : null;
+    const minStep = slDist * 0.35;
+    let tp2 = null;
+    let tp2Src = '';
+    if (curFib05 != null && (isLong ? curFib05 > tp1 + minStep : curFib05 < tp1 - minStep)) {
+      tp2 = curFib05;
+      tp2Src = `Fib 0.5 (${TF_LBL[tf] || tf})`;
+    } else if (htfFib05 != null && (isLong ? htfFib05 > tp1 + minStep : htfFib05 < tp1 - minStep)) {
+      tp2 = htfFib05;
+      tp2Src = `Fib 0.5 (${TF_LBL[htfKey] || htfKey})`;
+    } else {
+      const pool2 = sortedPools.find(p => isLong ? p.price > tp1 + minStep : p.price < tp1 - minStep) || null;
+      if (pool2) {
+        tp2 = pool2.price;
+        tp2Src = `${sideLiq} ${pool2.shortLbl || pool2.kind}`;
+      } else {
+        tp2 = isLong ? Math.max(tp1 + slDist * 0.8, entry + slDist * 2.5) : Math.min(tp1 - slDist * 0.8, entry - slDist * 2.5);
+        tp2Src = `Fib 0.5 / Mục tiêu ${TF_LBL[htfKey] || htfKey}`;
+      }
+    }
 
-    const tp2Pool = sortedPools.find(p => {
-      const d = Math.abs(p.price - entry);
-      return d >= slDist * 1.9 && d <= slDist * 3.6 && (isLong ? p.price > tp1 + slDist * 0.45 : p.price < tp1 - slDist * 0.45);
-    }) || null;
-    const tp2 = tp2Pool
-      ? tp2Pool.price
-      : (isLong ? Math.max(tp1 + slDist * 0.8, entry + slDist * 2.4) : Math.min(tp1 - slDist * 0.8, entry - slDist * 2.4));
+    // 4. TP3: OB phía trên (BUY) / OB phía dưới (SELL)
+    const obTp3 = pickNearestOb(opts.allObs, tp2, slDist * 0.3, TF_LBL[tf] || tf)
+               || pickNearestOb(opts.htfObs, tp2, slDist * 0.3, TF_LBL[htfKey] || htfKey);
+    const tp3 = obTp3
+      ? obTp3.price
+      : (isLong ? Math.max(tp2 + slDist * 0.9, entry + slDist * 3.5) : Math.min(tp2 - slDist * 0.9, entry - slDist * 3.5));
 
     const rr1 = Math.abs(tp1 - entry) / Math.max(1e-6, slDist);
     const rr2 = Math.abs(tp2 - entry) / Math.max(1e-6, slDist);
-    const tp1Label = tp1Pool ? `${sideLiq} ${tp1Pool.shortLbl || tp1Pool.kind} (${rr1.toFixed(1)}R)` : `${sideLiq} ${rr1.toFixed(1)}R (${TF_LBL[tf]})`;
-    const tp2Label = tp2Pool ? `${sideLiq} ${tp2Pool.shortLbl || tp2Pool.kind} (${rr2.toFixed(1)}R)` : `${sideLiq} ${rr2.toFixed(1)}R (${TF_LBL[htfKey]})`;
+    const rr3 = Math.abs(tp3 - entry) / Math.max(1e-6, slDist);
 
-    return { sl, slDist, tp1, tp2, rr1, rr2, tp1Label, tp2Label, sideLiq };
+    const tp1Label = fvgTp1
+      ? `FVG gần nhất (${fvgTp1.srcLbl} · ${rr1.toFixed(1)}R)`
+      : (fallbackPool1 ? `${sideLiq} ${fallbackPool1.shortLbl || fallbackPool1.kind} (${rr1.toFixed(1)}R)` : `FVG/BSL (${rr1.toFixed(1)}R)`);
+    const tp2Label = `${tp2Src} (${rr2.toFixed(1)}R)`;
+    const tp3Label = obTp3
+      ? `OB đối nghịch (${obTp3.srcLbl} · ${rr3.toFixed(1)}R)`
+      : `OB ${isLong ? 'trên' : 'dưới'} (${rr3.toFixed(1)}R)`;
+
+    return { sl, slDist, tp1, tp2, tp3, rr1, rr2, rr3, tp1Label, tp2Label, tp3Label, sideLiq, fib05: htfFib05 ?? curFib05 };
   }
 
   function evaluateSignal(sym, tf) {
@@ -1449,10 +1708,13 @@
     const isLong = side === 'long';
 
     const matchFvg = fvgs.slice().reverse().find(f => (isLong ? f.type === 'bull' : f.type === 'bear') && (isLong ? f.ce <= last.c + atr * 0.4 : f.ce >= last.c - atr * 0.4) && Math.abs(last.c - f.ce) <= atr * 2.8);
-    const matchOb = obs.slice().reverse().find(o => (isLong ? o.type === 'bull' : o.type === 'bear') && Math.abs(last.c - o.mid) <= atr * 2.8);
+    // Tìm OB cùng hướng gần giá nhất (ưu tiên OB nằm sát bên dưới cho BUY / bên trên cho SELL)
+    const matchOb = obs.slice().reverse().find(o => (isLong ? o.type === 'bull' : o.type === 'bear') && Math.abs(last.c - o.mid) <= atr * 3.5);
+    // Kiểm tra khung nhỏ (LTF) phản ứng với vùng OB
+    const ltfObRx = checkLtfObReaction(sym, tf, matchOb, isLong, atr);
     const inOte = isLong ? (last.c <= oteBuyHi * 1.003 && last.c >= oteBuyLo * 0.997) : (last.c >= oteSellLo * 0.997 && last.c <= oteSellHi * 1.003);
-    const zoneRef = matchFvg ? { name: `FVG ${matchFvg.rem}%`, entry: matchFvg.ce, slEdge: isLong ? matchFvg.bot : matchFvg.top }
-                  : matchOb  ? { name: 'Order Block', entry: matchOb.mid, slEdge: isLong ? matchOb.bot : matchOb.top }
+    const zoneRef = matchOb  ? { name: ltfObRx.ok ? `OB + Phản ứng ${TF_LBL[ltfObRx.ltfKey] || ltfObRx.ltfKey}` : 'Order Block', entry: matchOb.mid, slEdge: isLong ? matchOb.bot : matchOb.top }
+                  : matchFvg ? { name: `FVG ${matchFvg.rem}%`, entry: matchFvg.ce, slEdge: isLong ? matchFvg.bot : matchFvg.top }
                   : null;
 
     const htfOk = isLong ? (mtf['4h'] === 'up' || (mtf['1d'] === 'up' && mtf['1h'] === 'up')) : (mtf['4h'] === 'dn' || (mtf['1d'] === 'dn' && mtf['1h'] === 'dn'));
@@ -1461,30 +1723,48 @@
     const liqOk = isLong ? (sweepLow || liq.below.some(x => (last.c - x.price) <= atr * 1.6)) : (sweepHigh || liq.above.some(x => (x.price - last.c) <= atr * 1.6));
     const rsiExt = isLong ? (rsi > 68) : (rsi < 32);
     const momOk = isLong ? (rsi >= 34 && rsi <= 66) : (rsi <= 66 && rsi >= 34);
-    const confirmOk = isLong ? bullConfirm : bearConfirm;
+    // Xác nhận nến: ưu tiên phản ứng khung nhỏ với OB nếu có OB
+    const confirmOk = matchOb ? ltfObRx.ok : (isLong ? bullConfirm : bearConfirm);
 
-    const entryType = zoneRef && !confirmOk ? `LIMIT (${zoneRef.name})` : (confirmOk ? 'MARKET (Xác nhận nến)' : 'CHỜ HỒI VÙNG');
-    const entry = zoneRef ? zoneRef.entry : (inOte ? last.c : (isLong ? Math.min(last.c, (oteBuyHi + oteBuyLo) / 2) : Math.max(last.c, (oteSellHi + oteSellLo) / 2)));
+    const entryType = (matchOb && ltfObRx.ok) ? `MARKET (Phản ứng ${TF_LBL[ltfObRx.ltfKey] || ltfObRx.ltfKey} tại OB)`
+                    : zoneRef && !confirmOk ? `LIMIT (${zoneRef.name})`
+                    : (confirmOk ? 'MARKET (Xác nhận nến)' : 'CHỜ HỒI VÙNG');
+    const entry = (matchOb && ltfObRx.ok) ? last.c
+                : zoneRef ? zoneRef.entry
+                : (inOte ? last.c : (isLong ? Math.min(last.c, (oteBuyHi + oteBuyLo) / 2) : Math.max(last.c, (oteSellHi + oteSellLo) / 2)));
+
     const htfKey = (tf === '5m' || tf === '15m') ? '1h' : (tf === '1h' ? '4h' : '1d');
     const htfArr = state.candles[keyOf(sym, htfKey)] || arr;
-    const htfWin = htfArr.slice(-10);
+    const htfWin = htfArr.slice(-40);
     const htfHigh = Math.max(...htfWin.map(c => c.h));
     const htfLow = Math.min(...htfWin.map(c => c.l));
+    const htfFvgs = htfArr.length >= 20 ? detectFVGs(htfArr) : [];
+    const htfObs = htfArr.length >= 20 ? detectOBs(htfArr, 1.15, 6) : [];
+    const allCurObs = detectOBs(arr, 1.05, 8);
 
-    // SL đặt dưới/trên 50% FVG & OB đến ngoài biên theo ATR; TP1/TP2 đo theo khoảng cách SL
-    const { sl, slDist, tp1, tp2, rr1, rr2, tp1Label, tp2Label, sideLiq } = computeSmartSlTp(
-      isLong, entry, atr, matchFvg, matchOb, liq.allPools || [], tf, htfKey, htfHigh, htfLow
+    // SL đặt dưới OB (+ buffer ngoài râu quét LTF); TP1 = FVG gần nhất, TP2 = Fib 0.5, TP3 = OB phía trên/dưới
+    const { sl, slDist, tp1, tp2, tp3, rr1, rr2, rr3, tp1Label, tp2Label, tp3Label, sideLiq, fib05 } = computeSmartSlTp(
+      isLong, entry, atr, matchFvg, matchOb, liq.allPools || [], tf, htfKey, htfHigh, htfLow,
+      {
+        allFvgs: fvgs,
+        allObs: allCurObs,
+        htfFvgs,
+        htfObs,
+        swingHigh: swHigh,
+        swingLow: swLow,
+        sweepExtreme: ltfObRx.sweepExtreme
+      }
     );
 
-    const rrOk7 = rr1 >= 1.5;
+    const rrOk7 = rr2 >= 1.5 || rr3 >= 2.0;
     const checks = [
       { label: '1. Thuận xu hướng MTF (4H/D)', ok: htfOk, detail: `4H ${mtf['4h'].toUpperCase()} · 1H ${mtf['1h'].toUpperCase()}` },
       { label: '2. Cấu trúc BOS / CHoCH / MSS', ok: structOk, detail: structInfo.lastEvent ? `${structInfo.lastEvent.tag} ${structInfo.lastEvent.dir === 'up' ? 'Tăng ↑' : 'Giảm ↓'}` : (isLong ? (bosBull ? 'BOS Tăng' : 'Chưa phá đỉnh') : (bosBear ? 'BOS Giảm' : 'Chưa phá đáy')) },
-      { label: '3. Vùng FVG / OB / OTE', ok: zoneOk, detail: zoneRef ? zoneRef.name : (inOte ? 'Đang trong OTE' : 'Giá chưa hồi vùng') },
+      { label: '3. Vùng OB / FVG / OTE', ok: zoneOk, detail: zoneRef ? zoneRef.name : (inOte ? 'Đang trong OTE' : 'Giá chưa hồi vùng') },
       { label: '4. Thanh khoản (Sweep / EQH-L)', ok: liqOk, detail: (isLong ? sweepLow : sweepHigh) ? 'Đã quét SL' : (liqOk ? 'Sát vùng TK' : 'Chưa quét') },
       { label: '5. Động lượng RSI14 an toàn', ok: momOk, detail: rsiExt ? `RSI ${rsi.toFixed(1)} (QUÁ MỨC)` : `RSI ${rsi.toFixed(1)}` },
-      { label: '6. Nến xác nhận', ok: confirmOk, detail: confirmOk ? 'Có nến xác nhận đóng cửa' : 'Chưa có nến xác nhận' },
-      { label: '7. Risk/Reward ≥ 1.5 (ATR nếu chưa đạt)', ok: rrOk7, detail: `${rr1.toFixed(1)}R${rrOk7 ? ' (đạt R:R)' : ' (dùng SL/TP theo ATR)'}` }
+      { label: '6. Khung nhỏ phản ứng OB / Xác nhận', ok: confirmOk, detail: matchOb ? ltfObRx.detail : (confirmOk ? 'Có nến xác nhận đóng cửa' : 'Chưa có nến xác nhận') },
+      { label: '7. Risk/Reward (TP2 ≥ 1.5R / TP3 ≥ 2R)', ok: rrOk7, detail: `TP1 ${rr1.toFixed(1)}R · TP2 ${rr2.toFixed(1)}R · TP3 ${rr3.toFixed(1)}R` }
     ];
     const score = checks.filter(c => c.ok).length;
 
@@ -1498,23 +1778,29 @@
     } else if (!htfOk) {
       status = 'skip'; statusLbl = 'BỎ QUA';
       reason = `Khung lớn (4H/D) chưa đồng thuận hướng ${isLong ? 'Tăng' : 'Giảm'} — đứng ngoài tránh nhiễu.`;
+    } else if (matchOb && ltfObRx.obBroken) {
+      status = 'skip'; statusLbl = 'OB GÃY';
+      reason = `OB ${isLong ? 'Bullish' : 'Bearish'} (${fmtP(matchOb.bot, sym)}–${fmtP(matchOb.top, sym)}) đã bị đóng nến xuyên thủng ở khung ${TF_LBL[ltfObRx.ltfKey] || ltfObRx.ltfKey}. Không vào lệnh, chờ cấu trúc mới.`;
+    } else if (matchOb && !ltfObRx.ok && score >= 4) {
+      status = 'wait'; statusLbl = 'CHỜ LTF OB';
+      reason = `OB ${isLong ? 'Bullish' : 'Bearish'} (${fmtP(matchOb.bot, sym)}–${fmtP(matchOb.top, sym)}) · Hold Score ${ltfObRx.holdScore}% (${ltfObRx.holdLabel}). Chờ đạt ≥ 60% kèm rút chân/CHoCH rồi mới vào.`;
     } else if (score >= 5 && htfOk) {
       status = 'valid'; statusLbl = 'HỢP LỆ';
-      reason = `Đạt xác nhận SMC (${score}/7${rrOk7 ? '' : ' · vào lệnh theo ATR vì chưa đạt RR'}): ưu tiên ${entryType} tại ${fmtP(entry, sym)}, chốt tại ${tp1Label} (${rr1.toFixed(1)}R) và ${tp2Label} (${rr2.toFixed(1)}R).`;
+      reason = `Đạt xác nhận SMC (${score}/7): ${entryType} tại ${fmtP(entry, sym)} · SL ${isLong ? 'dưới' : 'trên'} OB (${fmtP(sl, sym)}) · TP1 ${tp1Label}, TP2 ${tp2Label}, TP3 ${tp3Label}.`;
     } else if (score >= 3) {
       status = 'wait'; statusLbl = 'CHỜ XÁC NHẬN';
       reason = !zoneOk
-        ? `Giá chưa về vùng đẹp — chờ hồi về ${fmtP(entry, sym)} (FVG/OB/OTE) rồi mới xét lệnh.`
-        : `Cần đạt tối thiểu 5/7 tiêu chí (hiện ${score}/7). Theo dõi sát tại ${fmtP(entry, sym)}.`;
+        ? `Giá chưa về vùng đẹp — chờ hồi về ${fmtP(entry, sym)} (OB/FVG/OTE) rồi mới xét lệnh.`
+        : `Cần đạt tối thiểu 5/7 tiêu chí (hiện ${score}/7). Theo dõi phản ứng LTF tại ${fmtP(entry, sym)}.`;
     } else {
       reason = `Chưa đủ hội tụ SMC (${score}/7) — tiếp tục quan sát.`;
     }
 
     return {
       sym, tf, htfKey, side, status, statusLbl, score, totalChecks: 7, checks, reason, entryType,
-      entry, sl, tp1, tp2, tp1Label, tp2Label, sideLiq, htfLow, htfHigh, rr1, rr2, atr, rsi, e20, e50,
-      mtf, mtfSummary, liq, structInfo, sweepInfo,
-      accuracyPct: Math.min(96, Math.max(12, Math.round((score / 7) * 72 + (htfOk ? 10 : 0) + (zoneOk ? 8 : 0) + ((isLong ? sweepLow : sweepHigh) ? 6 : 0)))),
+      entry, sl, tp1, tp2, tp3, tp1Label, tp2Label, tp3Label, sideLiq, htfLow, htfHigh, fib05, rr1, rr2, rr3, atr, rsi, e20, e50,
+      mtf, mtfSummary, liq, structInfo, sweepInfo, ltfObRx, matchOb,
+      accuracyPct: Math.min(96, Math.max(12, Math.round((score / 7) * 72 + (htfOk ? 10 : 0) + (zoneOk ? 8 : 0) + (ltfObRx.ok ? 6 : 0)))),
       fvgLabel: zoneRef ? zoneRef.name : (inOte ? 'Vùng OTE' : '—'),
       liqLabel: (isLong ? sweepInfo.recentSsl : sweepInfo.recentBsl) ? (isLong ? sweepInfo.recentSsl.label : sweepInfo.recentBsl.label) : ((isLong ? sweepLow : sweepHigh) ? 'Đã Sweep' : (liqOk ? 'Gần TK' : '—')),
       idxStart: Math.max(0, arr.length - 12),
@@ -1921,7 +2207,8 @@
       if (sigM) {
         const fibLines = [
           { p: sigM.tp1, lbl: `TP1 · ${sigM.tp1Label}`, col: '#10b981' },
-          { p: sigM.tp2, lbl: `TP2 · ${sigM.tp2Label}`, col: '#0284c7' }
+          { p: sigM.tp2, lbl: `TP2 · ${sigM.tp2Label}`, col: '#0284c7' },
+          { p: sigM.tp3, lbl: `TP3 · ${sigM.tp3Label}`, col: '#8b5cf6' }
         ];
         fibLines.forEach(fl => {
           const y = yOf(fl.p);
@@ -2549,11 +2836,23 @@
         </div>
         <div class="v-levels">
           <div class="v-lv"><span>Entry đề xuất</span><b>${fmtP(sig.entry)}</b></div>
-          <div class="v-lv"><span>Stop Loss (SL)</span><b class="down">${fmtP(sig.sl)}</b></div>
-          <div class="v-lv"><span>TP1 · ${sig.tp1Label}</span><b class="up">${fmtP(sig.tp1)}</b> <small style="color:var(--text-3)">${sig.rr1.toFixed(1)}R</small></div>
-          <div class="v-lv"><span>TP2 · ${sig.tp2Label}</span><b class="up">${fmtP(sig.tp2)}</b> <small style="color:var(--text-3)">${sig.rr2.toFixed(1)}R</small></div>
+          <div class="v-lv"><span>SL (${sig.matchOb ? (sig.side === 'long' ? 'dưới OB' : 'trên OB') : 'theo vùng'})</span><b class="down">${fmtP(sig.sl)}</b></div>
+          <div class="v-lv"><span>TP1 · ${sig.tp1Label}</span><b class="up">${fmtP(sig.tp1)}</b></div>
+          <div class="v-lv"><span>TP2 · ${sig.tp2Label}</span><b class="up">${fmtP(sig.tp2)}</b></div>
+          <div class="v-lv" style="grid-column:span 2"><span>TP3 · ${sig.tp3Label}</span><b class="up">${fmtP(sig.tp3)}</b></div>
         </div>
-        <div class="v-reason ${sig.status === 'valid' ? 'ok' : (sig.rsi > 68 || sig.rsi < 32 ? 'warn' : '')}">${sig.reason}</div>
+        ${sig.matchOb && sig.ltfObRx ? `
+        <div style="margin-top:7px;padding:6px 8px;border-radius:6px;background:var(--bg-2);border:1px solid var(--line)">
+          <div style="display:flex;justify-content:space-between;align-items:center;font-size:11px;margin-bottom:3px">
+            <span style="font-weight:700;color:var(--text-2)">OB Hold Score (${TF_LBL[sig.ltfObRx.ltfKey] || sig.ltfObRx.ltfKey})</span>
+            <span class="acc-pill ${sig.ltfObRx.holdTone}">${sig.ltfObRx.holdScore}% · ${sig.ltfObRx.holdLabel}</span>
+          </div>
+          <div class="acc-meter" style="margin:3px 0 4px"><i style="width:${sig.ltfObRx.holdScore}%;background:${sig.ltfObRx.holdScore >= 65 ? 'var(--up)' : (sig.ltfObRx.holdScore >= 40 ? 'var(--gold)' : 'var(--down)')}"></i></div>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:2px 8px;font-size:9.8px;color:var(--text-3)">
+            ${sig.ltfObRx.breakdown.map(b => `<span>${b.label}: <b style="color:${b.score >= b.max * 0.5 ? 'var(--text)' : 'var(--down-t)'}">${b.score}/${b.max}</b></span>`).join('')}
+          </div>
+        </div>` : ''}
+        <div class="v-reason ${sig.status === 'valid' ? 'ok' : (sig.rsi > 68 || sig.rsi < 32 || (sig.ltfObRx && sig.ltfObRx.obBroken) ? 'warn' : '')}">${sig.reason}</div>
         <div class="act-row">
           <button class="btn-primary" id="btnApplySigChart">↗ Vẽ lên Canvas</button>
           <button class="btn-sec" id="btnCopySig">📋 Chép Entry/SL/TP</button>
@@ -2563,7 +2862,7 @@
     `;
     $('#btnApplySigChart').addEventListener('click', () => applySignalToChart(sig));
     $('#btnCopySig').addEventListener('click', () => {
-      const txt = `${symMeta().label} ${TF_LBL[state.tf]} | ${sig.side.toUpperCase()} (${sig.statusLbl} ${sig.score}/7)\nEntry (${sig.entryType}): ${fmtP(sig.entry)}\nSL: ${fmtP(sig.sl)}\nTP1 (${sig.tp1Label}): ${fmtP(sig.tp1)} (${sig.rr1.toFixed(1)}R)\nTP2 (${sig.tp2Label}): ${fmtP(sig.tp2)} (${sig.rr2.toFixed(1)}R)`;
+      const txt = `${symMeta().label} ${TF_LBL[state.tf]} | ${sig.side.toUpperCase()} (${sig.statusLbl} ${sig.score}/7)\nEntry (${sig.entryType}): ${fmtP(sig.entry)}\nSL: ${fmtP(sig.sl)}\nTP1 (${sig.tp1Label}): ${fmtP(sig.tp1)}\nTP2 (${sig.tp2Label}): ${fmtP(sig.tp2)}\nTP3 (${sig.tp3Label}): ${fmtP(sig.tp3)}`;
       if (navigator.clipboard && navigator.clipboard.writeText) {
         navigator.clipboard.writeText(txt).then(() => toast('Đã sao chép Entry / SL / TP')).catch(() => fallbackCopy(txt));
       } else { fallbackCopy(txt); }
@@ -2608,7 +2907,7 @@
       i1, i2,
       entry: sig.entry,
       sl: sig.sl,
-      tp: sig.tp2
+      tp: sig.tp3 || sig.tp2
     });
     state.hideDraw = false;
     state.viewOffset = 0;
@@ -2641,7 +2940,7 @@
       return true;
     });
     if (!filtered.length) {
-      $('#fullSigTbody').innerHTML = '<tr><td colspan="14" style="text-align:center;color:var(--text-3);padding:20px">Không có tín hiệu phù hợp bộ lọc hiện tại.</td></tr>';
+      $('#fullSigTbody').innerHTML = '<tr><td colspan="15" style="text-align:center;color:var(--text-3);padding:20px">Không có tín hiệu phù hợp bộ lọc hiện tại.</td></tr>';
       return;
     }
     $('#fullSigTbody').innerHTML = filtered.map((r, i) => {
@@ -2657,6 +2956,7 @@
         <td class="down">${fmtP(r.sl, r.sym)}</td>
         <td class="up">${fmtP(r.tp1, r.sym)}</td>
         <td class="up">${fmtP(r.tp2, r.sym)}</td>
+        <td class="up">${fmtP(r.tp3 ?? r.tp2, r.sym)}</td>
         <td>${r.mtfSummary}</td>
         <td>${r.fvgLabel}</td>
         <td>${r.liqLabel}</td>
@@ -2746,7 +3046,10 @@
             { dir: 'up', price: Math.max(...look.map(b => b.h)), shortLbl: 'BSL', kind: 'SH' },
             { dir: 'dn', price: Math.min(...look.map(b => b.l)), shortLbl: 'SSL', kind: 'SL' }
           ] : [];
-          const smartH = computeSmartSlTp(isLong, entry, atr, nearFvg, nearOb, histPools, tf, tf);
+          const hLook = arr.slice(Math.max(0, i - 36), i + 1);
+          const hSwH = hLook.length ? Math.max(...hLook.map(b => b.h)) : entry;
+          const hSwL = hLook.length ? Math.min(...hLook.map(b => b.l)) : entry;
+          const smartH = computeSmartSlTp(isLong, entry, atr, nearFvg, nearOb, histPools, tf, tf, hSwH, hSwL, { allFvgs: detectFVGs(arr.slice(Math.max(0, i - 60), i + 1)), allObs: detectOBs(arr.slice(Math.max(0, i - 60), i + 1), 1.05, 6), swingHigh: hSwH, swingLow: hSwL });
           const sl = smartH.sl;
           const slDist = smartH.slDist;
           const tp1 = smartH.tp1;
@@ -3254,7 +3557,10 @@
         { dir: 'up', price: Math.max(...look.map(b => b.h)), shortLbl: 'BSL', kind: 'SH' },
         { dir: 'dn', price: Math.min(...look.map(b => b.l)), shortLbl: 'SSL', kind: 'SL' }
       ] : [];
-      const smartB = computeSmartSlTp(isLong, entry, atr, nearFvg, nearOb, botPools, tf, tf);
+      const bLook = arr.slice(Math.max(0, i - 36), i + 1);
+      const bSwH = bLook.length ? Math.max(...bLook.map(b => b.h)) : entry;
+      const bSwL = bLook.length ? Math.min(...bLook.map(b => b.l)) : entry;
+      const smartB = computeSmartSlTp(isLong, entry, atr, nearFvg, nearOb, botPools, tf, tf, bSwH, bSwL, { allFvgs: detectFVGs(arr.slice(Math.max(0, i - 60), i + 1)), allObs: detectOBs(arr.slice(Math.max(0, i - 60), i + 1), 1.05, 6), swingHigh: bSwH, swingLow: bSwL });
       const slDist = smartB.slDist;
       const sl = smartB.sl;
       const tp1 = smartB.tp1;
