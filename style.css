@@ -1661,3 +1661,96 @@
     .canvas-zoom-rail { right: 2px; padding: 6px 2px; gap: 4px; }
     .zr-range { width: 20px; height: 120px; }
   }
+
+  /* v3.2 Taller Zoom Rail pulled inward + Unified Bottom History & Nav Strip */
+  .canvas-zoom-rail {
+    right: 78px !important;
+    padding: 9px 4px !important;
+    gap: 6px !important;
+  }
+  .zr-range {
+    height: 210px !important;
+    width: 24px !important;
+  }
+  @media (max-width: 900px) {
+    .canvas-zoom-rail { right: 62px !important; }
+    .zr-range { height: 175px !important; width: 22px !important; }
+  }
+
+  .canvas-bottom-bar {
+    position: absolute;
+    bottom: 5px;
+    left: 8px;
+    right: 74px;
+    z-index: 14;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .canvas-bottom-bar .canvas-sliders {
+    position: static !important;
+    left: auto !important;
+    right: auto !important;
+    bottom: auto !important;
+    flex: 1;
+    min-width: 0;
+    padding: 2px 9px !important;
+  }
+  .canvas-bottom-bar .chart-nav {
+    position: static !important;
+    right: auto !important;
+    bottom: auto !important;
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    flex-shrink: 0;
+  }
+  .canvas-bottom-bar .nav-btn {
+    width: 25px;
+    height: 25px;
+    font-size: 13px;
+    opacity: 0.94;
+  }
+  #app.tv-mode .canvas-bottom-bar,
+  #app.fullscreen-mode .canvas-bottom-bar { display: none !important; }
+  @media (max-width: 900px) {
+    .canvas-bottom-bar { left: 6px; right: 6px; bottom: 5px; gap: 4px; }
+    .canvas-bottom-bar .nav-btn { width: 24px; height: 24px; font-size: 12px; }
+  }
+  .fav-bar { bottom: 38px !important; }
+
+  /* v3.2 Separate H1 / H4 Setup Report Tabs */
+  .setup-report-tabs {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 4px;
+    background: var(--bg-2);
+    padding: 2px;
+    border-radius: 6px;
+    border: 1px solid var(--line);
+    margin-bottom: 6px;
+  }
+  .setup-rep-btn, .sh-setup-btn {
+    height: 25px;
+    font-size: 10px;
+    font-weight: 800;
+    border-radius: 4px;
+    color: var(--text-2);
+    white-space: nowrap;
+    padding: 0 4px;
+  }
+  .setup-rep-btn.active, .sh-setup-btn.active {
+    background: var(--gold);
+    color: #fff;
+  }
+  .bot-setup-sel {
+    height: 21px;
+    padding: 0 4px;
+    border-radius: 5px;
+    background: var(--bg-2);
+    border: 1px solid var(--line-2);
+    color: var(--text);
+    font-size: 9.5px;
+    font-weight: 700;
+    cursor: pointer;
+  }

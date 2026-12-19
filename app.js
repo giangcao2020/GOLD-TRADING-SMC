@@ -82,9 +82,9 @@
     drag: null,
     replay: { active: false, idx: 0, playing: false, timer: null },
     paper: storage.get('t49_paper', { balance: 10000, open: [], hist: [] }),
-    autoPaper: storage.get('t49_autopaper_v31', {
-      PAXGUSDT: { enabled: true, balance: 10000, riskPct: 1, open: null, hist: [], lastBarT: 0 },
-      BTCUSDT:  { enabled: true, balance: 10000, riskPct: 1, open: null, hist: [], lastBarT: 0 }
+    autoPaper: storage.get('t49_autopaper_v32', {
+      PAXGUSDT: { enabled: true, setup: 'h4', balance: 10000, riskPct: 1, open: null, hist: [], lastBarT: 0 },
+      BTCUSDT:  { enabled: true, setup: 'h4', balance: 10000, riskPct: 1, open: null, hist: [], lastBarT: 0 }
     }),
     sigHistory: storage.get('t49_sig_hist_v31', []),
     shFilter: 'all',
@@ -92,6 +92,8 @@
     customBots: storage.get('t49_custom_bots_v30', []),
     sigFilter: 'all',
     entryFilterSide: 'auto',
+    activeSetupReport: 'h4', // 'h1' | 'h4'
+    shSetup: 'h4', // 'h1' | 'h4'
     allSignals: [],
     refreshTimer: null
   };
@@ -1063,6 +1065,112 @@
     if (last > e && e >= ePrev) return 'up';
     if (last < e && e <= ePrev) return 'dn';
     return 'flat';
+  }
+
+
+  // Dedicated SMC D1 / H4 / M15 Setup (exact 6-step workflow & 10-point checklist)
+  function evaluateSmcD1H4M15Setup(sym = state.sym) {
+    const d1 = state.candles[keyOf(sym, '1d')] || [];
+    const h4 = state.candles[keyOf(sym, '4h')] || [];
+    const m15 = state.candles[keyOf(sym, '15m')] || state.candles[keyOf(sym, state.tf)] || [];
+    if (h4.length < 20 && m15.length < 20) return null;
+
+    // 1. D1: Main trend HH/HL vs LH/LL + PDH/PDL
+    const d1Bias = getBias(d1);
+    const d1Struct = detectStructure(d1, Math.min(4, state.cfg?.swingLen || 5));
+    const d1BullOk = d1Bias === 'up' || d1Struct.lastBias === 'up';
+    const d1BearOk = d1Bias === 'dn' || d1Struct.lastBias === 'dn';
+
+    // 2. H4: Structure BOS/CHoCH + Fib 0.618-0.786 (prefer 0.705) + OB/FVG confluence
+    const h4Struct = detectStructure(h4, state.cfg?.swingLen || 5);
+    const h4Fvgs = detectFVGs(h4);
+    const h4Obs = detectOBs(h4, 1.05, 5);
+    const h4Last = h4[h4.length - 1]?.c || m15[m15.length - 1]?.c || 0;
+    const h4Atr = (calcATR(h4, 14).slice(-1)[0]) || h4Last * 0.01;
+    const h4Win = h4.slice(-30);
+    const h4Hi = h4Win.length ? Math.max(...h4Win.map(c => c.h)) : h4Last;
+    const h4Lo = h4Win.length ? Math.min(...h4Win.map(c => c.l)) : h4Last;
+    const h4Rng = Math.max(h4Hi - h4Lo, h4Atr);
+    const fibBuyLo = h4Hi - h4Rng * 0.786, fibBuyHi = h4Hi - h4Rng * 0.618;
+    const fibSellLo = h4Lo + h4Rng * 0.618, fibSellHi = h4Lo + h4Rng * 0.786;
+    const h4FibBuy = h4Last >= fibBuyLo - h4Atr * 0.5 && h4Last <= fibBuyHi + h4Atr * 0.5;
+    const h4FibSell = h4Last >= fibSellLo - h4Atr * 0.5 && h4Last <= fibSellHi + h4Atr * 0.5;
+    const h4BullObFvg = h4Obs.some(o => o.type === 'bull' && h4Last >= o.bot - h4Atr && h4Last <= o.top + h4Atr) ||
+                        h4Fvgs.some(f => f.type === 'bull' && h4Last >= f.origBot - h4Atr && h4Last <= f.origTop + h4Atr);
+    const h4BearObFvg = h4Obs.some(o => o.type === 'bear' && h4Last >= o.bot - h4Atr && h4Last <= o.top + h4Atr) ||
+                        h4Fvgs.some(f => f.type === 'bear' && h4Last >= f.origBot - h4Atr && h4Last <= f.origTop + h4Atr);
+
+    // 3. M15: Sweep + MSS/CHoCH + Displacement + FVG/OB + Retest + R:R >= 2
+    const m15Liq = detectLiquidity(m15, state.cfg?.swingLen || 5);
+    const m15Sweeps = detectLiquiditySweeps(m15, m15Liq, 45);
+    const m15Struct = detectStructure(m15, Math.min(4, state.cfg?.swingLen || 5));
+    const m15Disp = detectDisplacement(m15, 18);
+    const m15Fvgs = detectFVGs(m15);
+    const m15Obs = detectOBs(m15, 1.05, 5);
+    const m15Last = m15[m15.length - 1]?.c || h4Last;
+    const m15Atr = (calcATR(m15, 14).slice(-1)[0]) || m15Last * 0.004;
+
+    const m15BullFvg = m15Fvgs.slice().reverse().find(f => f.type === 'bull');
+    const m15BearFvg = m15Fvgs.slice().reverse().find(f => f.type === 'bear');
+    const m15BullOb = m15Obs.slice().reverse().find(o => o.type === 'bull');
+    const m15BearOb = m15Obs.slice().reverse().find(o => o.type === 'bear');
+    const m15BullMss = Boolean(m15Struct.events.slice(-4).some(e => (e.type === 'choch' || e.isMss || e.tag === 'BOS') && e.dir === 'up'));
+    const m15BearMss = Boolean(m15Struct.events.slice(-4).some(e => (e.type === 'choch' || e.isMss || e.tag === 'BOS') && e.dir === 'dn'));
+    const m15SweepSsl = Boolean(m15Sweeps.recentSsl);
+    const m15SweepBsl = Boolean(m15Sweeps.recentBsl);
+    const m15RetestBuy = Boolean((m15BullFvg && m15Last <= m15BullFvg.origTop + m15Atr * 0.8) || (m15BullOb && m15Last <= m15BullOb.top + m15Atr * 0.8));
+    const m15RetestSell = Boolean((m15BearFvg && m15Last >= m15BearFvg.origBot - m15Atr * 0.8) || (m15BearOb && m15Last >= m15BearOb.bot - m15Atr * 0.8));
+
+    const sigM15 = evaluateSignal(sym, '15m');
+    const rrOk = sigM15 ? (sigM15.rr2 >= 2.0 || sigM15.rr1 >= 1.8) : false;
+
+    const makeChecklist = (isBuy) => [
+      { text: '1. D1 đã xác định xu hướng chính.', ok: isBuy ? d1BullOk : d1BearOk, detail: `D1 ${d1Bias.toUpperCase()} (${d1Struct.lastBias})` },
+      { text: '2. H4 có cấu trúc rõ ràng.', ok: Boolean(h4Struct.lastEvent), detail: h4Struct.lastEvent ? `${h4Struct.lastEvent.tag} ${h4Struct.lastEvent.dir === 'up' ? '↑' : '↓'}` : 'Đang tích luỹ' },
+      { text: '3. Giá về vùng Fibonacci 0.618–0.786 (ưu tiên 0.705).', ok: isBuy ? h4FibBuy : h4FibSell, detail: isBuy ? `${fmtP(fibBuyLo, sym)}–${fmtP(fibBuyHi, sym)}` : `${fmtP(fibSellLo, sym)}–${fmtP(fibSellHi, sym)}` },
+      { text: '4. Có OB hoặc FVG H4 hợp lưu.', ok: isBuy ? h4BullObFvg : h4BearObFvg, detail: (isBuy ? h4BullObFvg : h4BearObFvg) ? 'Đã hợp lưu vùng H4' : 'Chưa trùng vùng' },
+      { text: '5. M15 đã quét thanh khoản (Sweep).', ok: isBuy ? m15SweepSsl : m15SweepBsl, detail: isBuy ? (m15Sweeps.recentSsl?.label || 'Chưa quét SSL') : (m15Sweeps.recentBsl?.label || 'Chưa quét BSL') },
+      { text: '6. M15 đã xác nhận MSS/CHoCH.', ok: isBuy ? m15BullMss : m15BearMss, detail: (isBuy ? m15BullMss : m15BearMss) ? 'Đã phá cấu trúc M15' : 'Chưa phá' },
+      { text: '7. Có FVG hoặc OB M15 tìm Entry.', ok: isBuy ? Boolean(m15BullFvg || m15BullOb) : Boolean(m15BearFvg || m15BearOb), detail: (isBuy ? (m15BullFvg ? 'FVG+' : (m15BullOb ? 'OB+' : 'Chưa có')) : (m15BearFvg ? 'FVG-' : (m15BearOb ? 'OB-' : 'Chưa có'))) },
+      { text: '8. Giá đã retest vùng Entry.', ok: isBuy ? m15RetestBuy : m15RetestSell, detail: (isBuy ? m15RetestBuy : m15RetestSell) ? 'Đang retest vùng' : 'Chờ giá hồi' },
+      { text: '9. Đã xác định SL & TP (BSL/SSL).', ok: Boolean(sigM15), detail: sigM15 ? `SL ${fmtP(sigM15.sl, sym)} · TP ${fmtP(sigM15.tp1, sym)}` : '—' },
+      { text: '10. Risk/Reward đạt tối thiểu 1:2.', ok: rrOk, detail: sigM15 ? `TP1 ${sigM15.rr1.toFixed(1)}R · TP2 ${sigM15.rr2.toFixed(1)}R` : '—' }
+    ];
+
+    const buyChecks = makeChecklist(true);
+    const sellChecks = makeChecklist(false);
+    const buyPct = Math.round((buyChecks.filter(x => x.ok).length / 10) * 100);
+    const sellPct = Math.round((sellChecks.filter(x => x.ok).length / 10) * 100);
+    const bestSide = sellPct > buyPct ? 'short' : 'long';
+
+    const btLong = calcHistoricalAccuracy(h4.length >= 70 ? h4 : m15, 'long');
+    const btShort = calcHistoricalAccuracy(h4.length >= 70 ? h4 : m15, 'short');
+
+    const buyCriteria = [
+      { key: 'd1', label: 'D1 Xu hướng', buyText: 'HH/HL Tăng', sellText: 'LH/LL Giảm', ok: d1BullOk },
+      { key: 'h4f', label: 'H4 Fib 0.618–0.786', buyText: 'Vùng Discount', sellText: 'Vùng Premium', ok: h4FibBuy },
+      { key: 'h4z', label: 'H4 OB/FVG', buyText: 'Bullish Zone', sellText: 'Bearish Zone', ok: h4BullObFvg },
+      { key: 'liq', label: 'M15 Sweep', buyText: 'Quét SSL', sellText: 'Quét BSL', ok: m15SweepSsl },
+      { key: 'mss', label: 'M15 MSS/CHoCH', buyText: 'Bullish MSS', sellText: 'Bearish MSS', ok: m15BullMss },
+      { key: 'disp', label: 'M15 Displacement', buyText: 'Tăng mạnh', sellText: 'Giảm mạnh', ok: m15Disp.bull },
+      { key: 'ret', label: 'M15 Retest', buyText: 'FVG/OB+', sellText: 'FVG/OB-', ok: m15RetestBuy }
+    ];
+    const sellCriteria = [
+      { key: 'd1', label: 'D1 Xu hướng', buyText: 'HH/HL Tăng', sellText: 'LH/LL Giảm', ok: d1BearOk },
+      { key: 'h4f', label: 'H4 Fib 0.618–0.786', buyText: 'Vùng Discount', sellText: 'Vùng Premium', ok: h4FibSell },
+      { key: 'h4z', label: 'H4 OB/FVG', buyText: 'Bullish Zone', sellText: 'Bearish Zone', ok: h4BearObFvg },
+      { key: 'liq', label: 'M15 Sweep', buyText: 'Quét SSL', sellText: 'Quét BSL', ok: m15SweepBsl },
+      { key: 'mss', label: 'M15 MSS/CHoCH', buyText: 'Bullish MSS', sellText: 'Bearish MSS', ok: m15BearMss },
+      { key: 'disp', label: 'M15 Displacement', buyText: 'Tăng mạnh', sellText: 'Giảm mạnh', ok: m15Disp.bear },
+      { key: 'ret', label: 'M15 Retest', buyText: 'FVG/OB+', sellText: 'FVG/OB-', ok: m15RetestSell }
+    ];
+
+    return {
+      sym, bestSide, buyPct, sellPct,
+      buyCriteria, sellCriteria,
+      buySteps: buyChecks, sellSteps: sellChecks,
+      btLong, btShort
+    };
   }
 
   // Smart SMC SL/TP: SL dưới/trên 50% FVG hoặc OB đến ngoài biên theo ATR; TP1/TP2 đo theo khoảng cách SL
@@ -2168,12 +2276,16 @@
   }
 
   function renderSmcEntryFilter() {
-    const flt = evaluateSmcEntryFilter(state.sym);
+    const isH4 = state.activeSetupReport === 'h4';
+    const flt = isH4 ? evaluateSmcD1H4M15Setup(state.sym) : evaluateSmcEntryFilter(state.sym);
     const badge = $('#smcAccBadge');
     const sumBox = $('#smcFilterSummary');
     const mxBox = $('#smcMatrixBox');
     const stBox = $('#smcStepsBox');
+    const titleEl = $('#smcFilterTitle');
     if (!flt || !badge || !sumBox || !mxBox || !stBox) return;
+    if (titleEl) titleEl.textContent = isH4 ? 'Báo cáo SMC H4 (D1 → H4 → M15)' : 'Báo cáo SMC H1 (H1 → M15 → M5)';
+    $$('.setup-rep-btn').forEach(b => b.classList.toggle('active', b.dataset.srep === state.activeSetupReport));
 
     const viewSide = state.entryFilterSide === 'auto' ? flt.bestSide : state.entryFilterSide;
     const isBuy = viewSide === 'long';
@@ -2218,22 +2330,30 @@
     `;
     mxBox.innerHTML = matrixHtml;
 
-    stBox.innerHTML = `<div class="liq-cat-title">Điều kiện ${isBuy ? 'BUY' : 'SELL'} (H1 → M15 → M5)</div><div class="smc-steps">` +
+    stBox.innerHTML = `<div class="liq-cat-title">${isH4 ? 'Checklist 10 bước' : 'Điều kiện'} ${isBuy ? 'BUY' : 'SELL'} (${isH4 ? 'D1 → H4 → M15' : 'H1 → M15 → M5'})</div><div class="smc-steps">` +
       steps.map((s, idx) => `<div class="smc-step-row ${s.ok ? 'ok' : 'no'}">
-        <span>${idx + 1}. ${s.text}<small>${s.detail}</small></span>
+        <span>${isH4 ? s.text : `${idx + 1}. ${s.text}`}<small>${s.detail}</small></span>
         <span class="${s.ok ? 'chk-ok' : 'chk-no'}">${s.ok ? '✓' : '×'}</span>
       </div>`).join('') + `</div>`;
 
-    // Sync compact matrix inside Signal Modal if open
+    // Sync compact matrix inside Signal Modal (kept strictly separated by H1 vs H4 report)
     const modalWrap = $('#modalSmcFilterWrap');
     if (modalWrap) {
       modalWrap.innerHTML = `<div class="card" style="margin:0">
         <div class="card-hd">
-          <span>Bộ lọc tín hiệu H1→M15→M5 · ${symMeta().label}</span>
+          <span>${isH4 ? 'Báo cáo H4 (D1→H4→M15)' : 'Báo cáo H1 (H1→M15→M5)'} · ${symMeta().label}</span>
           <span class="acc-pill ${accCls}">BUY ${flt.buyPct}% · SELL ${flt.sellPct}%</span>
+        </div>
+        <div class="setup-report-tabs" style="margin-bottom:6px">
+          <button class="setup-rep-btn ${!isH4 ? 'active' : ''}" data-mrep="h1">Báo cáo H1 (H1→M15→M5)</button>
+          <button class="setup-rep-btn ${isH4 ? 'active' : ''}" data-mrep="h4">Báo cáo H4 (D1→H4→M15)</button>
         </div>
         ${matrixHtml}
       </div>`;
+      $$('[data-mrep]').forEach(b => b.addEventListener('click', () => {
+        state.activeSetupReport = b.dataset.mrep;
+        renderSmcEntryFilter();
+      }));
     }
   }
 
@@ -2382,15 +2502,16 @@
 
 
   // ==================== SIGNAL HISTORY (100 GẦN NHẤT) ====================
-  function buildRecentSignalHistoryForSym(sym, limit = 100) {
+  function buildRecentSignalHistoryForSym(sym, limit = 100, setup = 'h4') {
     const items = [];
-    // 1. Live logged signals for this specific symbol only
+    const tfs = setup === 'h1' ? ['5m', '15m', '1h'] : ['15m', '4h', '1d'];
+    // 1. Live logged signals for this specific symbol & setup
     for (const s of (state.sigHistory || [])) {
-      if (s.sym === sym) items.push({ ...s });
+      if (s.sym === sym && (!s.setup || s.setup === setup)) items.push({ ...s });
     }
 
-    // 2. Backfill from loaded historical candles for this specific symbol only
-    for (const tf of ['15m', '1h', '4h']) {
+    // 2. Backfill from loaded historical candles for this specific symbol & setup
+    for (const tf of tfs) {
         const arr = state.candles[keyOf(sym, tf)] || [];
         if (arr.length < 65) continue;
         const atrArr = calcATR(arr, 14);
@@ -2520,8 +2641,9 @@
 
     updateLiveSignalHistoryOutcomes();
     // Compute Winrate individually for each symbol tab
+    $$('.sh-setup-btn').forEach(b => b.classList.toggle('active', b.dataset.shsetup === state.shSetup));
     const calcWr = (symId) => {
-      const list = buildRecentSignalHistoryForSym(symId, 100);
+      const list = buildRecentSignalHistoryForSym(symId, 100, state.shSetup);
       const w = list.filter(x => x.status === 'win').length;
       const l = list.filter(x => x.status === 'loss').length;
       const cl = w + l;
@@ -2587,7 +2709,7 @@
       }
     }
   }
-  function saveAutoBots() { storage.set('t49_autopaper_v31', state.autoPaper); }
+  function saveAutoBots() { storage.set('t49_autopaper_v32', state.autoPaper); }
 
   function closeAutoBotOrder(sym, closePrice, reasonTag) {
     ensureAutoBots();
@@ -2696,8 +2818,12 @@
         <div class="bot-hd">
           <div class="bot-title">${title}</div>
           <div class="bot-actions">
+            <select class="bot-setup-sel" data-bot-setup="${sym}" title="Chọn Setup cho Bot">
+              <option value="h4" ${(bot.setup || 'h4') === 'h4' ? 'selected' : ''}>D1/H4/M15</option>
+              <option value="h1" ${bot.setup === 'h1' ? 'selected' : ''}>H1/M15/M5</option>
+            </select>
             <button class="bot-toggle ${bot.enabled ? 'on' : ''}" data-bot-toggle="${sym}">${bot.enabled ? '● BẬT' : 'TẮT'}</button>
-            <button class="btn-sec" style="height:21px;font-size:9.5px;padding:0 6px" data-bot-scan="${sym}" data-bottf="15m" title="Quét tín hiệu quá khứ">Quét</button>
+            <button class="btn-sec" style="height:21px;font-size:9.5px;padding:0 6px" data-bot-scan="${sym}" data-bottf="${bot.setup === 'h1' ? '15m' : '4h'}" title="Quét tín hiệu quá khứ">Quét</button>
             <button class="btn-sec" style="height:21px;font-size:9.5px;padding:0 6px" data-bot-reset="${sym}" title="Đặt lại $10k">↺</button>
           </div>
         </div>
@@ -2711,6 +2837,15 @@
       </div>`;
     }).join('');
 
+    $$('[data-bot-setup]').forEach(sel => sel.addEventListener('change', (e) => {
+      const sym = sel.dataset.botSetup;
+      const newSetup = e.target.value;
+      state.autoPaper[sym].setup = newSetup;
+      const scanTf = newSetup === 'h1' ? '15m' : '4h';
+      runBotBacktestPast(state.autoPaper[sym], sym, scanTf, [1,2,3,4,5], 7, 23, state.autoPaper[sym].riskPct || 1);
+      saveAutoBots();
+      renderAutoBots();
+    }));
     $$('[data-bot-toggle]').forEach(b => b.addEventListener('click', () => {
       const sym = b.dataset.botToggle;
       state.autoPaper[sym].enabled = !state.autoPaper[sym].enabled;
@@ -3315,6 +3450,14 @@
     state.shSym = b.dataset.shsym;
     renderSignalHistoryCard();
   }));
+  $$('.setup-rep-btn').forEach(b => b.addEventListener('click', () => {
+    state.activeSetupReport = b.dataset.srep;
+    renderSmcEntryFilter();
+  }));
+  $$('.sh-setup-btn').forEach(b => b.addEventListener('click', () => {
+    state.shSetup = b.dataset.shsetup;
+    renderSignalHistoryCard();
+  }));
   if ($('#topTfSelect')) $('#topTfSelect').addEventListener('change', (e) => switchTf(e.target.value));
   if ($('#canvasTfSelect')) $('#canvasTfSelect').addEventListener('change', (e) => switchTf(e.target.value));
   if ($('#rngZoom')) $('#rngZoom').addEventListener('input', (e) => {
@@ -3338,6 +3481,7 @@
   if ($('#btnAddCustomBot')) $('#btnAddCustomBot').addEventListener('click', async () => {
     const sym = $('#nbSym').value;
     const tf = $('#nbTf').value;
+    const setup = ($('#nbSetup') && $('#nbSetup').value) || 'h4';
     const startHr = Math.max(0, Math.min(23, +$('#nbStartHr').value || 0));
     const endHr = Math.max(0, Math.min(23, +$('#nbEndHr').value || 23));
     const riskPct = Math.max(0.1, Math.min(10, +$('#nbRisk').value || 1));
@@ -3347,7 +3491,7 @@
     if (!state.candles[keyOf(sym, tf)] || state.candles[keyOf(sym, tf)].length < 65) {
       await fetchKlines(sym, tf, 1000);
     }
-    const cb = { id: uid(), name, sym, tf, days, startHr, endHr, riskPct, enabled: true, balance: 10000, hist: [] };
+    const cb = { id: uid(), name, sym, tf, setup, days, startHr, endHr, riskPct, enabled: true, balance: 10000, hist: [] };
     runBotBacktestPast(cb, sym, tf, days, startHr, endHr, riskPct);
     state.customBots.unshift(cb);
     storage.set('t49_custom_bots_v30', state.customBots);

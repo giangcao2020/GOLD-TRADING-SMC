@@ -4,7 +4,7 @@
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
 <title>49Trading Pro v3.0 — SMC (All TF · 1000 Nến · Auto Bot Lịch Tuần)</title>
-<link rel="stylesheet" href="style.css?v=31" />
+<link rel="stylesheet" href="style.css?v=32" />
 </head>
 <body>
 <div id="app" class="hide-draw-bar">
@@ -12,7 +12,7 @@
   <header class="topbar">
     <div class="brand">
       <div class="brand-badge">49</div>
-      <span>49Trading</span><span style="font-size:9.5px;font-weight:700;color:var(--gold);background:var(--gold-soft);padding:1px 5px;border-radius:4px">v3.1</span>
+      <span>49Trading</span><span style="font-size:9.5px;font-weight:700;color:var(--gold);background:var(--gold-soft);padding:1px 5px;border-radius:4px">v3.2</span>
     </div>
     <div class="sep"></div>
 
@@ -198,19 +198,20 @@
       <b id="lblZoomVal" class="zr-val mono">110</b>
     </div>
 
-    <div class="canvas-sliders" id="canvasSliders" aria-label="Thanh cuộn lịch sử nến">
-      <label class="cs-item">
-        <span>↔ Lịch sử</span>
-        <input type="range" id="rngPan" min="0" max="900" value="900" step="1" title="Cuộn lịch sử nến" />
-      </label>
-    </div>
-
-    <div class="chart-nav">
-      <button class="nav-btn" id="navZoomOut" title="Thu nhỏ">−</button>
-      <button class="nav-btn" id="navZoomIn" title="Phóng to">+</button>
-      <button class="nav-btn" id="navLeft" title="Lùi về trước">‹</button>
-      <button class="nav-btn" id="navRight" title="Tiến về sau">›</button>
-      <button class="nav-btn" id="navReset" title="Đưa về nến mới nhất"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg></button>
+    <div class="canvas-bottom-bar" id="canvasBottomBar">
+      <div class="canvas-sliders" id="canvasSliders" aria-label="Thanh cuộn lịch sử nến">
+        <label class="cs-item">
+          <span>↔</span>
+          <input type="range" id="rngPan" min="0" max="900" value="900" step="1" title="Cuộn lịch sử nến" />
+        </label>
+      </div>
+      <div class="chart-nav">
+        <button class="nav-btn" id="navZoomOut" title="Thu nhỏ">−</button>
+        <button class="nav-btn" id="navZoomIn" title="Phóng to">+</button>
+        <button class="nav-btn" id="navLeft" title="Lùi về trước">‹</button>
+        <button class="nav-btn" id="navRight" title="Tiến về sau">›</button>
+        <button class="nav-btn" id="navReset" title="Đưa về nến mới nhất"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg></button>
+      </div>
     </div>
 
     <div class="fav-bar" id="favBar">
@@ -243,8 +244,12 @@
 
         <div class="card" id="smcEntryFilterCard">
           <div class="card-hd">
-            <span>Bộ lọc tín hiệu vào lệnh (H1→M15→M5)</span>
+            <span id="smcFilterTitle">Báo cáo SMC</span>
             <span id="smcAccBadge" class="acc-pill">--%</span>
+          </div>
+          <div class="setup-report-tabs">
+            <button class="setup-rep-btn" data-srep="h1">Báo cáo H1 (H1→M15→M5)</button>
+            <button class="setup-rep-btn active" data-srep="h4">Báo cáo H4 (D1→H4→M15)</button>
           </div>
           <div id="smcFilterSummary"></div>
           <div class="flt-side-tabs">
@@ -306,6 +311,10 @@
           <div class="card-hd">
             <span>Tín hiệu gợi ý (100/mã riêng)</span>
             <span id="shWinBadge" class="acc-pill">--% WR</span>
+          </div>
+          <div class="setup-report-tabs" style="margin-bottom:5px">
+            <button class="sh-setup-btn" data-shsetup="h1">Setup H1 (M15/M5)</button>
+            <button class="sh-setup-btn active" data-shsetup="h4">Setup H4 (D1/H4/M15)</button>
           </div>
           <div class="sh-sym-tabs" id="shSymTabs">
             <button class="sh-sym-btn active" data-shsym="PAXGUSDT">XAUUSD<small id="wrSymXau">--%</small></button>
@@ -369,6 +378,13 @@
             <div class="field"><label>Từ giờ (UTC+7)</label><input id="nbStartHr" type="number" min="0" max="23" value="7" /></div>
             <div class="field"><label>Đến giờ (UTC+7)</label><input id="nbEndHr" type="number" min="0" max="23" value="23" /></div>
             <div class="field"><label>Rủi ro / lệnh (%)</label><input id="nbRisk" type="number" min="0.1" max="10" step="0.25" value="1" /></div>
+            <div class="field">
+              <label>Setup giao dịch</label>
+              <select id="nbSetup">
+                <option value="h4" selected>D1 → H4 → M15</option>
+                <option value="h1">H1 → M15 → M5</option>
+              </select>
+            </div>
             <div class="field"><label>Tên Bot (tuỳ chọn)</label><input id="nbName" type="text" placeholder="Bot Phiên Âu..." /></div>
           </div>
           <div class="field" style="margin-bottom:7px">
@@ -608,6 +624,6 @@
 
 <div id="toast"></div>
 
-<script src="app.js?v=31"></script>
+<script src="app.js?v=32"></script>
 </body>
 </html>
