@@ -36,6 +36,7 @@
     { id: 'liq', name: 'Thanh khoản (4 nhóm)', desc: 'EQH/EQL, PDH/PDL, Swing H/L, Asia H/L', color: '#f97316' },
     { id: 'chartpat', name: 'Mô hình giá (VĐV · Cốc · 2 Đỉnh/Đáy)', desc: 'Vai-Đầu-Vai, Cốc & Tay Cầm, 2/3 Đỉnh Đáy, Tam giác, Cái nêm', color: '#06b6d4' },
     { id: 'reversal', name: 'Nến đảo chiều (Rejection)', desc: 'Pin Bar, Hammer, Shooting Star, Doji, Dragonfly/Gravestone', color: '#e11d48' },
+    { id: 'keylevel', name: 'Key Level (Vùng Phản Ứng SMC)', desc: 'Vẽ biên Cung/Cầu, PDH/PDL, FVG Sweep, EQL & Breaker Block trên Canvas', color: '#eab308', on: true },
     { id: 'dailybias', name: 'Bias Daily (Xu hướng ngày)', desc: 'Xác định hướng D1, đường Daily Open, PDH/PDL & nhãn Bias', color: '#7c3aed' },
     { id: 'ema20', name: 'EMA 20', desc: 'Trung bình luỹ thừa nhanh', color: '#2563eb' },
     { id: 'ema50', name: 'EMA 50', desc: 'Xu hướng trung hạn SMC', color: '#d19c22' },
@@ -2572,6 +2573,40 @@
       return true;
     };
 
+    // V4.7: Vẽ chỉ báo Key Level (Cung/Cầu, PDH/PDL, FVG Sweep, EQL, Breaker Block) & tô sáng vùng đang phản ứng
+    if (state.indicators.keylevel) {
+      const klZones = getKeyLevelsForSym(state.sym || 'PAXGUSDT');
+      const curPx = state.ticker[state.sym]?.price || (arr[arr.length - 1]?.c) || 0;
+      const klTol = state.sym === 'PAXGUSDT' ? 2.5 : Math.max(10, curPx * 0.0025);
+      for (const z of klZones) {
+        if (z.hi < b.minP || z.lo > b.maxP) continue;
+        const yTop = yOf(z.hi), yBot = yOf(z.lo);
+        const hBand = Math.max(3, Math.abs(yBot - yTop));
+        const isReact = curPx >= z.lo - klTol && curPx <= z.hi + klTol;
+        const fill = z.type === 'sell'
+          ? (isReact ? 'rgba(239,68,68,0.22)' : 'rgba(239,68,68,0.09)')
+          : (z.type === 'buy'
+            ? (isReact ? 'rgba(16,185,129,0.22)' : 'rgba(16,185,129,0.09)')
+            : (isReact ? 'rgba(234,179,8,0.22)' : 'rgba(234,179,8,0.10)'));
+        const stroke = isReact ? '#eab308' : (z.type === 'sell' ? 'rgba(239,68,68,0.55)' : (z.type === 'buy' ? 'rgba(16,185,129,0.55)' : 'rgba(234,179,8,0.55)'));
+        ctx.fillStyle = fill;
+        ctx.fillRect(PAD.left, Math.min(yTop, yBot), layout.plotW, hBand);
+        ctx.strokeStyle = stroke;
+        ctx.lineWidth = isReact ? 1.5 : 1;
+        ctx.setLineDash(z.type === 'liq' ? [4, 3] : (isReact ? [] : [6, 3]));
+        ctx.beginPath(); ctx.moveTo(PAD.left, yOf((z.lo + z.hi) / 2)); ctx.lineTo(PAD.left + layout.plotW, yOf((z.lo + z.hi) / 2)); ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.lineWidth = 1;
+        const lblY = Math.min(yTop, yBot) - 2;
+        if (_canDrawLbl(lblY)) {
+          ctx.fillStyle = isReact ? '#facc15' : (z.type === 'sell' ? '#f87171' : (z.type === 'buy' ? '#34d399' : '#eab308'));
+          ctx.font = 'bold 9px sans-serif';
+          ctx.textAlign = 'left';
+          ctx.fillText(`${isReact ? '● ' : ''}${z.short} (${fmtP(z.lo)}–${fmtP(z.hi)})`, PAD.left + 6, Math.max(PAD.top + 10, lblY));
+        }
+      }
+    }
+
     // Auto FVG (co theo râu nến: phần đã lấp tô xám, phần còn lại giữ màu) & IFVG
     if (state.indicators.fvg || state.indicators.ifvg) {
       const { fvgs, ifvgs } = detectFVGsAndIFVGs(arr);
@@ -5025,20 +5060,19 @@
     if (c.session && /KZ|London|NY/i.test(c.session)) sc += 10;
     const rrVal = Math.min(4.0, Math.max(0.8, Number(c.rr2 || c.rr1 || c.rr || 1.2)));
     sc += rrVal * 5;
-    if (c.setup === 'h1') sc += 8;
-    else if (c.setup === 'h4') sc += (c.sym === 'PAXGUSDT' ? 6 : 5);
-    else if (c.setup === 'm5_h1') sc += (c.ictTag ? 8 : 4);
+    if (c.setup === 'h4') sc += 18; // V4.7: Ưu tiên mạnh H4 (M15·ATR H4) nếu cùng sóng với H1
+    else if (c.setup === 'm5_h1') sc += (c.ictTag ? 6 : 2); // H1 (M5·ATR H1)
     if (c.source === 'live') sc += 6;
     return Math.min(99, Math.round(sc));
   }
 
   function buildIntradaySignalsForSym(sym, limit = 100) {
-    const h2 = buildRecentSignalHistoryForSym(sym, 100, 'h1').filter(x => x.status !== 'expired');
+    // V4.7: Bỏ hoàn toàn Setup H2 — Intraday chỉ gộp H4 (M15·ATR H4) & H1 (M5·ATR H1), ưu tiên H4 nếu cùng sóng
     const h4 = buildRecentSignalHistoryForSym(sym, 100, 'h4').filter(x => x.status !== 'expired');
     const m5 = buildRecentSignalHistoryForSym(sym, 100, 'm5_h1').filter(x => x.status !== 'expired');
-    const pool = [...h2, ...h4, ...m5].map(x => ({
+    const pool = [...h4, ...m5].map(x => ({
       ...x,
-      srcSetupLbl: x.setup === 'm5_h1' ? 'M5·H1' : (x.setup === 'h1' ? 'H2' : 'H4'),
+      srcSetupLbl: x.setup === 'm5_h1' ? 'H1 (M5)' : 'H4 (M15)',
       intradayScore: scoreIntradayCandidate(x)
     }));
     // Gom các lệnh trùng cửa sổ 6 giờ và CHỈ GIỮ 1 lệnh có xác suất lợi nhuận cao nhất
@@ -5091,7 +5125,7 @@
     badge.textContent = closed > 0 ? `${symMeta(state.shSym).label} ${wr}% WR` : '--% WR';
 
     const tpr = calcTpRates(all);
-    const atrUseLbl = state.shSetup === 'intraday' ? 'Intraday (H2 + H4 + M5·ATR H1 · ICT/SMC)' : (state.shSetup === 'm5_h1' ? 'ATR H1 · ICT/SMC' : (state.shSetup === 'h1' ? 'ATR H2' : 'ATR H4'));
+    const atrUseLbl = state.shSetup === 'intraday' ? 'Intraday (H4 ưu tiên + H1 · không gồm H2)' : (state.shSetup === 'm5_h1' ? 'ATR H1 · ICT/SMC' : (state.shSetup === 'h1' ? 'ATR H2' : 'ATR H4'));
     sumBox.innerHTML = `
       <div class="sh-stats">
         <div class="sh-stat"><span>Tổng</span><b>${all.length}</b></div>
@@ -5494,7 +5528,90 @@
   }
 
 
-  // ==================== V4.6 PHỤ TRỢ: SMC KEY-LEVEL REVERSAL (AE TRADING) ====================
+
+  // ==================== V4.7: KEY LEVEL ENGINE (CANVAS + PHẢN ỨNG + NẾN XÁC NHẬN M15/M5) ====================
+  function getKeyLevelsForSym(sym) {
+    const isXau = sym === 'PAXGUSDT';
+    const cur = state.ticker[sym]?.price || ((state.candles[keyOf(sym, '15m')] || []).slice(-1)[0]?.c) || 0;
+    if (isXau) {
+      return [
+        { type: 'sell', name: 'BÁN · Đỉnh hôm trước & Cung gần', short: 'KL BÁN 1', lo: 3707, hi: 3710, sl: 3728, note: 'Chờ từ chối giảm (Rejection)' },
+        { type: 'sell', name: 'BÁN · FVG phía trên (sau Sweep)', short: 'KL BÁN 2 (FVG)', lo: 3752, hi: 3756, sl: 3768, note: 'Quét đỉnh + từ chối trong FVG' },
+        { type: 'sell', name: 'BÁN · Bearish Breaker Block', short: 'KL BÁN 3 (BRK)', lo: 3785, hi: 3790, sl: 3802, note: 'Khối phá xu hướng giảm' },
+        { type: 'buy',  name: 'MUA · Vùng cầu gần nhất', short: 'KL MUA 1', lo: 3625, hi: 3630, sl: 3610, note: 'Phản ứng tăng điều chỉnh' },
+        { type: 'liq',  name: 'THANH KHOẢN · Equal Lows (EQL)', short: 'EQL TK', lo: 3613, hi: 3615, sl: null, note: 'Đáy bằng nhau — mục tiêu quét' },
+        { type: 'buy',  name: 'MUA · Cầu sâu (sau Sweep EQL)', short: 'KL MUA 2 (SWP)', lo: 3584, hi: 3588, sl: 3575, note: 'Chờ quét EQL rồi đảo chiều' }
+      ];
+    }
+    const h4 = state.candles[keyOf(sym, '4h')] || [];
+    if (h4.length < 30 || !cur) return [];
+    const win = h4.slice(-40);
+    const hi = Math.max(...win.map(b => b.h));
+    const lo = Math.min(...win.map(b => b.l));
+    const atr4 = calcATR(h4, 14).slice(-1)[0] || (cur * 0.015);
+    const r1 = hi * 0.992, r2 = hi, r3 = hi + atr4 * 0.8;
+    const s1 = lo * 1.008, s2 = lo, s3 = lo - atr4 * 0.8;
+    return [
+      { type: 'sell', name: 'BÁN · Cung H4 gần', short: 'KL BÁN 1', lo: r1 - atr4 * 0.15, hi: r1 + atr4 * 0.15, sl: r1 + atr4 * 0.7, note: 'Từ chối giảm' },
+      { type: 'sell', name: 'BÁN · FVG / Đỉnh H4 (Sweep)', short: 'KL BÁN 2', lo: r2 - atr4 * 0.15, hi: r2 + atr4 * 0.15, sl: r2 + atr4 * 0.7, note: 'Quét đỉnh + FVG' },
+      { type: 'sell', name: 'BÁN · Breaker Block trên', short: 'KL BÁN 3', lo: r3 - atr4 * 0.15, hi: r3 + atr4 * 0.15, sl: r3 + atr4 * 0.7, note: 'Từ chối tại Breaker' },
+      { type: 'buy',  name: 'MUA · Cầu H4 gần', short: 'KL MUA 1', lo: s1 - atr4 * 0.15, hi: s1 + atr4 * 0.15, sl: s1 - atr4 * 0.7, note: 'Phản ứng tăng' },
+      { type: 'liq',  name: 'THANH KHOẢN · Equal Lows', short: 'EQL TK', lo: s2 - atr4 * 0.1, hi: s2 + atr4 * 0.1, sl: null, note: 'Mục tiêu quét đáy' },
+      { type: 'buy',  name: 'MUA · Cầu sâu (sau Sweep)', short: 'KL MUA 2', lo: s3 - atr4 * 0.15, hi: s3 + atr4 * 0.15, sl: s3 - atr4 * 0.7, note: 'Đảo chiều sau Sweep' }
+    ];
+  }
+
+  // Phân tích cách giá đang phản ứng + bắt nến đảo chiều xác nhận (M15 chuẩn, M5 bắt buộc có lực đẩy mạnh!)
+  function analyzeKeyLevelReaction(sym, z) {
+    const isSell = z.type === 'sell';
+    const isBuy = z.type === 'buy';
+    const checkTf = (tf, requireStrongPush) => {
+      const arr = state.candles[keyOf(sym, tf)] || [];
+      if (arr.length < 20) return null;
+      const bar = arr[arr.length - 1], prev = arr[arr.length - 2];
+      const atr = calcATR(arr.slice(-22), 14).slice(-1)[0] || Math.max(1e-6, (bar.h - bar.l) * 1.1);
+      const rng = Math.max(1e-6, bar.h - bar.l);
+      const body = Math.abs(bar.c - bar.o);
+      const uw = (bar.h - Math.max(bar.o, bar.c)) / rng;
+      const lw = (Math.min(bar.o, bar.c) - bar.l) / rng;
+      const strongPush = body >= atr * 0.90 && (body / rng) >= 0.60;
+      // Kiểm tra breakout xuyên hẳn qua vùng (bỏ qua đảo chiều)
+      if (isSell && bar.c > z.hi + atr * 0.25 && body / rng >= 0.62) {
+        return { kind: 'breakout', tf: TF_LBL[tf] || tf, candle: 'Breakout thân đặc', prob: 0, comment: `Nến ${TF_LBL[tf]} đóng xuyên hẳn lên trên vùng → không bắt đỉnh.` };
+      }
+      if (isBuy && bar.c < z.lo - atr * 0.25 && body / rng >= 0.62) {
+        return { kind: 'breakout', tf: TF_LBL[tf] || tf, candle: 'Breakout thân đặc', prob: 0, comment: `Nến ${TF_LBL[tf]} đóng xuyên hẳn xuống dưới vùng → không bắt đáy.` };
+      }
+      // Mẫu nến xác nhận từ chối / đảo chiều
+      let candle = '', prob = 0;
+      if (isSell) {
+        if (bar.h >= z.lo && bar.c < z.hi && uw >= 0.50) { candle = 'Pin Bar Giảm'; prob = 72; }
+        else if (bar.c < bar.o && prev.c > prev.o && bar.c <= prev.o && body >= atr * 0.65) { candle = 'Engulfing Giảm'; prob = 78; }
+        else if (bar.h > prev.h && bar.c < bar.o && body / rng >= 0.58) { candle = 'Sweep + Displacement'; prob = 82; }
+        else if (bar.c < bar.o && prev.c > prev.o && bar.c <= (prev.o + prev.c) / 2) { candle = '2-Bar Reversal Giảm'; prob = 65; }
+      } else if (isBuy) {
+        if (bar.l <= z.hi && bar.c > z.lo && lw >= 0.50) { candle = 'Pin Bar Tăng'; prob = 72; }
+        else if (bar.c > bar.o && prev.c < prev.o && bar.c >= prev.o && body >= atr * 0.65) { candle = 'Engulfing Tăng'; prob = 78; }
+        else if (bar.l < prev.l && bar.c > bar.o && body / rng >= 0.58) { candle = 'Sweep + Displacement'; prob = 82; }
+        else if (bar.c > bar.o && prev.c < prev.o && bar.c >= (prev.o + prev.c) / 2) { candle = '2-Bar Reversal Tăng'; prob = 65; }
+      }
+      if (!candle) {
+        return { kind: 'wait', tf: TF_LBL[tf] || tf, candle: '', prob: 0, comment: `Giá đang chạm vùng trên ${TF_LBL[tf]} nhưng chưa có nến từ chối rõ lực (chờ xác nhận).` };
+      }
+      if (requireStrongPush && !strongPush) {
+        return { kind: 'wait', tf: TF_LBL[tf] || tf, candle: `${candle} (chưa đủ lực)`, prob: Math.max(40, prob - 22), comment: `M5 có ${candle} nhưng thiếu lực đẩy mạnh (body ≥ 0.9 ATR & ≥ 60% biên độ) — chưa xác nhận.` };
+      }
+      if (strongPush) prob = Math.min(92, prob + 6);
+      const dirTxt = isSell ? 'từ chối giảm' : 'phản ứng tăng';
+      return { kind: 'confirmed', tf: TF_LBL[tf] || tf, candle, prob, comment: `${TF_LBL[tf]} xác nhận ${dirTxt} rõ tại biên vùng${strongPush ? ' kèm lực đẩy mạnh' : ''}.` };
+    };
+    const r15 = checkTf('15m', false);
+    if (r15 && (r15.kind === 'confirmed' || r15.kind === 'breakout')) return r15;
+    const r5 = checkTf('5m', true); // M5 bắt buộc có lực đẩy mạnh xác nhận kèm theo
+    if (r5 && (r5.kind === 'confirmed' || r5.kind === 'breakout')) return r5;
+    return r15 || r5 || { kind: 'wait', tf: 'M15', candle: '', prob: 0, comment: 'Đang theo dõi phản ứng giá tại biên vùng.' };
+  }
+
   function renderAeKeyLevelsCard() {
     const box = $('#aeKeyLevelsBody');
     const badge = $('#aeKlBadge');
@@ -5502,31 +5619,7 @@
     const sym = state.sym || 'PAXGUSDT';
     const cur = state.ticker[sym]?.price || ((state.candles[keyOf(sym, '15m')] || []).slice(-1)[0]?.c) || 0;
     const isXau = sym === 'PAXGUSDT';
-    const zones = isXau ? [
-      { type: 'sell', name: 'BÁN · Đỉnh hôm trước & Cung gần', lo: 3707, hi: 3710, sl: 3728, note: 'Chờ từ chối giảm (Rejection)' },
-      { type: 'sell', name: 'BÁN · FVG phía trên (sau Sweep)', lo: 3752, hi: 3756, sl: 3768, note: 'Quét đỉnh + từ chối trong FVG' },
-      { type: 'sell', name: 'BÁN · Bearish Breaker Block', lo: 3785, hi: 3790, sl: 3802, note: 'Khối phá xu hướng giảm' },
-      { type: 'buy',  name: 'MUA · Vùng cầu gần nhất', lo: 3625, hi: 3630, sl: 3610, note: 'Phản ứng tăng điều chỉnh' },
-      { type: 'liq',  name: 'THANH KHOẢN · Equal Lows (EQL)', lo: 3613, hi: 3615, sl: null, note: 'Đáy bằng nhau — mục tiêu quét' },
-      { type: 'buy',  name: 'MUA · Cầu sâu (sau Sweep EQL)', lo: 3584, hi: 3588, sl: 3575, note: 'Chờ quét EQL rồi đảo chiều' }
-    ] : (() => {
-      const h4 = state.candles[keyOf(sym, '4h')] || [];
-      if (h4.length < 30 || !cur) return [];
-      const win = h4.slice(-40);
-      const hi = Math.max(...win.map(b => b.h));
-      const lo = Math.min(...win.map(b => b.l));
-      const atr4 = calcATR(h4, 14).slice(-1)[0] || (cur * 0.015);
-      const r1 = hi * 0.992, r2 = hi, r3 = hi + atr4 * 0.8;
-      const s1 = lo * 1.008, s2 = lo, s3 = lo - atr4 * 0.8;
-      return [
-        { type: 'sell', name: 'BÁN · Cung H4 gần', lo: r1 - atr4 * 0.15, hi: r1 + atr4 * 0.15, sl: r1 + atr4 * 0.7, note: 'Từ chối giảm' },
-        { type: 'sell', name: 'BÁN · FVG / Đỉnh H4 (Sweep)', lo: r2 - atr4 * 0.15, hi: r2 + atr4 * 0.15, sl: r2 + atr4 * 0.7, note: 'Quét đỉnh + FVG' },
-        { type: 'sell', name: 'BÁN · Breaker Block trên', lo: r3 - atr4 * 0.15, hi: r3 + atr4 * 0.15, sl: r3 + atr4 * 0.7, note: 'Từ chối tại Breaker' },
-        { type: 'buy',  name: 'MUA · Cầu H4 gần', lo: s1 - atr4 * 0.15, hi: s1 + atr4 * 0.15, sl: s1 - atr4 * 0.7, note: 'Phản ứng tăng' },
-        { type: 'liq',  name: 'THANH KHOẢN · Equal Lows', lo: s2 - atr4 * 0.1, hi: s2 + atr4 * 0.1, sl: null, note: 'Mục tiêu quét đáy' },
-        { type: 'buy',  name: 'MUA · Cầu sâu (sau Sweep)', lo: s3 - atr4 * 0.15, hi: s3 + atr4 * 0.15, sl: s3 - atr4 * 0.7, note: 'Đảo chiều sau Sweep' }
-      ];
-    })();
+    const zones = getKeyLevelsForSym(sym);
     if (!zones.length) {
       box.innerHTML = '<div style="font-size:10px;color:var(--text-3)">Đang tải dữ liệu H4 để xác định vùng phản ứng…</div>';
       return;
@@ -5535,25 +5628,37 @@
     const touching = zones.find(z => cur >= z.lo - tol && cur <= z.hi + tol);
     if (badge) {
       badge.className = `acc-pill ${touching ? 'high' : 'mid'}`;
-      badge.textContent = touching ? '● Đang chạm vùng' : 'Chờ giá về biên';
+      badge.textContent = touching ? '● Đang phản ứng' : 'Chờ giá về biên';
     }
     box.innerHTML = zones.map(z => {
       const isTouch = cur >= z.lo - tol && cur <= z.hi + tol;
       const mid = (z.lo + z.hi) / 2;
       const dist = cur ? (mid - cur) : 0;
       const dTxt = cur ? `${dist >= 0 ? '+' : ''}${fmtP(dist, sym)} giá` : '';
-      return `<div class="ae-kl-row ${z.type} ${isTouch ? 'touch' : ''}">
-        <div>
-          <b>${z.name}</b><br>
-          <small style="color:var(--text-3)">${z.note}${z.sl ? ` · SL: <b>${fmtP(z.sl, sym)}</b>` : ''}</small>
+      let reactHtml = '';
+      if (isTouch && (z.type === 'sell' || z.type === 'buy')) {
+        const rx = analyzeKeyLevelReaction(sym, z);
+        const pillCls = rx.kind === 'breakout' ? 'warn' : '';
+        const pillTxt = rx.candle
+          ? `<span class="ae-kl-rev-pill ${pillCls}">${rx.tf} · ${rx.candle}${rx.prob ? ' · XS ' + rx.prob + '%' : ''}</span>`
+          : '';
+        reactHtml = `<div class="ae-kl-react">${pillTxt}${rx.comment}</div>`;
+      }
+      return `<div class="ae-kl-row ${z.type} ${isTouch ? 'touch' : ''}" style="display:block">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
+          <div>
+            <b>${z.name}</b><br>
+            <small style="color:var(--text-3)">${z.note}${z.sl ? ` · SL: <b>${fmtP(z.sl, sym)}</b>` : ''}</small>
+          </div>
+          <div style="text-align:right;white-space:nowrap">
+            <b>${fmtP(z.lo, sym)}–${fmtP(z.hi, sym)}</b><br>
+            <small style="color:${isTouch ? 'var(--gold)' : 'var(--text-3)'}">${isTouch ? '● ĐANG PHẢN ỨNG' : dTxt}</small>
+          </div>
         </div>
-        <div style="text-align:right;white-space:nowrap">
-          <b>${fmtP(z.lo, sym)}–${fmtP(z.hi, sym)}</b><br>
-          <small style="color:${isTouch ? 'var(--gold)' : 'var(--text-3)'}">${isTouch ? 'ĐANG CHẠM' : dTxt}</small>
-        </div>
+        ${reactHtml}
       </div>`;
     }).join('') + `<div class="ae-kl-note">
-      <b>Chiến lược: SMC Key-Level Reversal</b> (${isXau ? 'AE Trading Tuần #51 · H4 Giảm' : 'Tự động từ H4/D1'}). Chỉ canh phản ứng xác thực tại biên vùng (PDH/PDL · FVG · Breaker Block · sau Sweep EQL) — <b>không đuổi giá giữa range</b>.
+      <b>Chỉ báo Key Level</b> đã vẽ trực tiếp trên Canvas. Xác nhận đảo chiều áp dụng cho <b>M15</b>; riêng <b>M5</b> bắt buộc có <b>lực đẩy mạnh (≥0.9 ATR &amp; thân ≥60%)</b> kèm theo.
     </div>`;
   }
 
@@ -5626,7 +5731,7 @@
         <div class="bot-hd">
           <div class="bot-title">${title}</div>
           <div class="bot-actions">
-            <span class="bot-unified-tag" title="Đồng bộ TOÀN BỘ lệnh Win / Loss / Đang mở từ H2 + H4 + M5·ATR H1">Max 0.01 lot · Tuần mới 0h UTC</span>
+            <span class="bot-unified-tag" title="Đồng bộ TOÀN BỘ lệnh Win / Loss / Đang mở từ Intraday (H4 ưu tiên + H1)">Max 0.01 lot · Tuần mới 0h UTC</span>
             <button class="bot-toggle ${bot.enabled ? 'on' : ''}" data-bot-toggle="${sym}">${bot.enabled ? '● BẬT' : 'TẮT'}</button>
             <button class="btn-sec" style="height:21px;font-size:9.5px;padding:0 6px" data-bot-scan="${sym}" data-bottf="15m" title="Quét tín hiệu quá khứ">Quét</button>
             <button class="btn-sec" style="height:21px;font-size:9.5px;padding:0 6px" data-bot-reset="${sym}" title="Đặt lại $10k">↺</button>
@@ -6061,7 +6166,7 @@
     const badge = $('#ptAllWrBadge');
     if (!body || !badge) return;
     $$('.pt-all-setup-btn').forEach(b => b.classList.toggle('active', b.dataset.ptsetup === state.ptAllSetup));
-    const setups = state.ptAllSetup === 'all' ? ['h1', 'h4', 'm5_h1'] : [state.ptAllSetup];
+    const setups = state.ptAllSetup === 'all' ? ['h4', 'm5_h1'] : [state.ptAllSetup === 'h1' ? 'intraday' : state.ptAllSetup];
     const perSym = [];
     let combined = [];
     for (const s of SYMBOLS) {
