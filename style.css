@@ -2193,7 +2193,7 @@ table.atr-tbl tr.atr-active td { background: var(--gold-soft); font-weight: 700;
 .sh-setup-btn.active, .pt-all-setup-btn.active { transition: background 0.1s ease, color 0.1s ease; }
 
 /* V3.9: Keep all 6 signal filter buttons on 1 neat horizontal row on mobile */
-.sh-filters { display: grid !important; grid-template-columns: repeat(6, 1fr); gap: 3px; }
+.sh-filter-row { display: grid !important; grid-template-columns: repeat(6, 1fr); gap: 3px; }
 .sh-flt-btn { padding: 4px 2px !important; font-size: 9.8px !important; white-space: nowrap; text-align: center; }
 
 /* V4.0: Weekly Bot archive comparison card */
@@ -2201,3 +2201,15 @@ table.atr-tbl tr.atr-active td { background: var(--gold-soft); font-weight: 700;
 .bot-week-hd { display: flex; justify-content: space-between; align-items: center; font-size: 10.5px; font-weight: 700; margin-bottom: 5px; color: var(--gold); }
 .bot-week-row { display: flex; justify-content: space-between; align-items: center; font-size: 9.8px; padding: 3px 0; border-top: 1px dashed rgba(148,163,184,0.18); gap: 6px; }
 .bot-week-row:first-of-type { border-top: none; }
+
+/* V4.2: Clean Weekly & Monthly Bot Comparison Report */
+.rep-mode-tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; margin: 6px 0; }
+.rep-mode-btn { height: 24px; font-size: 10.5px; font-weight: 700; border-radius: 6px; border: 1px solid rgba(148,163,184,0.28); background: transparent; color: var(--text-2); cursor: pointer; }
+.rep-mode-btn.active { background: var(--gold); color: #111; border-color: var(--gold); }
+.rep-tbl-wrap { overflow-x: auto; max-height: 280px; overflow-y: auto; border-radius: 6px; border: 1px solid rgba(148,163,184,0.18); }
+.rep-tbl { width: 100%; border-collapse: collapse; font-size: 9.6px; }
+.rep-tbl th { position: sticky; top: 0; background: var(--bg-2, #1e293b); color: var(--text-2); font-weight: 700; padding: 5px 4px; text-align: center; border-bottom: 1px solid rgba(148,163,184,0.25); white-space: nowrap; }
+.rep-tbl td { padding: 4px 3px; text-align: center; border-bottom: 1px solid rgba(148,163,184,0.12); white-space: nowrap; }
+.rep-tbl td:first-child, .rep-tbl th:first-child { text-align: left; padding-left: 6px; font-weight: 700; }
+.rep-tbl tr.rep-total { background: rgba(234,179,8,0.12); font-weight: 700; }
+.rep-tbl tr.rep-total td { border-top: 1px solid var(--gold); border-bottom: none; }

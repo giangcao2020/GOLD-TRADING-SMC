@@ -3,8 +3,8 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-<title>XAUUSD SMC PRO V4.0 — Tổng hợp TP1/2/3 · ATR H2/H4</title>
-<link rel="stylesheet" href="style.css?v=68" />
+<title>XAUUSD SMC PRO V4.2 — Tổng hợp TP1/2/3 · ATR H2/H4</title>
+<link rel="stylesheet" href="style.css?v=70" />
 </head>
 <body>
 <div id="app" class="hide-draw-bar">
@@ -12,7 +12,7 @@
   <header class="topbar">
     <div class="brand">
       <div class="brand-badge">49</div>
-      <span>XAUUSD SMC PRO</span><span style="font-size:9.5px;font-weight:700;color:var(--gold);background:var(--gold-soft);padding:1px 5px;border-radius:4px">V4.0</span>
+      <span>XAUUSD SMC PRO</span><span style="font-size:9.5px;font-weight:700;color:var(--gold);background:var(--gold-soft);padding:1px 5px;border-radius:4px">V4.2</span>
     </div>
     <div class="sep"></div>
 
@@ -416,52 +416,6 @@
         </div>
         <div id="autoBotsWrap" style="display:flex;flex-direction:column;gap:8px"></div>
 
-        <div class="card" id="botScheduleCard">
-          <div class="card-hd">
-            <span>⚙️ Cài đặt lịch &amp; thêm Bot tự động</span>
-            <button class="btn-sec" id="btnScanAllBotsPast" style="height:22px;font-size:10px;padding:0 7px">↻ Quét quá khứ tất cả</button>
-          </div>
-          <div class="form-grid" style="margin-bottom:6px">
-            <div class="field">
-              <label>Cặp tiền</label>
-              <select id="nbSym">
-                <option value="PAXGUSDT">XAUUSD</option>
-                <option value="BTCUSDT">BTCUSDT</option>
-              </select>
-            </div>
-            <div class="field">
-              <label>Khung thời gian</label>
-              <select id="nbTf">
-                <option value="15m" selected>15m</option><option value="30m">30m</option><option value="45m">45m</option>
-                <option value="1h">1H</option><option value="2h">2H</option><option value="4h">4H</option>
-              </select>
-            </div>
-            <div class="field"><label>Từ giờ (UTC+7)</label><input id="nbStartHr" type="number" min="0" max="23" value="7" /></div>
-            <div class="field"><label>Đến giờ (UTC+7)</label><input id="nbEndHr" type="number" min="0" max="23" value="23" /></div>
-            <div class="field"><label>Rủi ro / lệnh (%)</label><input id="nbRisk" type="number" min="0.1" max="10" step="0.25" value="1" /></div>
-            <div class="field">
-              <label>Setup giao dịch</label>
-              <select id="nbSetup">
-                <option value="h4" selected>D1 → H4 → M15</option>
-                <option value="h1">H2 → M45 → M15</option>
-              </select>
-            </div>
-            <div class="field"><label>Tên Bot (tuỳ chọn)</label><input id="nbName" type="text" placeholder="Bot Phiên Âu..." /></div>
-          </div>
-          <div class="field" style="margin-bottom:7px">
-            <label>Ngày giao dịch trong tuần</label>
-            <div class="dow-row" id="nbDowRow">
-              <label class="dow-pill"><input type="checkbox" value="1" checked />T2</label>
-              <label class="dow-pill"><input type="checkbox" value="2" checked />T3</label>
-              <label class="dow-pill"><input type="checkbox" value="3" checked />T4</label>
-              <label class="dow-pill"><input type="checkbox" value="4" checked />T5</label>
-              <label class="dow-pill"><input type="checkbox" value="5" checked />T6</label>
-              <label class="dow-pill"><input type="checkbox" value="6" />T7</label>
-              <label class="dow-pill"><input type="checkbox" value="0" />CN</label>
-            </div>
-          </div>
-          <button class="btn-primary" id="btnAddCustomBot" style="width:100%;height:28px;font-size:11.5px">+ Thêm Bot &amp; Quét tín hiệu quá khứ</button>
-        </div>
 
         <div class="card">
           <div class="card-hd"><span>Tài khoản giả lập</span><button id="btnResetPaper" style="font-size:10.5px;color:var(--down-t)">Đặt lại $10k</button></div>
@@ -690,6 +644,6 @@
 
 <div id="toast"></div>
 
-<script src="app.js?v=68"></script>
+<script src="app.js?v=70"></script>
 </body>
 </html>

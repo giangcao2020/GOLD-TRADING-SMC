@@ -13,6 +13,8 @@
     '1d': 86400000, '3d': 259200000, '1w': 604800000, '1M': 2592000000
   };
   const MIN_SIGNAL_TF_SET = new Set(['5m', '15m', '30m', '45m', '1h', '2h', '4h', '6h', '8h', '12h', '1d', '3d', '1w', '1M']);
+  // Quy tắc V4.1: Chỉ cho phép vào lệnh trực tiếp tối đa từ M5, M15, H1 (KHÔNG vào trực tiếp H2, H4, D1, W1)
+  const DIRECT_ENTRY_TF_SET = new Set(['5m', '15m', '1h']);
   const isSignalTfAllowed = (tf) => MIN_SIGNAL_TF_SET.has(tf);
   const TF_LBL = {
     '1m': '1m', '3m': '3m', '5m': '5m', '15m': '15m', '30m': '30m', '45m': '45m',
@@ -110,7 +112,8 @@
     sigFilter: 'all',
     entryFilterSide: 'auto',
     activeSetupReport: 'h4', // 'h1' | 'h4'
-    shSetup: 'intraday', // 'intraday' | 'h1' | 'h4'
+    shSetup: 'intraday',
+    repMode: 'week', // 'intraday' | 'h1' | 'h4'
     allSignals: [],
     refreshTimer: null
   };
@@ -358,7 +361,7 @@
       state.xauFeedLastErr = '';
       return cached.data;
     }
-    const outSize = Math.min(1000, Math.max(50, limit));
+    const outSize = Math.min(5000, Math.max(50, limit));
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), 8000);
     try {
@@ -505,12 +508,28 @@
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), 5500);
     try {
-      const url = `https://data-api.binance.vision/api/v3/klines?symbol=${sym}&interval=${tf}&limit=${limit}`;
-      const res = await fetch(url, { signal: ctrl.signal });
+      let raw = [];
+      let endTime = null;
+      let rem = Math.min(5000, Math.max(30, limit));
+      const maxPages = Math.ceil(rem / 1000);
+      for (let pg = 0; pg < maxPages && rem > 0; pg++) {
+        const reqLim = Math.min(1000, rem);
+        const qEnd = endTime ? `&endTime=${endTime}` : '';
+        const url = `https://data-api.binance.vision/api/v3/klines?symbol=${sym}&interval=${tf}&limit=${reqLim}${qEnd}`;
+        const res = await fetch(url, { signal: ctrl.signal });
+        if (!res.ok) { if (pg === 0) throw new Error('HTTP ' + res.status); break; }
+        const chunk = await res.json();
+        if (!Array.isArray(chunk) || !chunk.length) break;
+        raw = chunk.concat(raw);
+        endTime = (+chunk[0][0]) - 1;
+        rem -= chunk.length;
+        if (chunk.length < reqLim) break;
+      }
       clearTimeout(timer);
-      if (!res.ok) throw new Error('HTTP ' + res.status);
-      const raw = await res.json();
-      if (!Array.isArray(raw) || raw.length < 30) throw new Error('Bad data');
+      if (!raw.length || raw.length < 30) throw new Error('Bad data');
+      const _seenT = new Set();
+      raw = raw.filter(r => { const ts = +r[0]; if (_seenT.has(ts)) return false; _seenT.add(ts); return true; });
+      raw.sort((a, b) => (+a[0]) - (+b[0]));
       const arr = raw.map(r => ({ t: +r[0], o: +r[1], h: +r[2], l: +r[3], c: +r[4], v: +r[5] }));
       if (sym === 'PAXGUSDT') {
         state.rawCandles[k] = arr.map(b => ({ ...b }));
@@ -616,13 +635,13 @@
     updateConnPill();
     await Promise.all([
       fetchKlines(state.sym, state.tf, 1000),
-      fetchKlines(state.sym, '5m', 500),
-      fetchKlines(state.sym, '15m', 1000),
-      fetchKlines(state.sym, '1h', 1000),
-      fetchKlines(state.sym, '2h', 500),
-      fetchKlines(state.sym, '4h', 500),
-      fetchKlines(state.sym, '30m', 400),
-      fetchKlines(state.sym, '1d', 300),
+      fetchKlines(state.sym, '5m', 600),
+      fetchKlines(state.sym, '15m', 1500),
+      fetchKlines(state.sym, '1h', 4320),
+      fetchKlines(state.sym, '2h', 1100),
+      fetchKlines(state.sym, '4h', 1100),
+      fetchKlines(state.sym, '30m', 600),
+      fetchKlines(state.sym, '1d', 220),
       fetchKlines(state.sym, '1w', 180)
     ]);
     if (state.sym === 'PAXGUSDT' && state.xauActiveSource !== 'OANDA XAU_USD' && state.xauActiveSource !== 'Twelve Data XAU/USD') await fetchSpotXau();
@@ -4448,6 +4467,7 @@
   function logLiveSignalIfValid(sig) {
     if (!sig || (sig.status !== 'valid' && sig.status !== 'wait')) return;
     if (!isSignalPriceSane(sig)) return; // Chặn tuyệt đối lệnh lỗi giá/SL âm (vd E 1,514 / SL -6,444)
+    if (!DIRECT_ENTRY_TF_SET.has(sig.tf)) return; // V4.1: Chỉ vào lệnh trực tiếp từ M5, M15, H1
     const arr = state.candles[keyOf(sig.sym, sig.tf)] || [];
     const lastT = arr.length ? arr[arr.length - 1].t : Date.now();
     const sigSetup = inferSetupForLiveSignal(sig);
@@ -4468,6 +4488,55 @@
     });
     if (state.sigHistory.length > 100) state.sigHistory.length = 100;
     storage.set('t49_sig_hist_v48', state.sigHistory);
+  }
+
+  function enforceConflictAndPriorityRules(list) {
+    if (!Array.isArray(list) || !list.length) return list;
+    let changed = false;
+    const active = list.filter(x => x.status === 'pending' || x.status === 'open');
+    // Rule 0: Cancel any leftover direct active entries from H2/H4/D1/W1
+    for (const s of active) {
+      if (s.source === 'live' && !DIRECT_ENTRY_TF_SET.has(s.tf)) {
+        s.status = 'expired';
+        s.cancelReason = 'Không vào trực tiếp H2/H4/D1 (chỉ M5/M15/H1)';
+        changed = true;
+      }
+    }
+    const stillActive = list
+      .filter(x => x.status === 'pending' || x.status === 'open')
+      .sort((a, b) => (b.time || 0) - (a.time || 0)); // Mới nhất trước
+    // Rule 1: Trong cùng khung giờ (<= 90 phút) không tồn tại cả BUY & SELL -> giữ setup MỚI NHẤT, còn lại chuyển Huỷ
+    for (let i = 0; i < stillActive.length; i++) {
+      const a = stillActive[i];
+      if (a.status !== 'pending' && a.status !== 'open') continue;
+      for (let j = i + 1; j < stillActive.length; j++) {
+        const b = stillActive[j];
+        if (b.status !== 'pending' && b.status !== 'open') continue;
+        if (a.sym !== b.sym) continue;
+        const dt = Math.abs((a.time || 0) - (b.time || 0));
+        if (dt <= 90 * 60 * 1000 && a.side !== b.side) {
+          b.status = 'expired';
+          b.cancelReason = 'Cùng khung giờ ngược hướng (giữ lệnh mới nhất)';
+          changed = true;
+        }
+      }
+    }
+    // Rule 2: Nếu H1 và M15 cùng hướng (trong 4h) -> ưu tiên M15, H1 chuyển sang Huỷ ('Mục tiêu xa')
+    const act2 = list.filter(x => x.status === 'pending' || x.status === 'open');
+    for (const m15 of act2) {
+      if (m15.tf !== '15m') continue;
+      for (const h1 of act2) {
+        if (h1.tf !== '1h') continue;
+        if (h1.sym !== m15.sym || h1.side !== m15.side) continue;
+        const dt = Math.abs((m15.time || 0) - (h1.time || 0));
+        if (dt <= 4 * 3600 * 1000 && (h1.status === 'pending' || h1.status === 'open')) {
+          h1.status = 'expired';
+          h1.cancelReason = 'Mục tiêu xa (ưu tiên M15)';
+          changed = true;
+        }
+      }
+    }
+    return { list, changed };
   }
 
   function updateLiveSignalHistoryOutcomes() {
@@ -4516,6 +4585,8 @@
         else if (cur >= activeSl) { s.status = s.hitTp1 ? 'win' : 'loss'; s.closeTime = Date.now(); s.closePrice = activeSl; s.priceDelta = s.entry - activeSl; changed = true; }
       }
     }
+    const _cf = enforceConflictAndPriorityRules(state.sigHistory);
+    if (_cf.changed) changed = true;
     if (changed) storage.set('t49_sig_hist_v48', state.sigHistory);
   }
 
@@ -4958,6 +5029,7 @@
         kept[idx] = cand;
       }
     }
+    enforceConflictAndPriorityRules(kept);
     kept.sort((a, b) => (b.time || 0) - (a.time || 0));
     return kept.slice(0, limit);
   }
@@ -4985,6 +5057,7 @@
     $$('.sh-sym-btn').forEach(b => b.classList.toggle('active', b.dataset.shsym === state.shSym));
 
     const cur = state.shSym === 'BTCUSDT' ? rBtc : rXau;
+    enforceConflictAndPriorityRules(cur.list);
     const all = cur.list;
     const wins = cur.w;
     const losses = cur.l;
@@ -5110,11 +5183,11 @@
       const curPrice = state.ticker[sym]?.price || lastBar?.c;
       if (!Number.isFinite(curPrice) || curPrice <= 0) continue;
 
-      // 1. Auto-cancel overnight orders (UTC+7), BE shield at +0.85R, then check SL / TP1
+      // 1. V4.1: Giữ lệnh qua ngày cho CẢ XAU & BTC; chỉ đóng cuối tuần khi qua 00:00 UTC Thứ Hai
       if (bot.open) {
         const o = bot.open;
-        if (utc7DayKey(o.openTime || o.barT) !== utc7DayKey(Date.now())) {
-          closeAutoBotOrder(sym, curPrice, 'Huỷ qua ngày');
+        if (utcWeekKey(o.openTime || o.barT) !== utcWeekKey(Date.now())) {
+          closeAutoBotOrder(sym, curPrice, 'Đóng cuối tuần (00:00 UTC)');
           continue;
         }
         const hi = Math.max(curPrice, lastBar && lastBar.t >= (o.barT || 0) ? lastBar.h : curPrice);
@@ -5390,21 +5463,73 @@
       }).join('');
     }
     const _curWk = utcWeekKey(Date.now());
-    const _arch = getBotWeeklyArchive();
+    const _repMode = state.repMode || 'week';
+    const _buildPeriodStats = (mode) => {
+      const buckets = {};
+      const keyFn = (ts) => mode === 'month' ? new Date(ts).toISOString().slice(0, 7) : utcWeekKey(ts);
+      for (const sId of ['PAXGUSDT', 'BTCUSDT']) {
+        const contract = symMeta(sId).contract || 1;
+        const q = 0.01 * contract;
+        const list = buildIntradaySignalsForSym(sId, 500).filter(x => x.status === 'win' || x.status === 'loss');
+        for (const s of list) {
+          const pk = keyFn(s.time || Date.now());
+          if (!buckets[pk]) buckets[pk] = { key: pk, PAXGUSDT: { w: 0, l: 0, pnl: 0 }, BTCUSDT: { w: 0, l: 0, pnl: 0 } };
+          const isL = s.side === 'long';
+          const cp = Number(s.closePrice != null ? s.closePrice : (s.status === 'win' ? s.tp1 : s.sl));
+          const pnl = (isL ? cp - s.entry : s.entry - cp) * q;
+          buckets[pk][sId].pnl += pnl;
+          if (s.status === 'win') buckets[pk][sId].w++;
+          else buckets[pk][sId].l++;
+        }
+      }
+      return Object.values(buckets).sort((a, b) => b.key.localeCompare(a.key));
+    };
+    const _rows = _buildPeriodStats(_repMode);
+    const _tot = { xw: 0, xl: 0, xp: 0, bw: 0, bl: 0, bp: 0 };
+    for (const r of _rows) {
+      _tot.xw += r.PAXGUSDT.w; _tot.xl += r.PAXGUSDT.l; _tot.xp += r.PAXGUSDT.pnl;
+      _tot.bw += r.BTCUSDT.w;  _tot.bl += r.BTCUSDT.l;  _tot.bp += r.BTCUSDT.pnl;
+    }
+    const _fmtCell = (o) => {
+      const n = o.w + o.l;
+      if (!n) return '<span style="color:var(--text-3)">—</span>';
+      const wr = Math.round((o.w / n) * 100);
+      const cls = o.pnl >= 0 ? 'up' : 'down';
+      return `<b>${wr}%</b> <small>(${o.w}/${n})</small><br><span class="${cls}">${o.pnl >= 0 ? '+$' : '-$'}${Math.abs(o.pnl).toFixed(1)}</span>`;
+    };
+    const _h1Len = Math.max((state.candles[keyOf('PAXGUSDT', '1h')] || []).length, (state.candles[keyOf('BTCUSDT', '1h')] || []).length);
+    const _monthsEst = _h1Len ? (_h1Len / 720).toFixed(1) : '—';
     const archHtml = `<div class="bot-week-archive">
-      <div class="bot-week-hd">
-        <span>📊 So sánh Bot theo tuần (Lot max 0.01 · Reset 00:00 UTC T2)</span>
-        <span>Tuần này: ${_curWk}</span>
+      <div class="bot-week-hd" style="flex-wrap:wrap;gap:4px">
+        <span>📊 Báo cáo Bot (0.01 lot · ~${_monthsEst} tháng)</span>
+        <span style="font-size:9.5px;color:var(--text-3)">${_curWk}</span>
       </div>
-      ${_arch.length ? _arch.slice(0, 6).map(a => {
-        const bx = a.bots?.PAXGUSDT;
-        const bb = a.bots?.BTCUSDT;
-        const xTxt = bx ? `XAU: <b>${bx.wr}%</b> (${bx.wins}/${bx.trades}) <span class="${bx.pnl >= 0 ? 'up' : 'down'}">${bx.pnl >= 0 ? '+$' : '-$'}${Math.abs(bx.pnl).toFixed(2)}</span>` : 'XAU: —';
-        const bTxt = bb ? `BTC: <b>${bb.wr}%</b> (${bb.wins}/${bb.trades}) <span class="${bb.pnl >= 0 ? 'up' : 'down'}">${bb.pnl >= 0 ? '+$' : '-$'}${Math.abs(bb.pnl).toFixed(2)}</span>` : 'BTC: —';
-        return `<div class="bot-week-row"><b>${a.week}</b><span>${xTxt}</span><span>${bTxt}</span></div>`;
-      }).join('') : '<div style="font-size:9.5px;color:var(--text-3)">Chưa có dữ liệu tuần cũ — sẽ tự lưu khi sang 00:00 UTC Thứ Hai.</div>'}
+      <div class="rep-mode-tabs">
+        <button class="rep-mode-btn ${_repMode === 'week' ? 'active' : ''}" data-repmode="week">📅 Theo Tuần</button>
+        <button class="rep-mode-btn ${_repMode === 'month' ? 'active' : ''}" data-repmode="month">🗓 Theo Tháng</button>
+      </div>
+      <div class="rep-tbl-wrap">
+        <table class="rep-tbl">
+          <thead><tr><th>${_repMode === 'week' ? 'Tuần' : 'Tháng'}</th><th>XAUUSD</th><th>BTCUSDT</th><th>Tổng PnL</th></tr></thead>
+          <tbody>
+            ${_rows.length ? _rows.map(r => {
+              const tp = r.PAXGUSDT.pnl + r.BTCUSDT.pnl;
+              return `<tr><td>${r.key}</td><td>${_fmtCell(r.PAXGUSDT)}</td><td>${_fmtCell(r.BTCUSDT)}</td><td class="${tp >= 0 ? 'up' : 'down'}"><b>${tp >= 0 ? '+$' : '-$'}${Math.abs(tp).toFixed(1)}</b></td></tr>`;
+            }).join('') : '<tr><td colspan="4" style="text-align:center;color:var(--text-3);padding:8px">Chưa đủ dữ liệu lịch sử.</td></tr>'}
+            <tr class="rep-total">
+              <td>TỔNG</td>
+              <td>${_fmtCell({ w: _tot.xw, l: _tot.xl, pnl: _tot.xp })}</td>
+              <td>${_fmtCell({ w: _tot.bw, l: _tot.bl, pnl: _tot.bp })}</td>
+              <td class="${(_tot.xp + _tot.bp) >= 0 ? 'up' : 'down'}">${(_tot.xp + _tot.bp) >= 0 ? '+$' : '-$'}${Math.abs(_tot.xp + _tot.bp).toFixed(1)}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
     </div>`;
     wrap.innerHTML = botsHtml + archHtml;
+    wrap.querySelectorAll('[data-repmode]').forEach(btn => {
+      btn.addEventListener('click', () => { state.repMode = btn.dataset.repmode; renderAutoBots(); });
+    });
 
     $$('[data-bot-setup]').forEach(sel => sel.addEventListener('change', (e) => {
       const sym = sel.dataset.botSetup;
