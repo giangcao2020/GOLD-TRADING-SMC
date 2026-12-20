@@ -1946,12 +1946,12 @@
     let rawSl;
     if (obZone) {
       const obH = Math.max(0, obZone.top - obZone.bot);
-      const buffer = Math.max(safeAtr * 0.65, obH * 0.18);
+      const buffer = Math.max(safeAtr * 0.9, obH * 0.25);
       let anchor = isLong ? obZone.bot : obZone.top;
       if (Number.isFinite(opts.sweepExtreme)) {
-        if (isLong && opts.sweepExtreme < anchor && (anchor - opts.sweepExtreme) <= safeAtr * 1.6) {
+        if (isLong && opts.sweepExtreme < anchor && (anchor - opts.sweepExtreme) <= safeAtr * 1.8) {
           anchor = opts.sweepExtreme;
-        } else if (!isLong && opts.sweepExtreme > anchor && (opts.sweepExtreme - anchor) <= safeAtr * 1.6) {
+        } else if (!isLong && opts.sweepExtreme > anchor && (opts.sweepExtreme - anchor) <= safeAtr * 1.8) {
           anchor = opts.sweepExtreme;
         }
       }
@@ -1959,14 +1959,16 @@
     } else if (fvgZone) {
       const fBot = fvgZone.origBot ?? fvgZone.bot ?? fvgZone.curBot;
       const fTop = fvgZone.origTop ?? fvgZone.top ?? fvgZone.curTop;
-      const buffer = safeAtr * 0.75;
+      const buffer = safeAtr * 1.0;
       rawSl = isLong ? fBot - buffer : fTop + buffer;
     } else {
-      rawSl = isLong ? entry - safeAtr * 2.2 : entry + safeAtr * 2.2;
+      rawSl = isLong ? entry - safeAtr * 2.6 : entry + safeAtr * 2.6;
     }
 
-    // Chỉ đảm bảo SL tối thiểu 1.5*ATR (tránh nhiễu), KHÔNG kẹp maxDist làm SL chui vào bên trong OB
-    const minDist = safeAtr * 1.5;
+    // Đảm bảo biên độ SL thoáng theo ATR (2.2×ATR) + sàn % giá theo khung để không bị quét râu nhiễu
+    const tfMinPctMap = { '15m': 0.0014, '30m': 0.0018, '45m': 0.0022, '1h': 0.0026, '2h': 0.0035, '4h': 0.0052, '1d': 0.010, '1w': 0.020 };
+    const minPctDist = entry * (tfMinPctMap[tf] || 0.0025);
+    const minDist = Math.max(safeAtr * 2.2, minPctDist);
     const rawDist = isLong ? (entry - rawSl) : (rawSl - entry);
     const slDist = Math.max(minDist, rawDist > 0 ? rawDist : minDist);
     const sl = isLong ? entry - slDist : entry + slDist;
@@ -2005,51 +2007,53 @@
       return cands[0] || null;
     };
 
-    // 2. TP1: FVG gần nhất phía trên (BUY) / phía dưới (SELL)
-    const tp1MinGap = slDist * 0.8;
+    // 2. TP1: tối thiểu 1.5R (ưu tiên FVG/BSL-SSL đủ xa, tránh TP1 quá ngắn)
+    const tp1MinGap = slDist * 1.5;
     const fvgTp1 = pickNearestFvg(opts.allFvgs, tp1MinGap, TF_LBL[tf] || tf)
                 || pickNearestFvg(opts.htfFvgs, tp1MinGap, TF_LBL[htfKey] || htfKey);
     const sortedPools = (pools || [])
       .filter(p => isLong ? (p.dir === 'up' && p.price > entry) : (p.dir === 'dn' && p.price < entry))
       .sort((a, b) => isLong ? (a.price - b.price) : (b.price - a.price));
-    const fallbackPool1 = sortedPools.find(p => Math.abs(p.price - entry) >= slDist * 1.1) || null;
+    const fallbackPool1 = sortedPools.find(p => Math.abs(p.price - entry) >= slDist * 1.5) || null;
     const tp1 = fvgTp1
       ? fvgTp1.price
-      : (fallbackPool1 ? fallbackPool1.price : (isLong ? entry + slDist * 1.5 : entry - slDist * 1.5));
+      : (fallbackPool1 ? fallbackPool1.price : (isLong ? entry + slDist * 1.6 : entry - slDist * 1.6));
 
-    // 3. TP2: vùng 0.5 Fibonacci (ưu tiên khung hiện tại, nếu đã qua thì lấy khung lớn HTF)
+    // 3. TP2: vùng 0.5 Fibonacci / Pool kế tiếp, tối thiểu 2.5R và cách TP1 >= 0.8R
     const curFib05 = (Number.isFinite(opts.swingHigh) && Number.isFinite(opts.swingLow))
       ? (opts.swingHigh + opts.swingLow) / 2
       : null;
     const htfFib05 = (Number.isFinite(htfHigh) && Number.isFinite(htfLow))
       ? (htfHigh + htfLow) / 2
       : null;
-    const minStep = slDist * 0.35;
+    const minStep = slDist * 0.8;
+    const tp2Floor = isLong ? Math.max(tp1 + minStep, entry + slDist * 2.5) : Math.min(tp1 - minStep, entry - slDist * 2.5);
     let tp2 = null;
     let tp2Src = '';
-    if (curFib05 != null && (isLong ? curFib05 > tp1 + minStep : curFib05 < tp1 - minStep)) {
+    if (curFib05 != null && (isLong ? curFib05 >= tp2Floor : curFib05 <= tp2Floor)) {
       tp2 = curFib05;
       tp2Src = `Fib 0.5 (${TF_LBL[tf] || tf})`;
-    } else if (htfFib05 != null && (isLong ? htfFib05 > tp1 + minStep : htfFib05 < tp1 - minStep)) {
+    } else if (htfFib05 != null && (isLong ? htfFib05 >= tp2Floor : htfFib05 <= tp2Floor)) {
       tp2 = htfFib05;
       tp2Src = `Fib 0.5 (${TF_LBL[htfKey] || htfKey})`;
     } else {
-      const pool2 = sortedPools.find(p => isLong ? p.price > tp1 + minStep : p.price < tp1 - minStep) || null;
+      const pool2 = sortedPools.find(p => isLong ? p.price >= tp2Floor : p.price <= tp2Floor) || null;
       if (pool2) {
         tp2 = pool2.price;
         tp2Src = `${sideLiq} ${pool2.shortLbl || pool2.kind}`;
       } else {
-        tp2 = isLong ? Math.max(tp1 + slDist * 0.8, entry + slDist * 2.5) : Math.min(tp1 - slDist * 0.8, entry - slDist * 2.5);
-        tp2Src = `Fib 0.5 / Mục tiêu ${TF_LBL[htfKey] || htfKey}`;
+        tp2 = tp2Floor;
+        tp2Src = `Mục tiêu R:R (${TF_LBL[htfKey] || htfKey})`;
       }
     }
 
-    // 4. TP3: OB phía trên (BUY) / OB phía dưới (SELL)
-    const obTp3 = pickNearestOb(opts.allObs, tp2, slDist * 0.3, TF_LBL[tf] || tf)
-               || pickNearestOb(opts.htfObs, tp2, slDist * 0.3, TF_LBL[htfKey] || htfKey);
-    const tp3 = obTp3
+    // 4. TP3: OB đối nghịch phía trên/dưới, tối thiểu 3.8R và cách TP2 >= 1.0R
+    const tp3Floor = isLong ? Math.max(tp2 + slDist * 1.0, entry + slDist * 3.8) : Math.min(tp2 - slDist * 1.0, entry - slDist * 3.8);
+    const obTp3 = pickNearestOb(opts.allObs, tp2, slDist * 1.0, TF_LBL[tf] || tf)
+               || pickNearestOb(opts.htfObs, tp2, slDist * 1.0, TF_LBL[htfKey] || htfKey);
+    const tp3 = (obTp3 && (isLong ? obTp3.price >= tp3Floor : obTp3.price <= tp3Floor))
       ? obTp3.price
-      : (isLong ? Math.max(tp2 + slDist * 0.9, entry + slDist * 3.5) : Math.min(tp2 - slDist * 0.9, entry - slDist * 3.5));
+      : tp3Floor;
 
     const rr1 = Math.abs(tp1 - entry) / Math.max(1e-6, slDist);
     const rr2 = Math.abs(tp2 - entry) / Math.max(1e-6, slDist);
@@ -3412,7 +3416,46 @@
   }
 
 
-  // ==================== DANH SÁCH NẾN ĐẢO CHIỀU (ƯU TIÊN HTF · ≥ M15) ====================
+  // ==================== DANH SÁCH NẾN ĐẢO CHIỀU (MỚI NHẤT · % & XẾP LOẠI) ====================
+  function scoreReversalCandle(arr, idx, dir, tf) {
+    const c = arr[idx];
+    const rng = Math.max(1e-6, c.h - c.l);
+    const body = Math.abs(c.c - c.o);
+    const uw = c.h - Math.max(c.o, c.c);
+    const lw = Math.min(c.o, c.c) - c.l;
+    const bodyPct = body / rng;
+    const rejWickPct = dir === 'bull' ? lw / rng : (dir === 'bear' ? uw / rng : Math.max(uw, lw) / rng);
+
+    // 1. Tỷ lệ rút râu từ chối giá (tối đa 35%)
+    const wickScore = Math.min(35, Math.round(rejWickPct * 48));
+    // 2. Thân nến gọn / đóng cửa đúng hướng đảo chiều (tối đa 20%)
+    const closeRight = dir === 'bull' ? (c.c >= c.o) : (dir === 'bear' ? (c.c <= c.o) : true);
+    const bodyScore = (bodyPct <= 0.2 ? 12 : (bodyPct <= 0.35 ? 8 : 4)) + (closeRight ? 8 : 2);
+    // 3. Khối lượng xác nhận so với MA20 (tối đa 20%)
+    const volWin = arr.slice(Math.max(0, idx - 20), idx);
+    const volMa = volWin.length ? volWin.reduce((s, x) => s + (x.v || 0), 0) / volWin.length : 0;
+    const volRatio = volMa > 0 ? (c.v || 0) / volMa : 1;
+    const volScore = volRatio >= 1.8 ? 20 : (volRatio >= 1.3 ? 14 : (volRatio >= 0.9 ? 9 : 4));
+    // 4. Trọng số khung thời gian (tối đa 15%)
+    const tfScoreMap = { '1w': 15, '1d': 15, '4h': 13, '2h': 11, '1h': 9, '45m': 8, '30m': 7, '15m': 6 };
+    const tfScore = tfScoreMap[tf] || 6;
+    // 5. Vị trí cực trị vùng giá gần nhất / quét đỉnh đáy (tối đa 10%)
+    const prevBars = arr.slice(Math.max(0, idx - 14), idx);
+    let posScore = 4;
+    if (prevBars.length >= 4) {
+      const pHi = Math.max(...prevBars.map(x => x.h));
+      const pLo = Math.min(...prevBars.map(x => x.l));
+      if (dir === 'bull' && c.l <= pLo) posScore = 10;
+      else if (dir === 'bear' && c.h >= pHi) posScore = 10;
+      else if (dir === 'flat' && (c.h >= pHi || c.l <= pLo)) posScore = 8;
+    }
+
+    const pct = Math.min(98, Math.max(25, wickScore + bodyScore + volScore + tfScore + posScore));
+    const grade = pct >= 80 ? 'A+' : (pct >= 65 ? 'A' : (pct >= 50 ? 'B' : 'C'));
+    const gCls = grade === 'A+' ? 'ap' : (grade === 'A' ? 'a' : (grade === 'B' ? 'b' : 'c'));
+    return { pct, grade, gCls };
+  }
+
   function renderReversalListCard() {
     const body = $('#revListBody');
     const cntEl = $('#revListCnt');
@@ -3423,21 +3466,27 @@
       const arr = state.candles[keyOf(state.sym, tf)] || [];
       if (arr.length < 5) continue;
       const revs = detectReversalCandles(arr);
-      const minIdx = Math.max(0, arr.length - 16);
-      const recent = revs.filter(r => r.idx >= minIdx).slice(-3).reverse();
+      const minIdx = Math.max(0, arr.length - 18);
+      const recent = revs.filter(r => r.idx >= minIdx).slice(-4);
       for (const r of recent) {
         const bar = arr[r.idx];
+        const sc = scoreReversalCandle(arr, r.idx, r.dir, tf);
         rows.push({
           tf,
-          isHtf: tf === '1d' || tf === '4h' || tf === '2h',
+          isHtf: tf === '1w' || tf === '1d' || tf === '4h' || tf === '2h',
           dir: r.dir,
           tag: r.tag,
           name: r.name,
           close: bar.c,
-          time: bar.t
+          time: bar.t,
+          pct: sc.pct,
+          grade: sc.grade,
+          gCls: sc.gCls
         });
       }
     }
+    // Sắp xếp theo thời gian hình thành gần hiện tại nhất trước
+    rows.sort((a, b) => (b.time || 0) - (a.time || 0));
     $$('.rev-flt-btn').forEach(b => b.classList.toggle('active', b.dataset.revflt === state.revFilter));
     const filtered = rows.filter(x => state.revFilter === 'all' ? true : x.dir === state.revFilter);
     cntEl.textContent = String(filtered.length);
@@ -3450,7 +3499,7 @@
       const dirCls = r.dir === 'bull' ? 'up' : (r.dir === 'bear' ? 'down' : 'gold');
       return `<div class="rev-row ${r.dir}" data-rev-tf="${r.tf}">
         <div class="rev-top">
-          <span><span class="rev-tf ${r.isHtf ? 'htf' : ''}">${TF_LBL[r.tf]}</span><b>${r.name}</b> <small style="color:var(--text-3)">(${r.tag})</small></span>
+          <span><span class="rev-tf ${r.isHtf ? 'htf' : ''}">${TF_LBL[r.tf]}</span><b>${r.name}</b> <span class="rev-score ${r.gCls}">${r.pct}% · ${r.grade}</span></span>
           <b class="${dirCls}">${dirTxt}</b>
         </div>
         <div class="rev-meta">
@@ -3476,7 +3525,23 @@
   function renderSignalsPanel() {
     const activeSigTf = state.sigTf || state.tf;
     const sigTfs = ['15m', '30m', '45m', '1h', '2h', '4h', '1d', '1w'];
-    const sigTfBarHtml = `<div class="sig-tf-bar">${sigTfs.map(t => `<button type="button" class="sig-tf-btn ${t === activeSigTf ? 'active' : ''}" data-sigtf="${t}">${TF_LBL[t]}</button>`).join('')}</div>`;
+    const sigTfBarHtml = `<div class="sig-tf-bar">${sigTfs.map(t => {
+      const s = evaluateSignal(state.sym, t);
+      let cls = '';
+      let evTxt = '—';
+      if (s) {
+        if (s.status === 'valid') {
+          cls = s.side === 'long' ? 'stf-valid-long' : 'stf-valid-short';
+          evTxt = `${s.side === 'long' ? '▲' : '▼'} ${s.score}/7`;
+        } else if (s.status === 'wait') {
+          cls = 'stf-wait';
+          evTxt = `Chờ ${s.score}/7`;
+        } else {
+          evTxt = `Bỏ ${s.score}/7`;
+        }
+      }
+      return `<button type="button" class="sig-tf-btn ${cls} ${t === activeSigTf ? 'active' : ''}" data-sigtf="${t}"><span class="stf-name">${TF_LBL[t]}</span><span class="stf-eval">${evTxt}</span></button>`;
+    }).join('')}</div>`;
     const sig = evaluateSignal(state.sym, activeSigTf);
     if (!sig) {
       $('#activeSignalCard').innerHTML = `<div class="verdict-box">
