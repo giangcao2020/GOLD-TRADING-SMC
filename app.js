@@ -63,6 +63,7 @@
     indicators: storage.get('t49_inds_v28', { swing: true, bos: true, sweep: true, fvg: true, ifvg: true, ob: true, iob: true, fibauto: true, fibmtf: false, liq: true, ema50: true, vol: true, rsi: true }),
     cfg: storage.get('t49_cfg_v25', { swingLen: 5, fibLen: 5, iobLen: 3 }),
     candles: {},      // key: `${sym}_${tf}` -> [{t,o,h,l,c,v}]
+    rawCandles: {},   // unshifted PAXGUSDT candles to prevent offset drift
     spotXau: null,
     xauOffset: 0,
     showDrawBar: false,
@@ -71,6 +72,7 @@
     viewCount: 110,
     viewOffset: 0,    // bars from right
     pricePadScale: 1,
+    pricePan: 0,
     cross: null,      // {x, y, idx, price}
     drawings: storage.get('t49_drawings', {}), // sym -> array of drawings
     undoStack: {},
@@ -346,10 +348,15 @@
       const raw = await res.json();
       if (!Array.isArray(raw) || raw.length < 30) throw new Error('Bad data');
       const arr = raw.map(r => ({ t: +r[0], o: +r[1], h: +r[2], l: +r[3], c: +r[4], v: +r[5] }));
-      if (sym === 'PAXGUSDT' && state.xauOffset) {
-        for (const b of arr) { b.o += state.xauOffset; b.h += state.xauOffset; b.l += state.xauOffset; b.c += state.xauOffset; }
+      if (sym === 'PAXGUSDT') {
+        state.rawCandles[k] = arr.map(b => ({ ...b }));
+        const off = state.xauOffset || 0;
+        state.candles[k] = off
+          ? arr.map(b => ({ t: b.t, o: b.o + off, h: b.h + off, l: b.l + off, c: b.c + off, v: b.v }))
+          : arr;
+      } else {
+        state.candles[k] = arr;
       }
-      state.candles[k] = arr;
       state.isLive[k] = true;
       if (tf === '15m') {
         const syn45 = build45mFrom15m(arr);
@@ -389,21 +396,29 @@
 
   function syncXauSpotBasis() {
     if (!state.spotXau) return;
-    const arr = state.candles[keyOf('PAXGUSDT', state.tf)] || state.candles[keyOf('PAXGUSDT', '1h')];
-    if (!arr || !arr.length) return;
-    const last = arr[arr.length - 1];
-    const diff = state.spotXau - last.c;
-    // Apply only if reasonable basis (< 3% of price) so bad API ticks never break chart
-    if (Math.abs(diff) > 0.05 && Math.abs(diff) <= state.spotXau * 0.03) {
-      state.xauOffset = +(state.xauOffset + diff).toFixed(2);
-      for (const tf of TFS) {
+    const rawArr = state.rawCandles[keyOf('PAXGUSDT', state.tf)]
+                || state.rawCandles[keyOf('PAXGUSDT', '15m')]
+                || state.rawCandles[keyOf('PAXGUSDT', '1h')];
+    if (!rawArr || !rawArr.length) return;
+    const rawLast = rawArr[rawArr.length - 1];
+    const nextOffset = +(state.spotXau - rawLast.c).toFixed(2);
+    // Chỉ áp dụng khi độ lệch hợp lý (< 3% giá XAU) và tính trực tiếp từ nến gốc (không cộng dồn)
+    if (Math.abs(nextOffset) <= state.spotXau * 0.03) {
+      state.xauOffset = nextOffset;
+      const allTfs = [...TFS, '45m'];
+      for (const tf of allTfs) {
         const k = keyOf('PAXGUSDT', tf);
-        const list = state.candles[k];
-        if (!list) continue;
-        for (const bar of list) {
-          bar.o += diff; bar.h += diff; bar.l += diff; bar.c += diff;
-        }
-        updateTickerFromCandles('PAXGUSDT', list);
+        const rawList = state.rawCandles[k];
+        if (!rawList || !rawList.length) continue;
+        const shifted = rawList.map(b => ({
+          t: b.t, o: b.o + nextOffset, h: b.h + nextOffset, l: b.l + nextOffset, c: b.c + nextOffset, v: b.v
+        }));
+        state.candles[k] = shifted;
+        updateTickerFromCandles('PAXGUSDT', shifted);
+      }
+      const m15 = state.candles[keyOf('PAXGUSDT', '15m')];
+      if (m15 && m15.length >= 90) {
+        state.candles[keyOf('PAXGUSDT', '45m')] = build45mFrom15m(m15);
       }
     }
   }
@@ -441,9 +456,9 @@
       fetchKlines(state.sym, '1h', 1000),
       fetchKlines(state.sym, '2h', 500),
       fetchKlines(state.sym, '4h', 500),
-      fetchKlines(state.sym, '1d', 300),
-      fetchSpotXau()
+      fetchKlines(state.sym, '1d', 300)
     ]);
+    if (state.sym === 'PAXGUSDT') await fetchSpotXau();
     updateConnPill();
     prefillPaperFromSignal(false);
     refreshUI();
@@ -1811,7 +1826,7 @@
   // ==================== CHART RENDERING ====================
   const canvas = $('#chartCanvas');
   const ctx = canvas.getContext('2d');
-  const PAD = { top: 44, right: 68, bottom: 52, left: 10 };
+  const PAD = { top: 44, right: 54, bottom: 52, left: 6 };
 
   function getLayout() {
     const rect = canvas.getBoundingClientRect();
@@ -1828,8 +1843,11 @@
   function getVisibleBounds(arr) {
     const n = arr.length;
     const count = Math.max(15, Math.min(n, state.viewCount));
-    const endIdx = Math.max(count, Math.min(n, n - state.viewOffset));
+    const minFutureOff = -Math.round(count * 0.65);
+    const clampedOff = Math.max(minFutureOff, Math.min(Math.max(0, n - 12), state.viewOffset));
+    const endIdx = Math.max(12, Math.min(n, n - Math.max(0, clampedOff)));
     const startIdx = Math.max(0, endIdx - count);
+    const extraRight = clampedOff < 0 ? Math.abs(clampedOff) : 0;
     let minP = Infinity, maxP = -Infinity, maxV = 1;
     for (let i = startIdx; i < endIdx; i++) {
       if (arr[i].l < minP) minP = arr[i].l;
@@ -1847,12 +1865,21 @@
       }
     }
     if (!Number.isFinite(minP) || !Number.isFinite(maxP)) { minP = 0; maxP = 1; }
-    const pad = Math.max((maxP - minP) * 0.12 * state.pricePadScale, maxP * 0.0005);
-    return { startIdx, endIdx, count: endIdx - startIdx, minP: minP - pad, maxP: maxP + pad, maxV, refP: arr[startIdx]?.o || 1 };
+    const mid = (minP + maxP) / 2;
+    const half = Math.max((maxP - minP) * 0.5, maxP * 0.0005);
+    const padHalf = half * 1.16 * state.pricePadScale;
+    const pan = state.pricePan || 0;
+    return {
+      startIdx, endIdx, count: endIdx - startIdx, extraRight,
+      minP: mid - padHalf + pan, maxP: mid + padHalf + pan,
+      maxV, refP: arr[startIdx]?.o || 1
+    };
   }
 
   function makeCoords(layout, b) {
-    const rightPad = state.viewOffset === 0 ? Math.max(8, Math.round(b.count * 0.16)) : 0;
+    // Nới rộng khoảng trống bên phải biểu đồ cho thoáng (24%) + hỗ trợ kéo sang vùng tương lai
+    const baseRightPad = state.viewOffset <= 0 ? Math.max(12, Math.round(b.count * 0.24)) : 4;
+    const rightPad = baseRightPad + (b.extraRight || 0);
     const span = Math.max(1, b.count + rightPad);
     const xOf = (idx) => PAD.left + ((idx - b.startIdx + 0.5) / span) * layout.plotW;
     const idxOfX = (x) => Math.round(b.startIdx + ((x - PAD.left) / Math.max(1, layout.plotW)) * span - 0.5);
@@ -2480,7 +2507,7 @@
       ctx.fillStyle = '#fff';
       ctx.font = 'bold 9.5px ui-monospace, monospace';
       ctx.textAlign = 'left';
-      ctx.fillText(fmtP(d.p1), PAD.left + 12, y - 6);
+      ctx.fillText((d.locked ? '🔒 ' : '') + fmtP(d.p1), PAD.left + 12, y - 6);
     } else if (d.type === 'trendline') {
       ctx.strokeStyle = col;
       ctx.beginPath();
@@ -3827,25 +3854,87 @@
     return null;
   }
 
+  function hitTestHandle(d, x, y) {
+    if (!d || d.locked) return null;
+    const arr = getActiveCandles();
+    if (arr.length < 2) return null;
+    const layout = getLayout();
+    const b = getVisibleBounds(arr);
+    const { xOf, yOf } = makeCoords(layout, b);
+    const tol = 12;
+    if (d.type === 'hline' && Math.abs(y - yOf(d.p1)) <= tol) return 'p1';
+    if (d.type === 'long' || d.type === 'short') {
+      const maxR = PAD.left + layout.plotW - 6;
+      const x1 = Math.max(PAD.left + 4, Math.min(Math.min(xOf(d.i1), xOf(d.i2)), maxR - 96));
+      const w = Math.max(76, Math.min(maxR - x1, Math.abs(xOf(d.i2) - xOf(d.i1))));
+      if (x >= x1 - tol && x <= x1 + w + tol) {
+        if (Math.abs(y - yOf(d.tp)) <= tol) return 'tp';
+        if (Math.abs(y - yOf(d.sl)) <= tol) return 'sl';
+        if (Math.abs(y - yOf(d.entry)) <= tol) return 'entry';
+      }
+      return null;
+    }
+    if (d.i1 != null && d.p1 != null && Math.hypot(x - xOf(d.i1), y - yOf(d.p1)) <= tol) return 'pt1';
+    if (d.i2 != null && d.p2 != null && Math.hypot(x - xOf(d.i2), y - yOf(d.p2)) <= tol) return 'pt2';
+    return null;
+  }
+
   function updateSelDrawBar() {
     const bar = $('#selDrawBar');
     if (!bar) return;
     const obj = getDraws().find(d => d.id === state.selectedDrawId);
     if (!obj) { bar.classList.remove('show'); return; }
     const names = { hline: 'Đường ngang', trendline: 'Trendline', channel: 'Kênh song song', rect: 'Hộp / OB', fvg: 'FVG', fib: 'Fibonacci', long: 'Vị thế LONG', short: 'Vị thế SHORT', text: 'Ghi chú', ruler: 'Thước đo' };
-    $('#selDrawLbl').textContent = `Đã chọn: ${names[obj.type] || obj.type}`;
+    $('#selDrawLbl').textContent = `${obj.locked ? '🔒 ' : ''}${names[obj.type] || obj.type}`;
+    const lockBtn = $('#btnLockSelected');
+    if (lockBtn) lockBtn.textContent = obj.locked ? '🔓 Mở khoá' : '🔒 Khoá';
+    const delBtn = $('#btnDelSelected');
+    if (delBtn) delBtn.style.opacity = obj.locked ? '0.45' : '1';
     bar.classList.add('show');
   }
 
   canvas.addEventListener('pointerdown', (ev) => {
     const pt = pointerToData(ev);
+    const layout = getLayout();
+    const onPriceAxis = pt.x >= PAD.left + layout.plotW;
+
     if (state.tool === 'cursor') {
+      // Kéo dọc cột giá để co/giãn tỷ lệ trục Y
+      if (onPriceAxis) {
+        state.drag = { mode: 'priceScale', startY: ev.clientY, startScale: state.pricePadScale };
+        canvas.setPointerCapture(ev.pointerId);
+        return;
+      }
       const hit = hitTestDrawing(pt.x, pt.y);
       state.selectedDrawId = hit ? hit.id : null;
       updateSelDrawBar();
-      renderChart();
-      state.drag = { startX: ev.clientX, startOffset: state.viewOffset, startCount: state.viewCount };
+      if (hit && !hit.locked) {
+        const handle = hitTestHandle(hit, pt.x, pt.y);
+        pushUndo();
+        state.drag = {
+          mode: handle ? 'drawHandle' : 'drawMove',
+          drawId: hit.id,
+          handle,
+          startIdx: pt.idx,
+          startPrice: pt.price,
+          orig: { ...hit }
+        };
+        canvas.setPointerCapture(ev.pointerId);
+        renderChart();
+        return;
+      }
+      // Kéo tự do 2 chiều (ngang + dọc) trên biểu đồ
+      state.drag = {
+        mode: 'pan',
+        startX: ev.clientX,
+        startY: ev.clientY,
+        startOffset: state.viewOffset,
+        startPan: state.pricePan || 0,
+        startMinP: pt.b.minP,
+        startMaxP: pt.b.maxP
+      };
       canvas.setPointerCapture(ev.pointerId);
+      renderChart();
       return;
     }
     if (state.tool === 'hline') {
@@ -3897,12 +3986,57 @@
     state.cross = { x: pt.x, y: pt.y, idx: pt.idx, price: pt.price };
 
     if (state.drag && state.tool === 'cursor') {
-      const dx = ev.clientX - state.drag.startX;
       const layout = getLayout();
-      const barsPerPx = state.viewCount / Math.max(1, layout.plotW);
-      const deltaBars = Math.round(dx * barsPerPx);
-      const maxOff = Math.max(0, getActiveCandles().length - 18);
-      state.viewOffset = Math.max(0, Math.min(maxOff, state.drag.startOffset + deltaBars));
+      if (state.drag.mode === 'priceScale') {
+        const dy = ev.clientY - state.drag.startY;
+        const factor = Math.exp(dy * 0.006);
+        state.pricePadScale = Math.max(0.25, Math.min(6, state.drag.startScale * factor));
+        state.scaleAuto = false;
+        $('#btnScaleAuto')?.classList.remove('active');
+      } else if (state.drag.mode === 'drawHandle' || state.drag.mode === 'drawMove') {
+        const d = getDraws().find(x => x.id === state.drag.drawId);
+        if (d && !d.locked) {
+          const orig = state.drag.orig;
+          const di = pt.idx - state.drag.startIdx;
+          const dp = pt.price - state.drag.startPrice;
+          if (state.drag.mode === 'drawHandle') {
+            if (state.drag.handle === 'p1') d.p1 = pt.price;
+            else if (state.drag.handle === 'pt1') { d.i1 = pt.idx; d.p1 = pt.price; }
+            else if (state.drag.handle === 'pt2') { d.i2 = pt.idx; d.p2 = pt.price; }
+            else if (state.drag.handle === 'entry') d.entry = pt.price;
+            else if (state.drag.handle === 'sl') d.sl = pt.price;
+            else if (state.drag.handle === 'tp') d.tp = pt.price;
+          } else {
+            if (d.type === 'hline') d.p1 = orig.p1 + dp;
+            else if (d.type === 'text') { d.i1 = orig.i1 + di; d.p1 = orig.p1 + dp; }
+            else if (d.type === 'long' || d.type === 'short') {
+              d.i1 = orig.i1 + di; d.i2 = orig.i2 + di;
+              d.entry = orig.entry + dp; d.sl = orig.sl + dp; d.tp = orig.tp + dp;
+            } else {
+              d.i1 = orig.i1 + di; d.i2 = orig.i2 + di;
+              d.p1 = orig.p1 + dp; d.p2 = orig.p2 + dp;
+            }
+          }
+          saveDraws();
+        }
+      } else {
+        // Kéo tự do 2 chiều ngang & dọc (cho phép kéo cả sang vùng trống tương lai)
+        const dx = ev.clientX - state.drag.startX;
+        const dy = ev.clientY - state.drag.startY;
+        const barsPerPx = state.viewCount / Math.max(1, layout.plotW);
+        const deltaBars = Math.round(dx * barsPerPx);
+        const maxOff = Math.max(0, getActiveCandles().length - 12);
+        const minFutureOff = -Math.round(state.viewCount * 0.65);
+        state.viewOffset = Math.max(minFutureOff, Math.min(maxOff, state.drag.startOffset + deltaBars));
+        const priceRange = state.drag.startMaxP - state.drag.startMinP;
+        if (Number.isFinite(priceRange) && priceRange > 0 && !state.scaleLog) {
+          state.pricePan = state.drag.startPan + (dy / Math.max(1, layout.plotH)) * priceRange;
+          if (Math.abs(dy) > 3) {
+            state.scaleAuto = false;
+            $('#btnScaleAuto')?.classList.remove('active');
+          }
+        }
+      }
     }
     if (state.draft) {
       if (state.draft.type === 'long' || state.draft.type === 'short') {
@@ -3917,6 +4051,7 @@
   });
 
   canvas.addEventListener('pointerup', () => { state.drag = null; });
+  canvas.addEventListener('dblclick', () => { state.pricePadScale = 1; state.pricePan = 0; state.scaleAuto = true; $('#btnScaleAuto')?.classList.add('active'); renderChart(); toast('Đã căn lại trục giá tự động'); });
   canvas.addEventListener('pointerleave', () => { state.cross = null; state.drag = null; renderChart(); });
 
   canvas.addEventListener('wheel', (ev) => {
@@ -4023,10 +4158,20 @@
     const names = { hline: 'Đường ngang', trendline: 'Trendline', channel: 'Kênh song song', rect: 'Hộp / OB', fvg: 'FVG 50%', fib: 'Fibonacci OTE', long: 'Vị thế LONG', short: 'Vị thế SHORT', text: 'Ghi chú', ruler: 'Thước đo' };
     $('#objListBody').innerHTML = list.length ? list.map((d, i) => `
       <div class="kv-row" style="align-items:center">
-        <span><b>${i + 1}. ${names[d.type] || d.type}</b> ${d.text ? `“${d.text}”` : ''}</span>
-        <button class="btn-sec" style="height:24px;font-size:11px;color:var(--down-t)" data-del-obj="${d.id}">Xoá</button>
+        <span><b>${i + 1}. ${d.locked ? '🔒 ' : ''}${names[d.type] || d.type}</b> ${d.text ? `“${d.text}”` : ''}</span>
+        <div style="display:flex;gap:4px">
+          <button class="btn-sec" style="height:24px;font-size:11px;padding:0 7px" data-lock-obj="${d.id}">${d.locked ? 'Mở' : 'Khoá'}</button>
+          <button class="btn-sec" style="height:24px;font-size:11px;color:var(--down-t);padding:0 7px" data-del-obj="${d.id}">Xoá</button>
+        </div>
       </div>
     `).join('') : '<div style="font-size:12px;color:var(--text-3)">Chưa có hình vẽ nào trên mã này.</div>';
+    $$('#objListBody [data-lock-obj]').forEach(b => b.addEventListener('click', () => {
+      const obj = getDraws().find(x => x.id === b.dataset.lockObj);
+      if (!obj) return;
+      obj.locked = !obj.locked;
+      saveDraws(); updateSelDrawBar(); renderObjListModal(); renderChart();
+      toast(obj.locked ? 'Đã khoá đối tượng' : 'Đã mở khoá đối tượng');
+    }));
     $$('#objListBody [data-del-obj]').forEach(b => b.addEventListener('click', () => {
       pushUndo();
       state.drawings[state.sym] = getDraws().filter(x => x.id !== b.dataset.delObj);
@@ -4261,6 +4406,7 @@
     state.viewCount = 110;
     state.viewOffset = 0;
     state.pricePadScale = 1;
+    state.pricePan = 0;
     state.scalePct = false;
     state.scaleLog = false;
     state.scaleAuto = true;
@@ -4281,7 +4427,7 @@
   }));
   $('#btnScalePct').addEventListener('click', () => { state.scalePct = !state.scalePct; $('#btnScalePct').classList.toggle('active', state.scalePct); renderChart(); });
   $('#btnScaleLog').addEventListener('click', () => { state.scaleLog = !state.scaleLog; $('#btnScaleLog').classList.toggle('active', state.scaleLog); renderChart(); });
-  $('#btnScaleAuto').addEventListener('click', () => { state.scaleAuto = true; state.pricePadScale = 1; $('#btnScaleAuto').classList.add('active'); renderChart(); });
+  $('#btnScaleAuto').addEventListener('click', () => { state.scaleAuto = true; state.pricePadScale = 1; state.pricePan = 0; $('#btnScaleAuto').classList.add('active'); renderChart(); });
 
   // Keyboard shortcuts
   window.addEventListener('keydown', (e) => {
@@ -4364,8 +4510,16 @@
           const msg = JSON.parse(ev.data);
           const kl = msg && msg.k;
           if (!kl) return;
+          const rawBar = { t: +kl.t, o: +kl.o, h: +kl.h, l: +kl.l, c: +kl.c, v: +kl.v };
+          if (state.sym === 'PAXGUSDT') {
+            const rk = keyOf();
+            if (!state.rawCandles[rk]) state.rawCandles[rk] = [];
+            const rArr = state.rawCandles[rk];
+            if (rArr.length && rawBar.t === rArr[rArr.length - 1].t) rArr[rArr.length - 1] = rawBar;
+            else if (!rArr.length || rawBar.t > rArr[rArr.length - 1].t) { rArr.push(rawBar); if (rArr.length > 1050) rArr.shift(); }
+          }
           const off = state.sym === 'PAXGUSDT' ? (state.xauOffset || 0) : 0;
-          const bar = { t: +kl.t, o: +kl.o + off, h: +kl.h + off, l: +kl.l + off, c: +kl.c + off, v: +kl.v };
+          const bar = { t: rawBar.t, o: rawBar.o + off, h: rawBar.h + off, l: rawBar.l + off, c: rawBar.c + off, v: rawBar.v };
           const arr = state.candles[keyOf()];
           if (!arr || !arr.length) return;
           const last = arr[arr.length - 1];
@@ -4432,9 +4586,22 @@
       setTimeout(renderChart, 50);
     });
   }
+  if ($('#btnLockSelected')) {
+    $('#btnLockSelected').addEventListener('click', () => {
+      const d = getDraws().find(x => x.id === state.selectedDrawId);
+      if (!d) return;
+      d.locked = !d.locked;
+      saveDraws();
+      updateSelDrawBar();
+      renderChart();
+      toast(d.locked ? 'Đã khoá đối tượng trên biểu đồ' : 'Đã mở khoá đối tượng');
+    });
+  }
   if ($('#btnDelSelected')) {
     $('#btnDelSelected').addEventListener('click', () => {
       if (!state.selectedDrawId) return;
+      const d = getDraws().find(x => x.id === state.selectedDrawId);
+      if (d && d.locked) { toast('Đối tượng đang khoá — nhấn Mở khoá trước khi xoá'); return; }
       pushUndo();
       state.drawings[state.sym] = getDraws().filter(d => d.id !== state.selectedDrawId);
       state.selectedDrawId = null;
