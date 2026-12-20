@@ -12,7 +12,7 @@
     '1h': 3600000, '2h': 7200000, '4h': 14400000, '6h': 21600000, '8h': 28800000, '12h': 43200000,
     '1d': 86400000, '3d': 259200000, '1w': 604800000, '1M': 2592000000
   };
-  const MIN_SIGNAL_TF_SET = new Set(['15m', '30m', '45m', '1h', '2h', '4h', '6h', '8h', '12h', '1d', '3d', '1w', '1M']);
+  const MIN_SIGNAL_TF_SET = new Set(['5m', '15m', '30m', '45m', '1h', '2h', '4h', '6h', '8h', '12h', '1d', '3d', '1w', '1M']);
   const isSignalTfAllowed = (tf) => MIN_SIGNAL_TF_SET.has(tf);
   const TF_LBL = {
     '1m': '1m', '3m': '3m', '5m': '5m', '15m': '15m', '30m': '30m', '45m': '45m',
@@ -71,7 +71,12 @@
     rawCandles: {},   // unshifted PAXGUSDT candles to prevent offset drift
     spotXau: null,
     xauOffset: 0,
-    xauFeed: storage.get('t49_xau_feed_v43', { provider: 'paxg', apiKey: '', oandaEnv: 'practice' }),
+    xauFeed: (() => {
+      const def = { provider: 'twelvedata', apiKey: 'c42cb28a207a4b259629ad65e57c7a19', oandaEnv: 'practice' };
+      const saved = storage.get('t49_xau_feed_v43', null);
+      if (!saved || !(saved.apiKey || '').trim()) return def;
+      return { ...def, ...saved };
+    })(),
     xauActiveSource: 'PAXGUSDT + Spot',
     showDrawBar: false,
     isLive: {},       // key -> bool
@@ -2517,6 +2522,37 @@
     ctx.rect(PAD.left, PAD.top, layout.plotW, layout.plotH);
     ctx.clip();
 
+    // Vùng cuối tuần (Sat–Sun) cho XAUUSD PAXG proxy để dễ phân biệt nến đi ngang thanh khoản thấp
+    if (state.sym === 'PAXGUSDT') {
+      let wkStart = -1;
+      for (let i = b.startIdx; i <= b.endIdx; i++) {
+        const bar = arr[i];
+        const dUtc = bar ? new Date(bar.t).getUTCDay() : -1;
+        const isWk = (dUtc === 0 || dUtc === 6);
+        if (isWk && wkStart === -1) wkStart = i;
+        if ((!isWk || i === b.endIdx) && wkStart !== -1) {
+          const endI = isWk ? i : i - 1;
+          const xL = xOf(wkStart) - barW * 0.6;
+          const xR = xOf(endI) + barW * 0.6;
+          ctx.fillStyle = 'rgba(148,163,184,0.065)';
+          ctx.fillRect(xL, PAD.top, Math.max(2, xR - xL), layout.plotH);
+          if (xR - xL >= 42) {
+            ctx.fillStyle = 'rgba(148,163,184,0.72)';
+            ctx.font = '600 9px sans-serif';
+            ctx.textAlign = 'center';
+            ctx.fillText('Cuối tuần (PAXG)', (xL + xR) / 2, PAD.top + 11);
+          }
+          wkStart = -1;
+        }
+      }
+    }
+    const _usedLblY = [];
+    const _canDrawLbl = (y) => {
+      for (const py of _usedLblY) { if (Math.abs(py - y) < 11) return false; }
+      _usedLblY.push(y);
+      return true;
+    };
+
     // Auto FVG (co theo râu nến: phần đã lấp tô xám, phần còn lại giữ màu) & IFVG
     if (state.indicators.fvg || state.indicators.ifvg) {
       const { fvgs, ifvgs } = detectFVGsAndIFVGs(arr);
@@ -2543,7 +2579,7 @@
           ctx.fillStyle = f.type === 'bull' ? '#0284c7' : '#ea580c';
           ctx.font = 'bold 9.5px sans-serif';
           ctx.textAlign = 'right';
-          ctx.fillText(`FVG ${f.rem}%`, xEnd - 6, yOf(f.ce) - 2);
+          const _fy = yOf(f.ce) - 2; if (_canDrawLbl(_fy)) ctx.fillText(`FVG ${f.rem}%`, xEnd - 6, _fy);
         }
       }
       if (state.indicators.ifvg) {
@@ -2560,7 +2596,7 @@
           ctx.fillStyle = iv.type === 'bull' ? '#4f46e5' : '#9333ea';
           ctx.font = 'bold 9px sans-serif';
           ctx.textAlign = 'left';
-          ctx.fillText(iv.type === 'bull' ? 'IFVG+' : 'IFVG-', x1 + 4, Math.min(y1, y2) + 10);
+          const _ivy = Math.min(y1, y2) + 10; if (_canDrawLbl(_ivy)) ctx.fillText(iv.type === 'bull' ? 'IFVG+' : 'IFVG-', x1 + 4, _ivy);
         }
       }
     }
@@ -2579,7 +2615,7 @@
         ctx.fillStyle = o.type === 'bull' ? cUp : cDn;
         ctx.font = 'bold 9px sans-serif';
         ctx.textAlign = 'left';
-        ctx.fillText(o.type === 'bull' ? 'OB+' : 'OB-', x1 + 4, Math.min(y1, y2) + 10);
+        const _oby = Math.min(y1, y2) + 10; if (_canDrawLbl(_oby)) ctx.fillText(o.type === 'bull' ? 'OB+' : 'OB-', x1 + 4, _oby);
       }
     }
 
@@ -2595,7 +2631,7 @@
         ctx.fillStyle = o.type === 'bull' ? '#0d9488' : '#e11d48';
         ctx.font = '600 8.5px sans-serif';
         ctx.textAlign = 'left';
-        ctx.fillText(o.type === 'bull' ? 'IOB+' : 'IOB-', x1 + 4, Math.max(y1, y2) - 2);
+        const _ioby = Math.max(y1, y2) - 2; if (_canDrawLbl(_ioby)) ctx.fillText(o.type === 'bull' ? 'IOB+' : 'IOB-', x1 + 4, _ioby);
       }
     }
 
@@ -3786,7 +3822,7 @@
     // Multi-TF ATR 14 table inside Data tab
     const atrBox = $('#atrTfTable');
     if (atrBox) {
-      const atrTfs = ['15m', '30m', '45m', '1h', '2h', '4h', '1d', '1w'];
+      const atrTfs = ['5m', '15m', '30m', '45m', '1h', '2h', '4h', '1d', '1w'];
       atrBox.innerHTML = `<table class="atr-tbl">
         <thead><tr><th>Khung</th><th>ATR 14</th><th>% giá</th><th>SL tối thiểu</th><th>TP1 (1.5R)</th></tr></thead>
         <tbody>
@@ -3895,8 +3931,8 @@
   // ==================== SIGNAL HISTORY (100 GẦN NHẤT) ====================
   function buildRecentSignalHistoryForSym(sym, limit = 100, setup = 'h4') {
     const items = [];
-    const tfs = setup === 'h1' ? ['15m'] : ['15m']; // Setup H2 & H4 đều vào lệnh từ M15
-    const setupAtrTf = setup === 'h1' ? '2h' : '4h'; // Setup H2 dùng ATR H2, Setup H4 dùng ATR H4
+    const tfs = setup === 'm5_h1' ? ['5m'] : ['15m']; // M5·H1 vào lệnh từ M5; H2 & H4 vào lệnh từ M15
+    const setupAtrTf = setup === 'm5_h1' ? '1h' : (setup === 'h1' ? '2h' : '4h'); // M5·H1 dùng ATR H1, H2 dùng ATR H2, H4 dùng ATR H4
     // 1. Live logged signals for this specific symbol & setup
     for (const s of (state.sigHistory || [])) {
       if (s.sym === sym && (!s.setup || s.setup === setup)) items.push({ ...s });
@@ -3986,7 +4022,7 @@
           const hSwH = hLook.length ? Math.max(...hLook.map(b => b.h)) : entry;
           const hSwL = hLook.length ? Math.min(...hLook.map(b => b.l)) : entry;
           const atrForSetup = getAtrForTf(sym, setupAtrTf, 14).atr || atr;
-          const smartH = computeSmartSlTp(isLong, entry, atrForSetup, nearFvg, nearOb, histPools, tf, setupAtrTf, hSwH, hSwL, { sym, atrTf: setupAtrTf, allowTightRange: true, slAtrMult: setup === 'h1' ? 1.25 : 1.45, minRr1: 1.0, allFvgs: detectFVGs(arr.slice(Math.max(0, i - 60), i + 1)), allObs: detectOBs(arr.slice(Math.max(0, i - 60), i + 1), 1.05, 6), swingHigh: hSwH, swingLow: hSwL });
+          const smartH = computeSmartSlTp(isLong, entry, atrForSetup, nearFvg, nearOb, histPools, tf, setupAtrTf, hSwH, hSwL, { sym, atrTf: setupAtrTf, allowTightRange: true, slAtrMult: setup === 'm5_h1' ? 1.05 : (setup === 'h1' ? 1.25 : 1.45), minRr1: 1.0, allFvgs: detectFVGs(arr.slice(Math.max(0, i - 60), i + 1)), allObs: detectOBs(arr.slice(Math.max(0, i - 60), i + 1), 1.05, 6), swingHigh: hSwH, swingLow: hSwL });
           const sl = smartH.sl;
           const slDist = smartH.slDist;
           const tp1 = smartH.tp1;
@@ -4000,7 +4036,7 @@
           // Theo dõi tới TP/SL hoặc thoát sớm ngay khi xác nhận đổi cấu trúc CHoCH / đảo chiều mạnh
           let status = 'open';
           let closeTime = null, closePrice = null, closeReason = '';
-          const maxBars = setup === 'h1' ? 288 : 576;
+          const maxBars = setup === 'm5_h1' ? 288 : (setup === 'h1' ? 288 : 576);
           const endScan = Math.min(arr.length - 1, i + maxBars);
           for (let j = i + 1; j <= endScan; j++) {
             if (isLong) {
@@ -4704,7 +4740,8 @@
     if (c.session && /KZ|London|NY/i.test(c.session)) sc += 10;
     const rrVal = Math.min(4.0, Math.max(0.8, Number(c.rr2 || c.rr1 || c.rr || 1.2)));
     sc += rrVal * 5;
-    if (c.setup === 'h1') sc += 8;
+    if (c.setup === 'm5_h1') sc += (c.ictTag ? 10 : 4);
+    else if (c.setup === 'h1') sc += 8;
     else if (c.sym === 'PAXGUSDT' && c.setup === 'h4') sc += 5;
     if (c.source === 'live') sc += 6;
     return Math.min(99, Math.round(sc));
@@ -4713,9 +4750,10 @@
   function buildIntradaySignalsForSym(sym, limit = 100) {
     const h2 = buildRecentSignalHistoryForSym(sym, 100, 'h1').filter(x => x.status !== 'expired');
     const h4 = buildRecentSignalHistoryForSym(sym, 100, 'h4').filter(x => x.status !== 'expired');
-    const pool = [...h2, ...h4].map(x => ({
+    const m5 = buildRecentSignalHistoryForSym(sym, 100, 'm5_h1').filter(x => x.status !== 'expired');
+    const pool = [...h2, ...h4, ...m5].map(x => ({
       ...x,
-      srcSetupLbl: x.setup === 'h1' ? 'H2' : 'H4',
+      srcSetupLbl: x.setup === 'm5_h1' ? 'M5·H1' : (x.setup === 'h1' ? 'H2' : 'H4'),
       intradayScore: scoreIntradayCandidate(x)
     }));
     // Gom các lệnh trùng cửa sổ 6 giờ và CHỈ GIỮ 1 lệnh có xác suất lợi nhuận cao nhất
@@ -4928,15 +4966,77 @@
     }
   }
 
+  function syncAutoBotFromAllSignals(botObj, sym) {
+    const riskPct = botObj.riskPct || 1;
+    const allSigs = buildIntradaySignalsForSym(sym, 100).filter(x => x.status !== 'expired');
+    // Sắp xếp cũ -> mới để tính số dư lũy kế chính xác
+    const chrono = [...allSigs].sort((a, b) => (a.time || 0) - (b.time || 0));
+    let bal = 10000;
+    const hist = [];
+    const openList = [];
+    for (const s of chrono) {
+      const isLong = s.side === 'long';
+      const entry = Number(s.entry) || 0;
+      const sl = Number(s.sl) || entry;
+      const slDist = Math.max(1e-6, Math.abs(entry - sl));
+      const riskUsd = bal * (riskPct / 100);
+      const qty = riskUsd / slDist;
+      const contract = symMeta(sym).contract || 1;
+      const lot = Math.max(0.01, Math.min(50, +(qty / contract).toFixed(2)));
+      if (s.status === 'win' || s.status === 'loss') {
+        const closeP = Number(s.closePrice != null ? s.closePrice : (s.status === 'win' ? s.tp1 : s.sl));
+        let pnl = (isLong ? closeP - entry : entry - closeP) * qty;
+        if (s.status === 'win' && pnl <= 0) pnl = riskUsd * (Number(s.rr1 || s.rr || 1.2));
+        if (s.status === 'loss' && pnl >= 0) pnl = -riskUsd;
+        bal = Math.max(100, bal + pnl);
+        hist.unshift({
+          id: s.id || uid(),
+          sym,
+          tf: s.tf || '15m',
+          setup: s.setup || 'intraday',
+          srcSetupLbl: s.srcSetupLbl || (s.setup === 'm5_h1' ? 'M5·H1' : (s.setup === 'h1' ? 'H2' : 'H4')),
+          side: s.side,
+          entry, sl,
+          tp1: s.tp1, tp2: s.tp2, tp3: s.tp3,
+          lot, qty,
+          closePrice: closeP,
+          reason: s.closeReason || (s.status === 'win' ? (s.hitTp3 ? 'TP3' : (s.hitTp2 ? 'TP2' : 'TP1 (BE)')) : 'SL'),
+          pnl: +pnl.toFixed(2),
+          openTime: s.time,
+          closeTime: s.closeTime || s.time,
+          ictTag: s.ictTag || ''
+        });
+      } else if (s.status === 'open' || s.status === 'pending') {
+        openList.unshift({
+          id: s.id || uid(),
+          sym,
+          tf: s.tf || '15m',
+          setup: s.setup || 'intraday',
+          srcSetupLbl: s.srcSetupLbl || (s.setup === 'm5_h1' ? 'M5·H1' : (s.setup === 'h1' ? 'H2' : 'H4')),
+          side: s.side,
+          status: s.status,
+          entry, sl,
+          tp1: s.tp1, tp2: s.tp2, tp3: s.tp3,
+          lot, qty,
+          openTime: s.time,
+          barT: s.time,
+          ictTag: s.ictTag || ''
+        });
+      }
+    }
+    botObj.balance = +bal.toFixed(2);
+    botObj.hist = hist;
+    botObj.openList = openList;
+    botObj.open = openList[0] || null;
+  }
+
   function renderAutoBots() {
     const wrap = $('#autoBotsWrap');
     if (!wrap) return;
     ensureAutoBots();
     for (const bSym of ['PAXGUSDT', 'BTCUSDT']) {
-      if ((!state.autoPaper[bSym].hist || state.autoPaper[bSym].hist.length === 0) &&
-          (state.candles[keyOf(bSym, '15m')]?.length >= 65 || state.candles[keyOf(bSym, '1h')]?.length >= 65)) {
-        runBotBacktestPast(state.autoPaper[bSym], bSym, '15m', [0,1,2,3,4,5,6], 0, 24, state.autoPaper[bSym].riskPct || 1);
-        saveAutoBots();
+      if (state.candles[keyOf(bSym, '15m')]?.length >= 65 || state.candles[keyOf(bSym, '5m')]?.length >= 65) {
+        syncAutoBotFromAllSignals(state.autoPaper[bSym], bSym);
       }
     }
     const botDefs = [
@@ -4946,23 +5046,28 @@
     let botsHtml = botDefs.map(({ sym, title }) => {
       const bot = state.autoPaper[sym];
       const cur = state.ticker[sym]?.price || (bot.open?.entry ?? 0);
-      const unreal = bot.open ? (bot.open.side === 'long' ? cur - bot.open.entry : bot.open.entry - cur) * bot.open.qty : 0;
+      const openList = Array.isArray(bot.openList) ? bot.openList : (bot.open ? [bot.open] : []);
+      const openActive = openList.filter(o => o.status !== 'pending');
+      const unreal = openActive.reduce((acc, o) => acc + (o.side === 'long' ? cur - o.entry : o.entry - cur) * o.qty, 0);
       const wins = bot.hist.filter(h => h.pnl > 0).length;
       const tot = bot.hist.length;
       const wr = tot ? Math.round((wins / tot) * 100) : 0;
-      const openHtml = bot.open ? `<div class="bot-open">
-        <div style="display:flex;justify-content:space-between;align-items:center">
-          <b><span class="bot-open-badge">ĐANG MỞ</span><span class="${bot.open.side === 'long' ? 'up' : 'down'}">${bot.open.side.toUpperCase()}</span> ${TF_LBL[bot.open.tf] || bot.open.tf} <small style="color:var(--text-3)">(${bot.open.lot.toFixed(2)} lot)</small></b>
-          <b class="${unreal >= 0 ? 'up' : 'down'} mono">${unreal >= 0 ? '+$' : '-$'}${Math.abs(unreal).toFixed(2)}</b>
-        </div>
-        <div style="font-size:9.8px;color:var(--text-2);margin:2px 0">Entry <b>${fmtP(bot.open.entry, sym)}</b> · SL <b class="down">${fmtP(bot.open.sl, sym)}</b> · TP <b class="up">${fmtP(bot.open.tp1, sym)}</b></div>
-        <div style="font-size:9.4px;color:var(--text-3);margin-bottom:3px">🕒 Vào lệnh: ${fmtTimeUtc7(bot.open.openTime || bot.open.barT)}</div>
-        <button class="btn-sec" style="width:100%;height:21px;font-size:10px" data-bot-close="${sym}">Đóng lệnh bot ngay</button>
-      </div>` : `<div style="font-size:10.2px;color:var(--text-3);margin-bottom:4px">${bot.enabled ? 'Chưa có lệnh đang mở — đang quét tín hiệu HỢP LỆ…' : 'Bot đang tạm dừng.'}</div>`;
+      const openHtml = openList.length ? `<div class="bot-open-list">${openList.map(o => {
+        const uo = o.status === 'pending' ? 0 : (o.side === 'long' ? cur - o.entry : o.entry - cur) * o.qty;
+        const badgeLbl = o.status === 'pending' ? 'CHỜ KHỚP' : 'ĐANG MỞ';
+        return `<div class="bot-open">
+          <div style="display:flex;justify-content:space-between;align-items:center">
+            <b><span class="bot-open-badge">${badgeLbl}</span><span class="${o.side === 'long' ? 'up' : 'down'}">${o.side.toUpperCase()}</span> ${TF_LBL[o.tf] || o.tf} <small style="color:var(--gold)">[${o.srcSetupLbl || ''}]</small> <small style="color:var(--text-3)">(${o.lot.toFixed(2)} lot)</small></b>
+            <b class="${uo >= 0 ? 'up' : 'down'} mono">${o.status === 'pending' ? 'Chờ' : ((uo >= 0 ? '+$' : '-$') + Math.abs(uo).toFixed(2))}</b>
+          </div>
+          <div style="font-size:9.8px;color:var(--text-2);margin:2px 0">Entry <b>${fmtP(o.entry, sym)}</b> · SL <b class="down">${fmtP(o.sl, sym)}</b> · TP1 <b class="up">${fmtP(o.tp1, sym)}</b></div>
+          <div style="font-size:9.4px;color:var(--text-3)">🕒 ${fmtTimeUtc7(o.openTime || o.barT)}${o.ictTag ? ' · ' + o.ictTag : ''}</div>
+        </div>`;
+      }).join('')}</div>` : `<div style="font-size:10.2px;color:var(--text-3);margin-bottom:4px">${bot.enabled ? 'Chưa có lệnh đang mở/chờ.' : 'Bot đang tạm dừng.'}</div>`;
 
       const bSt = calcPerfStats(bot.hist || []);
       const totalPnl = +bSt.totalPnl.toFixed(2);
-      const pnlRowHtml = `<div class="bot-pnl-row"><div class="bot-pnl-box"><span>Tổng lệnh: ${tot} · PnL</span><b class="${totalPnl >= 0 ? 'up' : 'down'}">${totalPnl >= 0 ? '+$' : '-$'}${Math.abs(totalPnl).toFixed(2)}</b></div><div class="bot-pnl-box"><span>PF / DD</span><b>${bSt.pf} / ${bSt.maxDd}%</b></div></div>`;
+      const pnlRowHtml = `<div class="bot-pnl-row"><div class="bot-pnl-box"><span>Tổng: ${tot + openList.length} (${tot} đóng · ${openList.length} mở) · PnL</span><b class="${totalPnl >= 0 ? 'up' : 'down'}">${totalPnl >= 0 ? '+$' : '-$'}${Math.abs(totalPnl).toFixed(2)}</b></div><div class="bot-pnl-box"><span>PF / DD</span><b>${bSt.pf} / ${bSt.maxDd}%</b></div></div>`;
       const histOpenRow = bot.open ? `<div class="bot-hist-item expanded" data-bhist-toggle>
         <div class="bot-hist-row"><span><span class="bot-open-badge">MỞ</span>${bot.open.side.toUpperCase()} ${TF_LBL[bot.open.tf] || bot.open.tf}<br><small style="color:var(--text-3);font-size:9px">🕒 ${fmtTimeUtc7(bot.open.openTime || bot.open.barT)}</small></span><b class="${unreal >= 0 ? 'up' : 'down'} mono">${unreal >= 0 ? '+$' : '-$'}${Math.abs(unreal).toFixed(2)}</b></div>
         <div class="bot-hist-detail">
@@ -4990,7 +5095,7 @@
         <div class="bot-hd">
           <div class="bot-title">${title}</div>
           <div class="bot-actions">
-            <span class="bot-unified-tag" title="Hợp nhất: H4 định hướng + ATR H2 cân đối + M15 vào lệnh">SMC/ICT Hợp nhất</span>
+            <span class="bot-unified-tag" title="Đồng bộ TOÀN BỘ lệnh Win / Loss / Đang mở từ H2 + H4 + M5·ATR H1">Intraday All (H2/H4/M5)</span>
             <button class="bot-toggle ${bot.enabled ? 'on' : ''}" data-bot-toggle="${sym}">${bot.enabled ? '● BẬT' : 'TẮT'}</button>
             <button class="btn-sec" style="height:21px;font-size:9.5px;padding:0 6px" data-bot-scan="${sym}" data-bottf="15m" title="Quét tín hiệu quá khứ">Quét</button>
             <button class="btn-sec" style="height:21px;font-size:9.5px;padding:0 6px" data-bot-reset="${sym}" title="Đặt lại $10k">↺</button>
@@ -4998,7 +5103,7 @@
         </div>
         <div class="bot-stats">
           <div class="bot-stat"><span>Số dư</span><b>$${Math.round(bot.balance).toLocaleString('en-US')}</b></div>
-          <div class="bot-stat"><span>PnL mở</span><b class="${unreal >= 0 ? 'up' : 'down'}">${unreal >= 0 ? '+' : ''}$${unreal.toFixed(1)}</b></div>
+          <div class="bot-stat"><span>PnL mở</span><b class="${unreal >= 0 ? 'up' : 'down'}">${unreal >= 0 ? '+$' : '-$'}${Math.abs(unreal).toFixed(1)}</b></div>
           <div class="bot-stat"><span>Winrate</span><b class="gold">${wr}% (${wins}/${tot})</b></div>
         </div>
         ${pnlRowHtml}
@@ -5066,7 +5171,7 @@
     }));
     $$('[data-bot-scan]').forEach(b => b.addEventListener('click', () => {
       const sym = b.dataset.botScan;
-      runBotBacktestPast(state.autoPaper[sym], sym, b.dataset.bottf || '15m', [0,1,2,3,4,5,6], 0, 24, 1);
+      syncAutoBotFromAllSignals(state.autoPaper[sym], sym); saveAutoBots(); renderAutoBots(); toast('Đã đồng bộ toàn bộ lệnh cho ' + symMeta(sym).label);
       saveAutoBots();
       renderAutoBots();
     }));
@@ -5297,7 +5402,7 @@
     const badge = $('#ptAllWrBadge');
     if (!body || !badge) return;
     $$('.pt-all-setup-btn').forEach(b => b.classList.toggle('active', b.dataset.ptsetup === state.ptAllSetup));
-    const setups = state.ptAllSetup === 'all' ? ['h1', 'h4'] : [state.ptAllSetup];
+    const setups = state.ptAllSetup === 'all' ? ['h1', 'h4', 'm5_h1'] : [state.ptAllSetup];
     const perSym = [];
     let combined = [];
     for (const s of SYMBOLS) {
@@ -5735,7 +5840,13 @@
     state.sigTf = null;
     state.viewOffset = 0;
     state.selectedDrawId = null;
+    // Cập nhật ngay tab Dữ liệu / Active button để tránh cảm giác bị đứng khung 4H khi mạng chậm
+    if ($('#btnSymXau')) $('#btnSymXau').classList.toggle('active', sym === 'PAXGUSDT');
+    if ($('#btnSymBtc')) $('#btnSymBtc').classList.toggle('active', sym === 'BTCUSDT');
+    if ($('#dataSymTitle')) $('#dataSymTitle').textContent = `OHLCV · ${symMeta(sym).label} · ${TF_LBL[state.tf] || state.tf} (đang tải...)`;
+    refreshUI();
     await loadAllForCurrent();
+    refreshUI();
     if (state.chartMode === 'tv') renderTradingView();
   }
   async function switchTf(tf) {

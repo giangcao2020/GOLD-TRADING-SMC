@@ -3,8 +3,8 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-<title>XAUUSD SMC PRO V3.5 — Tổng hợp TP1/2/3 · ATR H2/H4</title>
-<link rel="stylesheet" href="style.css?v=63" />
+<title>XAUUSD SMC PRO V3.7 — Tổng hợp TP1/2/3 · ATR H2/H4</title>
+<link rel="stylesheet" href="style.css?v=65" />
 </head>
 <body>
 <div id="app" class="hide-draw-bar">
@@ -12,7 +12,7 @@
   <header class="topbar">
     <div class="brand">
       <div class="brand-badge">49</div>
-      <span>XAUUSD SMC PRO</span><span style="font-size:9.5px;font-weight:700;color:var(--gold);background:var(--gold-soft);padding:1px 5px;border-radius:4px">V3.5</span>
+      <span>XAUUSD SMC PRO</span><span style="font-size:9.5px;font-weight:700;color:var(--gold);background:var(--gold-soft);padding:1px 5px;border-radius:4px">V3.7</span>
     </div>
     <div class="sep"></div>
 
@@ -333,6 +333,7 @@
             <button class="sh-setup-btn active" data-shsetup="intraday">⚡ Intraday (Gộp)</button>
             <button class="sh-setup-btn" data-shsetup="h1">Setup H2</button>
             <button class="sh-setup-btn" data-shsetup="h4">Setup H4</button>
+            <button class="sh-setup-btn" data-shsetup="m5_h1">M5 · ATR H1</button>
           </div>
           <div class="sh-sym-tabs" id="shSymTabs">
             <button class="sh-sym-btn active" data-shsym="PAXGUSDT">XAUUSD<small id="wrSymXau">--%</small></button>
@@ -362,7 +363,7 @@
           <div id="dataTech"></div>
         </div>
         <div class="card">
-          <div class="card-hd"><span>ATR 14 &amp; Biên độ SL tối thiểu (Đa khung)</span><span>M15–W1</span></div>
+          <div class="card-hd"><span>ATR 14 &amp; Biên độ SL tối thiểu (Đa khung)</span><span>M5–W1</span></div>
           <div id="atrTfTable"></div>
         </div>
         <div class="card">
@@ -408,6 +409,7 @@
             <button class="pt-all-setup-btn active" data-ptsetup="intraday">⚡ Intraday</button>
             <button class="pt-all-setup-btn" data-ptsetup="h1">H2</button>
             <button class="pt-all-setup-btn" data-ptsetup="h4">H4</button>
+            <button class="pt-all-setup-btn" data-ptsetup="m5_h1">M5·H1</button>
           </div>
           <div id="paperAllSummaryBody"></div>
           <div style="font-size:9.8px;color:var(--text-3);margin-top:5px">Cơ chế: <b>Chạm TP1 tự động kéo SL về Entry (BE)</b> để gồng TP2/TP3 không rủi ro.</div>
@@ -688,6 +690,6 @@
 
 <div id="toast"></div>
 
-<script src="app.js?v=63"></script>
+<script src="app.js?v=65"></script>
 </body>
 </html>

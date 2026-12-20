@@ -2182,3 +2182,8 @@ table.atr-tbl tr.atr-active td { background: var(--gold-soft); font-weight: 700;
 .sh-tp-cell{flex-direction:column;align-items:flex-start;gap:1px}
 .sh-tp-cell small{font-size:8.3px;color:var(--text-3);font-weight:700;font-variant-numeric:tabular-nums}
 .sh-tp-cell.hit small{color:#15803d}
+
+/* V3.6: 4-tab setup bars & multi-open bot styling */
+.sh-setup-tabs, .pt-all-setup-tabs { flex-wrap: nowrap; overflow-x: auto; }
+.sh-setup-btn, .pt-all-setup-btn { white-space: nowrap; }
+.bot-open-list { display: flex; flex-direction: column; gap: 4px; margin-bottom: 5px; max-height: 180px; overflow-y: auto; }
