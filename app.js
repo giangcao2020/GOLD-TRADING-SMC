@@ -9,7 +9,7 @@
   ];
   const TFS = ['1m', '3m', '5m', '15m', '30m', '1h', '2h', '4h', '6h', '8h', '12h', '1d', '3d', '1w', '1M'];
   const TF_MS = {
-    '1m': 60000, '3m': 180000, '5m': 300000, '15m': 900000, '30m': 1800000,
+    '1m': 60000, '3m': 180000, '5m': 300000, '15m': 900000, '30m': 1800000, '45m': 2700000,
     '1h': 3600000, '2h': 7200000, '4h': 14400000, '6h': 21600000, '8h': 28800000, '12h': 43200000,
     '1d': 86400000, '3d': 259200000, '1w': 604800000, '1M': 2592000000
   };
@@ -31,6 +31,9 @@
     { id: 'fibauto', name: 'Auto Fib Retracement', desc: 'Tự kẻ Fib từ Pivot 5 (0.5 · 0.618 · 0.705 · 0.786 OTE)', color: '#d19c22' },
     { id: 'fibmtf', name: 'Target TP1/TP2/TP3 (FVG · Fib 0.5 · OB)', desc: 'TP1: FVG gần nhất · TP2: Fib 0.5 · TP3: OB phía trên/dưới', color: '#10b981' },
     { id: 'liq', name: 'Thanh khoản (4 nhóm)', desc: 'EQH/EQL, PDH/PDL, Swing H/L, Asia H/L', color: '#f97316' },
+    { id: 'candlepat', name: 'Mô hình nến (SMC PA)', desc: 'Engulfing, Morning/Evening Star, Inside Bar, Tweezer, 3WS/3BC', color: '#06b6d4' },
+    { id: 'reversal', name: 'Nến đảo chiều (Rejection)', desc: 'Pin Bar, Hammer, Shooting Star, Doji, Dragonfly/Gravestone', color: '#e11d48' },
+    { id: 'dailybias', name: 'Bias Daily (Xu hướng ngày)', desc: 'Xác định hướng D1, đường Daily Open, PDH/PDL & nhãn Bias', color: '#7c3aed' },
     { id: 'ema20', name: 'EMA 20', desc: 'Trung bình luỹ thừa nhanh', color: '#2563eb' },
     { id: 'ema50', name: 'EMA 50', desc: 'Xu hướng trung hạn SMC', color: '#d19c22' },
     { id: 'ema200', name: 'EMA 200', desc: 'Xu hướng dài hạn', color: '#8b5cf6' },
@@ -60,7 +63,7 @@
     scalePct: false,
     scaleLog: false,
     scaleAuto: true,
-    indicators: storage.get('t49_inds_v28', { swing: true, bos: true, sweep: true, fvg: true, ifvg: true, ob: true, iob: true, fibauto: true, fibmtf: false, liq: true, ema50: true, vol: true, rsi: true }),
+    indicators: storage.get('t49_inds_v29', { swing: true, bos: true, sweep: true, fvg: true, ifvg: true, ob: true, iob: true, fibauto: true, fibmtf: false, liq: true, candlepat: true, reversal: true, dailybias: true, ema50: true, vol: true, rsi: true }),
     cfg: storage.get('t49_cfg_v25', { swingLen: 5, fibLen: 5, iobLen: 3 }),
     candles: {},      // key: `${sym}_${tf}` -> [{t,o,h,l,c,v}]
     rawCandles: {},   // unshifted PAXGUSDT candles to prevent offset drift
@@ -683,6 +686,172 @@
       prevUp = up; prevDn = dn; prevDir = d;
     }
     return { st, dir };
+  }
+
+
+  // ==================== NEW SMC INDICATORS (MÔ HÌNH NẾN, NẾN ĐẢO CHIỀU, BIAS DAILY) ====================
+  function detectCandlePatterns(arr) {
+    const out = [];
+    if (!arr || arr.length < 4) return out;
+    for (let i = 2; i < arr.length; i++) {
+      const c = arr[i], p = arr[i - 1], p2 = arr[i - 2];
+      const rngC = Math.max(1e-6, c.h - c.l);
+      const rngP = Math.max(1e-6, p.h - p.l);
+      const rng2 = Math.max(1e-6, p2.h - p2.l);
+      const bC = Math.abs(c.c - c.o);
+      const bP = Math.abs(p.c - p.o);
+      const b2 = Math.abs(p2.c - p2.o);
+      const bullC = c.c > c.o, bearC = c.c < c.o;
+      const bullP = p.c > p.o, bearP = p.c < p.o;
+      const bull2 = p2.c > p2.o, bear2 = p2.c < p2.o;
+
+      // 1. Bullish / Bearish Engulfing
+      if (bullC && bearP && c.c >= p.o && c.o <= p.c && bC > bP * 1.08 && bC >= rngC * 0.45) {
+        out.push({ idx: i, dir: 'bull', tag: 'BE+', name: 'Bullish Engulfing', price: c.l });
+        continue;
+      }
+      if (bearC && bullP && c.c <= p.o && c.o >= p.c && bC > bP * 1.08 && bC >= rngC * 0.45) {
+        out.push({ idx: i, dir: 'bear', tag: 'BE-', name: 'Bearish Engulfing', price: c.h });
+        continue;
+      }
+      // 2. Morning Star / Evening Star (3-candle reversal)
+      const smallMid = bP <= rngP * 0.35 && bP < b2 * 0.55;
+      if (bear2 && b2 >= rng2 * 0.5 && smallMid && bullC && bC >= rngC * 0.5 && c.c >= (p2.o + p2.c) / 2) {
+        out.push({ idx: i, dir: 'bull', tag: 'MS★', name: 'Morning Star', price: Math.min(c.l, p.l) });
+        continue;
+      }
+      if (bull2 && b2 >= rng2 * 0.5 && smallMid && bearC && bC >= rngC * 0.5 && c.c <= (p2.o + p2.c) / 2) {
+        out.push({ idx: i, dir: 'bear', tag: 'ES★', name: 'Evening Star', price: Math.max(c.h, p.h) });
+        continue;
+      }
+      // 3. Three White Soldiers / Three Black Crows
+      if (bull2 && bullP && bullC && b2 >= rng2 * 0.55 && bP >= rngP * 0.55 && bC >= rngC * 0.55 && c.c > p.c && p.c > p2.c) {
+        out.push({ idx: i, dir: 'bull', tag: '3WS', name: 'Three White Soldiers', price: c.l });
+        continue;
+      }
+      if (bear2 && bearP && bearC && b2 >= rng2 * 0.55 && bP >= rngP * 0.55 && bC >= rngC * 0.55 && c.c < p.c && p.c < p2.c) {
+        out.push({ idx: i, dir: 'bear', tag: '3BC', name: 'Three Black Crows', price: c.h });
+        continue;
+      }
+      // 4. Tweezer Top / Bottom
+      const tol = Math.max(rngC, rngP) * 0.08;
+      if (bearP && bullC && Math.abs(c.l - p.l) <= tol && bC >= rngC * 0.4) {
+        out.push({ idx: i, dir: 'bull', tag: 'TwB', name: 'Tweezer Bottom', price: Math.min(c.l, p.l) });
+        continue;
+      }
+      if (bullP && bearC && Math.abs(c.h - p.h) <= tol && bC >= rngC * 0.4) {
+        out.push({ idx: i, dir: 'bear', tag: 'TwT', name: 'Tweezer Top', price: Math.max(c.h, p.h) });
+        continue;
+      }
+      // 5. Inside Bar (nén biên độ chờ phá vỡ)
+      if (c.h < p.h && c.l > p.l && rngP >= rngC * 1.45) {
+        out.push({ idx: i, dir: 'flat', tag: 'IB', name: 'Inside Bar', price: c.h });
+      }
+    }
+    return out;
+  }
+
+  function detectReversalCandles(arr) {
+    const out = [];
+    if (!arr || arr.length < 3) return out;
+    for (let i = 1; i < arr.length; i++) {
+      const c = arr[i];
+      const rng = Math.max(1e-6, c.h - c.l);
+      const body = Math.abs(c.c - c.o);
+      const uw = c.h - Math.max(c.o, c.c);
+      const lw = Math.min(c.o, c.c) - c.l;
+      const bodyPct = body / rng;
+      const uwPct = uw / rng;
+      const lwPct = lw / rng;
+
+      // Skip micro flat candles
+      const pRng = Math.max(1e-6, arr[i - 1].h - arr[i - 1].l);
+      if (rng < pRng * 0.35) continue;
+
+      if (bodyPct <= 0.1) {
+        if (lwPct >= 0.65 && uwPct <= 0.18) {
+          out.push({ idx: i, dir: 'bull', tag: 'DFD+', name: 'Dragonfly Doji', price: c.l });
+        } else if (uwPct >= 0.65 && lwPct <= 0.18) {
+          out.push({ idx: i, dir: 'bear', tag: 'GSD-', name: 'Gravestone Doji', price: c.h });
+        } else if (uwPct >= 0.32 && lwPct >= 0.32) {
+          out.push({ idx: i, dir: 'flat', tag: 'DOJI', name: 'Doji Đảo chiều', price: c.h });
+        }
+        continue;
+      }
+      // Pin Bar / Hammer (Bullish rejection)
+      if (lwPct >= 0.56 && uwPct <= 0.22 && bodyPct <= 0.36 && lw >= body * 1.9) {
+        out.push({ idx: i, dir: 'bull', tag: c.c >= c.o ? 'HAM' : 'PIN+', name: 'Bullish Pin Bar / Hammer', price: c.l });
+        continue;
+      }
+      // Pin Bar / Shooting Star (Bearish rejection)
+      if (uwPct >= 0.56 && lwPct <= 0.22 && bodyPct <= 0.36 && uw >= body * 1.9) {
+        out.push({ idx: i, dir: 'bear', tag: c.c <= c.o ? 'SS' : 'PIN-', name: 'Shooting Star / Bear Pin', price: c.h });
+      }
+    }
+    return out;
+  }
+
+  function computeDailyBias(sym = state.sym, curArr = []) {
+    const d1 = state.candles[keyOf(sym, '1d')] || [];
+    const arr = (curArr && curArr.length) ? curArr : (state.candles[keyOf(sym, state.tf)] || d1);
+    if (!arr.length && !d1.length) return null;
+
+    const lastPrice = (arr.length ? arr[arr.length - 1].c : d1[d1.length - 1].c);
+    // Daily Open (UTC+7 00:00)
+    const todayKey = utc7DayKey(arr.length ? arr[arr.length - 1].t : Date.now());
+    let dailyOpen = null, dailyOpenIdx = -1;
+    for (let i = arr.length - 1; i >= 0; i--) {
+      if (utc7DayKey(arr[i].t) === todayKey) { dailyOpen = arr[i].o; dailyOpenIdx = i; }
+      else if (dailyOpenIdx >= 0) break;
+    }
+    if (dailyOpen == null && d1.length) dailyOpen = d1[d1.length - 1].o;
+
+    // PDH / PDL from D1 (previous completed daily candle)
+    let pdh = null, pdl = null;
+    if (d1.length >= 2) {
+      pdh = d1[d1.length - 2].h;
+      pdl = d1[d1.length - 2].l;
+    } else if (arr.length >= 24) {
+      const liqTmp = detectLiquidity(arr, state.cfg?.swingLen || 5);
+      pdh = liqTmp.pdh; pdl = liqTmp.pdl;
+    }
+
+    // D1 EMA20 / EMA50 & D1 Structure
+    let score = 0;
+    const reasons = [];
+    if (d1.length >= 25) {
+      const e20 = calcEMA(d1, 20).slice(-1)[0];
+      const e50 = d1.length >= 52 ? calcEMA(d1, 50).slice(-1)[0] : e20;
+      const d1c = d1[d1.length - 1].c;
+      if (d1c > e20 && e20 >= e50) { score += 1; reasons.push('D1 EMA+'); }
+      else if (d1c < e20 && e20 <= e50) { score -= 1; reasons.push('D1 EMA-'); }
+      const d1Struct = detectStructure(d1, Math.min(4, state.cfg?.swingLen || 5));
+      if (d1Struct.lastBias === 'up') { score += 1; reasons.push('D1 Cấu trúc ↑'); }
+      else if (d1Struct.lastBias === 'dn') { score -= 1; reasons.push('D1 Cấu trúc ↓'); }
+      // Previous day body close momentum
+      const prevD = d1[d1.length - 2];
+      if (prevD) {
+        if (prevD.c > prevD.o) { score += 1; reasons.push('Nến D1 trước xanh'); }
+        else if (prevD.c < prevD.o) { score -= 1; reasons.push('Nến D1 trước đỏ'); }
+      }
+    }
+    if (dailyOpen != null) {
+      if (lastPrice > dailyOpen) { score += 1; reasons.push('Trên D-Open'); }
+      else if (lastPrice < dailyOpen) { score -= 1; reasons.push('Dưới D-Open'); }
+    }
+    // Check PDH/PDL sweep bias
+    if (pdl != null && arr.length) {
+      const todayLow = Math.min(...arr.slice(Math.max(0, dailyOpenIdx)).map(b => b.l));
+      if (todayLow < pdl && lastPrice > pdl) { score += 1; reasons.push('Quét PDL'); }
+    }
+    if (pdh != null && arr.length) {
+      const todayHigh = Math.max(...arr.slice(Math.max(0, dailyOpenIdx)).map(b => b.h));
+      if (todayHigh > pdh && lastPrice < pdh) { score -= 1; reasons.push('Quét PDH'); }
+    }
+
+    const bias = score >= 2 ? 'up' : (score <= -2 ? 'dn' : 'flat');
+    const label = bias === 'up' ? 'TĂNG ▲' : (bias === 'dn' ? 'GIẢM ▼' : 'TRUNG LẬP →');
+    return { bias, label, score, dailyOpen, dailyOpenIdx, pdh, pdl, reasons: reasons.slice(0, 3) };
   }
 
   function detectPivots(arr, len = 5) {
@@ -1377,7 +1546,7 @@
       { text: '6. M15 đã xác nhận MSS/CHoCH.', ok: isBuy ? m15BullMss : m15BearMss, detail: (isBuy ? m15BullMss : m15BearMss) ? 'Đã phá cấu trúc M15' : 'Chưa phá' },
       { text: '7. Có FVG hoặc OB M15 tìm Entry.', ok: isBuy ? Boolean(m15BullFvg || m15BullOb) : Boolean(m15BearFvg || m15BearOb), detail: (isBuy ? (m15BullFvg ? 'FVG+' : (m15BullOb ? 'OB+' : 'Chưa có')) : (m15BearFvg ? 'FVG-' : (m15BearOb ? 'OB-' : 'Chưa có'))) },
       { text: '8. Giá đã retest vùng Entry.', ok: isBuy ? m15RetestBuy : m15RetestSell, detail: (isBuy ? m15RetestBuy : m15RetestSell) ? 'Đang retest vùng' : 'Chờ giá hồi' },
-      { text: '9. Đã xác định SL & TP (BSL/SSL).', ok: Boolean(sigM15), detail: sigM15 ? `SL ${fmtP(sigM15.sl, sym)} · TP ${fmtP(sigM15.tp1, sym)}` : '—' },
+      { text: '9. Đã xác định SL & TP (khung M15).', ok: Boolean(sigM15), detail: sigM15 ? `M15: SL ${fmtP(sigM15.sl, sym)} · TP ${fmtP(sigM15.tp1, sym)}` : '—' },
       { text: '10. Risk/Reward đạt tối thiểu 1:2 (tuỳ chọn).', ok: rrOk, optional: true, detail: sigM15 ? `TP1 ${sigM15.rr1.toFixed(1)}R · TP2 ${sigM15.rr2.toFixed(1)}R` : '—' }
     ];
 
@@ -2357,6 +2526,51 @@
       }
     }
 
+    // Auto Daily Bias (D-Open line + PDH/PDL note + floating Bias pill)
+    if (state.indicators.dailybias) {
+      const db = computeDailyBias(state.sym, arr);
+      if (db) {
+        if (db.dailyOpen != null) {
+          const yDo = yOf(db.dailyOpen);
+          if (yDo >= PAD.top - 4 && yDo <= PAD.top + layout.plotH + 4) {
+            ctx.save();
+            ctx.strokeStyle = '#7c3aed';
+            ctx.lineWidth = 1.25;
+            ctx.setLineDash([6, 4]);
+            ctx.beginPath();
+            ctx.moveTo(PAD.left, yDo);
+            ctx.lineTo(PAD.left + layout.plotW, yDo);
+            ctx.stroke();
+            ctx.setLineDash([]);
+            ctx.fillStyle = '#7c3aed';
+            ctx.font = 'bold 9.5px ui-monospace, monospace';
+            ctx.textAlign = 'left';
+            ctx.fillText(`D-Open ${fmtP(db.dailyOpen)}`, PAD.left + 8, yDo - 4);
+            ctx.restore();
+          }
+        }
+        // Compact BIAS DAILY badge inside plot top-left
+        ctx.save();
+        const bCol = db.bias === 'up' ? '#059669' : (db.bias === 'dn' ? '#dc2626' : '#b7861c');
+        const txt = `BIAS DAILY: ${db.label} (${db.score >= 0 ? '+' : ''}${db.score}) · ${db.reasons.join(' · ') || 'Đang quét'}`;
+        ctx.font = 'bold 10px sans-serif';
+        const tw = Math.min(layout.plotW - 24, ctx.measureText(txt).width + 16);
+        const bx = PAD.left + 8, by = PAD.top + 8;
+        ctx.fillStyle = cssVar('--bg-2');
+        ctx.globalAlpha = 0.92;
+        ctx.fillRect(bx, by, tw, 20);
+        ctx.globalAlpha = 1;
+        ctx.strokeStyle = bCol;
+        ctx.lineWidth = 1.3;
+        ctx.strokeRect(bx, by, tw, 20);
+        ctx.fillStyle = bCol;
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(txt, bx + 8, by + 10, tw - 14);
+        ctx.restore();
+      }
+    }
+
     // Volume histogram (Enhanced clarity: Vol MA20 + spike highlights + live readout)
     if (state.indicators.vol) {
       const volH = layout.plotH * 0.22;
@@ -2443,6 +2657,60 @@
       const top = Math.min(yO, yC);
       const bodyH = Math.max(1.5, Math.abs(yC - yO));
       ctx.fillRect(x - barW / 2, top, barW, bodyH);
+    }
+
+    // Mô hình nến (Candlestick Patterns) & Nến đảo chiều (Reversal Candles)
+    if (state.indicators.candlepat || state.indicators.reversal) {
+      const usedSlots = new Map();
+      const placeTag = (idx, isHigh, tag, col, isFilled) => {
+        if (idx < b.startIdx || idx >= b.endIdx) return;
+        const x = xOf(idx);
+        const key = `${idx}_${isHigh ? 'H' : 'L'}`;
+        const stack = usedSlots.get(key) || 0;
+        usedSlots.set(key, stack + 1);
+        const c = arr[idx];
+        const yBase = isHigh ? yOf(c.h) - 14 - stack * 13 : yOf(c.l) + 14 + stack * 13;
+        if (yBase < PAD.top + 8 || yBase > PAD.top + layout.plotH - 6) return;
+        ctx.save();
+        ctx.font = 'bold 8.5px sans-serif';
+        const tw = ctx.measureText(tag).width;
+        const bw = tw + 6, bh = 11;
+        if (isFilled) {
+          ctx.fillStyle = col;
+          ctx.fillRect(x - bw / 2, yBase - bh / 2, bw, bh);
+          ctx.fillStyle = '#fff';
+        } else {
+          ctx.fillStyle = cssVar('--bg-2');
+          ctx.globalAlpha = 0.92;
+          ctx.fillRect(x - bw / 2, yBase - bh / 2, bw, bh);
+          ctx.globalAlpha = 1;
+          ctx.strokeStyle = col;
+          ctx.lineWidth = 0.9;
+          ctx.strokeRect(x - bw / 2, yBase - bh / 2, bw, bh);
+          ctx.fillStyle = col;
+        }
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(tag, x, yBase + 0.5);
+        ctx.restore();
+      };
+
+      if (state.indicators.candlepat) {
+        const pats = detectCandlePatterns(arr);
+        for (const p of pats) {
+          const isHigh = p.dir !== 'bull';
+          const col = p.dir === 'bull' ? '#0891b2' : (p.dir === 'bear' ? '#d97706' : '#64748b');
+          placeTag(p.idx, isHigh, p.tag, col, true);
+        }
+      }
+      if (state.indicators.reversal) {
+        const revs = detectReversalCandles(arr);
+        for (const r of revs) {
+          const isHigh = r.dir !== 'bull';
+          const col = r.dir === 'bull' ? '#059669' : (r.dir === 'bear' ? '#e11d48' : '#7c3aed');
+          placeTag(r.idx, isHigh, r.tag, col, false);
+        }
+      }
     }
 
     // Line indicator helper
@@ -2742,7 +3010,8 @@
     const i = Math.max(0, Math.min(arr.length - 1, idx));
     const c = arr[i];
     if (!c) return;
-    $('#hudSym').textContent = `${state.sym === 'PAXGUSDT' ? 'OANDA:XAUUSD' : symMeta().label} · ${TF_LBL[state.tf]}`;
+    const _xauLbl = (state.xauActiveSource === 'OANDA XAU_USD') ? 'OANDA:XAUUSD' : (state.xauActiveSource === 'Twelve Data XAU/USD' ? 'TD:XAUUSD' : 'XAUUSD (PAXG Proxy)');
+    $('#hudSym').textContent = `${state.sym === 'PAXGUSDT' ? _xauLbl : symMeta().label} · ${TF_LBL[state.tf]}`;
     const chg = c.c - c.o;
     const pct = c.o ? (chg / c.o) * 100 : 0;
     const cls = chg >= 0 ? 'up' : 'down';
@@ -3016,6 +3285,7 @@
       <div class="kv-row"><span>ATR 14</span><b>${fmtP(sig.atr)}</b></div>
       <div class="kv-row"><span>FVG / OTE gần</span><b>${sig.fvgLabel}</b></div>
       <div class="kv-row"><span>Thanh khoản</span><b>${sig.liqLabel}</b></div>
+      ${(() => { const _db = computeDailyBias(state.sym); return _db ? `<div class="kv-row"><span>Bias Daily</span><b><span class="bias-pill ${_db.bias}">${_db.label}</span></b></div>` : ''; })()}
     `;
 
     // Killzone status (UTC+7)
@@ -3038,7 +3308,7 @@
       i1, i2,
       entry: sig.entry,
       sl: sig.sl,
-      tp: sig.tp3 || sig.tp2
+      tp: sig.tp2 || sig.tp1
     });
     state.hideDraw = false;
     state.viewOffset = 0;
@@ -3375,7 +3645,7 @@
     if (!state.autoPaper) state.autoPaper = {};
     for (const sym of ['PAXGUSDT', 'BTCUSDT']) {
       if (!state.autoPaper[sym]) {
-        state.autoPaper[sym] = { enabled: true, balance: 10000, riskPct: 1, open: null, hist: [], lastBarT: 0 };
+        state.autoPaper[sym] = { enabled: true, setup: state.autoPaper[sym]?.setup || 'h4', balance: 10000, riskPct: 1, open: null, hist: [], lastBarT: 0 };
       }
     }
   }
@@ -3590,7 +3860,7 @@
     }));
     $$('[data-bot-reset]').forEach(b => b.addEventListener('click', () => {
       const sym = b.dataset.botReset;
-      state.autoPaper[sym] = { enabled: true, balance: 10000, riskPct: 1, open: null, hist: [], lastBarT: 0 };
+      state.autoPaper[sym] = { enabled: true, setup: state.autoPaper[sym]?.setup || 'h4', balance: 10000, riskPct: 1, open: null, hist: [], lastBarT: 0 };
       saveAutoBots();
       renderAutoBots();
       toast(`Đã đặt lại Bot ${symMeta(sym).label} về $10,000`);
@@ -3805,8 +4075,7 @@
     const botOpens = ['PAXGUSDT', 'BTCUSDT']
       .map(sym => state.autoPaper[sym]?.open)
       .filter(Boolean);
-    const totalOpenCnt = state.paper.open.length + botOpens.length;
-    $('#ptOpenCnt').textContent = totalOpenCnt;
+    $('#ptOpenCnt').textContent = state.paper.open.length + (botOpens.length ? ` (+${botOpens.length} Bot)` : '');
     const manualHtml = state.paper.open.map(o => {
       const cur = state.ticker[o.sym]?.price || o.entry;
       const pnl = (o.side === 'long' ? cur - o.entry : o.entry - cur) * o.qty;
@@ -3823,8 +4092,7 @@
     }).join('');
     const botOpenHtml = botOpens.map(o => {
       const cur = state.ticker[o.sym]?.price || o.entry;
-      const pnl = (o.side === 'long' ? cur - o.entry : o.entry - cur) * o.qty;
-      unreal += pnl;
+      const pnl = (o.side === 'long' ? cur - o.entry : o.entry - cur) * o.qty; // Bot PnL kept separate from manual account
       return `<div class="pos-item">
         <div style="display:flex;justify-content:space-between;align-items:center">
           <b><span class="bot-open-badge">BOT</span><span class="${o.side === 'long' ? 'up' : 'down'}">${o.side.toUpperCase()}</span> ${symMeta(o.sym).label} · ${TF_LBL[o.tf] || o.tf}</b>
@@ -4276,7 +4544,7 @@
       el.addEventListener('click', () => {
         const id = el.dataset.ind;
         state.indicators[id] = !state.indicators[id];
-        storage.set('t49_inds_v28', state.indicators);
+        storage.set('t49_inds_v29', state.indicators);
         renderIndModal();
         refreshUI();
       });
@@ -4375,7 +4643,7 @@
     renderChart();
   });
   if ($('#btnScanAllBotsPast')) $('#btnScanAllBotsPast').addEventListener('click', () => {
-    for (const s of ['PAXGUSDT', 'BTCUSDT']) runBotBacktestPast(state.autoPaper[s], s, '15m', [1,2,3,4,5], 7, 23, state.autoPaper[s].riskPct || 1);
+    for (const s of ['PAXGUSDT', 'BTCUSDT']) { const b = state.autoPaper[s]; runBotBacktestPast(b, s, b.setup === 'h1' ? '45m' : '4h', [0,1,2,3,4,5,6], 0, 24, b.riskPct || 1); }
     for (const cb of (state.customBots || [])) runBotBacktestPast(cb, cb.sym, cb.tf, cb.days, cb.startHr, cb.endHr, cb.riskPct);
     saveAutoBots();
     storage.set('t49_custom_bots_v30', state.customBots);
@@ -4482,7 +4750,10 @@
       state.indicators.bos = false;
       state.indicators.sweep = false;
       state.indicators.fibauto = false;
-      storage.set('t49_inds_v28', state.indicators);
+      state.indicators.candlepat = false;
+      state.indicators.reversal = false;
+      state.indicators.dailybias = false;
+      storage.set('t49_inds_v29', state.indicators);
     }
     saveDraws();
     refreshUI();
@@ -4639,6 +4910,7 @@
   }
 
   function connectLiveWs() {
+    if (state.tf === '45m') { closeLiveWs(); return; }
     if (state.sym === 'PAXGUSDT' && (state.xauActiveSource === 'OANDA XAU_USD' || state.xauActiveSource === 'Twelve Data XAU/USD')) {
       closeLiveWs();
       return;
