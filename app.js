@@ -2366,7 +2366,7 @@
   // ==================== CHART RENDERING ====================
   const canvas = $('#chartCanvas');
   const ctx = canvas.getContext('2d');
-  const PAD = { top: 44, right: 54, bottom: 52, left: 6 };
+  const PAD = { top: 52, right: 76, bottom: 54, left: 6 };
 
   function getLayout() {
     const rect = canvas.getBoundingClientRect();
@@ -2523,7 +2523,7 @@
     ctx.clip();
 
     // Vùng cuối tuần (Sat–Sun) cho XAUUSD PAXG proxy để dễ phân biệt nến đi ngang thanh khoản thấp
-    if (state.sym === 'PAXGUSDT') {
+    if (state.sym === 'PAXGUSDT' && state.xauActiveSource !== 'Twelve Data XAU/USD' && state.xauActiveSource !== 'OANDA XAU_USD') {
       let wkStart = -1;
       for (let i = b.startIdx; i <= b.endIdx; i++) {
         const bar = arr[i];
@@ -3929,6 +3929,70 @@
 
 
   // ==================== SIGNAL HISTORY (100 GẦN NHẤT) ====================
+  // Gộp 2 nến M5 thành nến M10 chuẩn UTC để lọc đảo chiều mạnh ưu tiên M10/M15
+  function build10mFrom5m(m5) {
+    if (!Array.isArray(m5) || m5.length < 2) return [];
+    const out = [];
+    for (let i = 0; i < m5.length; i++) {
+      const b = m5[i];
+      const bucket = Math.floor(b.t / 600000) * 600000;
+      const last = out[out.length - 1];
+      if (!last || last.t !== bucket) {
+        out.push({ t: bucket, o: b.o, h: b.h, l: b.l, c: b.c, v: b.v || 0 });
+      } else {
+        if (b.h > last.h) last.h = b.h;
+        if (b.l < last.l) last.l = b.l;
+        last.c = b.c;
+        last.v += (b.v || 0);
+      }
+    }
+    return out;
+  }
+
+  // Cho phép ngược hướng MTF nếu nến khung nhỏ (ưu tiên M10, M15) đảo chiều mạnh VÀ chạm/trùng đường EMA (20/34/50/89/200)
+  function checkCounterMtfReversalWithEma(sym, entryTime, isLong, curArr, curIdx) {
+    const c = curArr[curIdx];
+    if (!c) return { ok: false, tag: '' };
+    const m5 = state.candles[keyOf(sym, '5m')] || [];
+    const m10 = build10mFrom5m(m5);
+    const m15 = state.candles[keyOf(sym, '15m')] || [];
+    const checkTf = (tfArr, tfLbl) => {
+      if (!tfArr || tfArr.length < 35) return null;
+      let idx = -1;
+      for (let k = tfArr.length - 1; k >= 2; k--) {
+        if (tfArr[k].t <= entryTime) { idx = k; break; }
+      }
+      if (idx < 25) return null;
+      const bar = tfArr[idx], prev = tfArr[idx - 1];
+      const rng = Math.max(1e-6, bar.h - bar.l);
+      const body = Math.abs(bar.c - bar.o);
+      const lw = (Math.min(bar.o, bar.c) - bar.l) / rng;
+      const uw = (bar.h - Math.max(bar.o, bar.c)) / rng;
+      const atrLocal = calcATR(tfArr.slice(Math.max(0, idx - 20), idx + 1), 14).slice(-1)[0] || (rng * 1.1);
+      const strongRev = isLong
+        ? ((bar.c > bar.o && prev.c < prev.o && bar.c >= prev.o && body >= atrLocal * 0.72) || (lw >= 0.48 && bar.c >= bar.o) || (bar.c > bar.o && body >= atrLocal * 0.90 && body / rng >= 0.62))
+        : ((bar.c < bar.o && prev.c > prev.o && bar.c <= prev.o && body >= atrLocal * 0.72) || (uw >= 0.48 && bar.c <= bar.o) || (bar.c < bar.o && body >= atrLocal * 0.90 && body / rng >= 0.62));
+      if (!strongRev) return null;
+      // Kiểm tra trùng cụm đường EMA (20/34/50/89/200)
+      const slice = tfArr.slice(Math.max(0, idx - 210), idx + 1);
+      const tol = Math.max(atrLocal * 0.50, bar.c * 0.0012);
+      for (const per of [20, 34, 50, 89, 200]) {
+        if (slice.length < per) continue;
+        const emaVal = calcEMA(slice, per).slice(-1)[0];
+        if (!emaVal) continue;
+        if (bar.l - tol <= emaVal && bar.h + tol >= emaVal) {
+          return `${tfLbl}·EMA${per}`;
+        }
+      }
+      return null;
+    };
+    const r10 = checkTf(m10, 'M10');
+    if (r10) return { ok: true, tag: `Đảo chiều ${r10}` };
+    const r15 = checkTf(m15, 'M15');
+    if (r15) return { ok: true, tag: `Đảo chiều ${r15}` };
+    return { ok: false, tag: '' };
+  }
+
   function buildRecentSignalHistoryForSym(sym, limit = 100, setup = 'h4') {
     const items = [];
     const tfs = setup === 'm5_h1' ? ['5m'] : ['15m']; // M5·H1 vào lệnh từ M5; H2 & H4 vào lệnh từ M15
@@ -3953,7 +4017,7 @@
           const c = arr[i], p = arr[i - 1];
           // Chặn giờ chết 23:00–06:59 UTC+7 (chiếm 38.3% tổng lệnh SL trong phân tích thực tế)
           const hrUtc7 = new Date(c.t + 7 * 3600 * 1000).getUTCHours();
-          if (hrUtc7 >= 23 || hrUtc7 < 7) continue;
+          if (hrUtc7 >= 1 && hrUtc7 < 7) continue;
           const atr = atrArr[i] || (c.c * 0.004);
           const e50 = ema50[i] || c.c;
           const e50Prev = ema50[i - 8] || e50;
@@ -3969,9 +4033,14 @@
           if (swAtI.isSideway && swAtI.dir !== 'flat') {
             isLong = swAtI.dir === 'up';
           }
-          // Chặn lệnh đi ngược rõ rệt xu hướng khung Setup (H2 cho Setup H2, H4 cho Setup H4)
-          if (htfBiasAtT === 'up' && !isLong) continue;
-          if (htfBiasAtT === 'dn' && isLong) continue;
+          // Cho phép ngược hướng MTF nếu nến khung nhỏ (ưu tiên M10/M15) đảo chiều mạnh VÀ trùng đường EMA
+          let counterMtfTag = '';
+          const isCounterMtf = (htfBiasAtT === 'up' && !isLong) || (htfBiasAtT === 'dn' && isLong);
+          if (isCounterMtf) {
+            const cm = checkCounterMtfReversalWithEma(sym, c.t, isLong, arr, i);
+            if (!cm.ok) continue;
+            counterMtfTag = cm.tag;
+          }
           // Tránh vào ngược nhịp hồi mạnh tại cụm EMA 20/34/50/89/200
           const emaZoneI = checkEmaPullbackZone(arr, i, isLong, atr);
           if (emaZoneI.blockEntry) continue;
@@ -3994,11 +4063,8 @@
           const confirmCandle = isLong
             ? ((c.c > c.o && p.c < p.o && c.c >= p.o) || (lw >= 0.4 && c.c >= c.o) || (c.c > c.o && body / rng >= 0.52))
             : ((c.c < c.o && p.c > p.o && c.c <= p.o) || (uw >= 0.4 && c.c <= c.o) || (c.c < c.o && body / rng >= 0.52));
-          const _preIct = detectIctSmcSetups(arr, i, isLong, atr, true, true);
-          if (!_preIct && !(trendOk && rsiOk && pullbackOk && confirmCandle && (sweepLike || dispLike))) continue;
-
           const entry = c.c;
-          // Tìm FVG / OB gần nhất quanh điểm vào để đặt SL ngoài biên + đệm ATR (tránh SL ngắn)
+          // Tìm FVG / OB gần nhất TRƯỚC khi lọc ICT/SMC để tránh tín hiệu ảo làm tuột Winrate (đặc biệt M5·H1)
           let nearFvg = null, nearOb = null;
           for (let k = i; k >= Math.max(2, i - 14); k--) {
             if (!nearFvg) {
@@ -4011,6 +4077,9 @@
             }
             if (nearFvg && nearOb) break;
           }
+          const _preIct = detectIctSmcSetups(arr, i, isLong, atr, nearFvg, nearOb);
+          const _stdOk = trendOk && rsiOk && pullbackOk && confirmCandle && (sweepLike || dispLike);
+          if (!counterMtfTag && !_preIct && !_stdOk) continue;
           // Require structural zone OR sweep rejection to avoid noisy entries
           if (!nearFvg && !nearOb && !sweepLike) continue;
           const look = arr.slice(Math.max(0, i - 36), i);
@@ -4804,7 +4873,7 @@
     badge.textContent = closed > 0 ? `${symMeta(state.shSym).label} ${wr}% WR` : '--% WR';
 
     const tpr = calcTpRates(all);
-    const atrUseLbl = state.shSetup === 'intraday' ? 'Intraday (giữ 1 lệnh điểm XS cao nhất / 6h từ H2 + H4 + ICT/SMC)' : (state.shSetup === 'h1' ? 'ATR H2' : 'ATR H4');
+    const atrUseLbl = state.shSetup === 'intraday' ? 'Intraday (H2 + H4 + M5·ATR H1 · ICT/SMC)' : (state.shSetup === 'm5_h1' ? 'ATR H1 · ICT/SMC' : (state.shSetup === 'h1' ? 'ATR H2' : 'ATR H4'));
     sumBox.innerHTML = `
       <div class="sh-stats">
         <div class="sh-stat"><span>Tổng</span><b>${all.length}</b></div>
@@ -4817,7 +4886,7 @@
         <div class="tp-rate-box"><span>Đạt TP2</span><b class="gold">${tpr.p2}%</b><small>${tpr.t2}/${tpr.n}</small></div>
         <div class="tp-rate-box"><span>Đạt TP3</span><b style="color:#0ea5e9">${tpr.p3}%</b><small>${tpr.t3}/${tpr.n}</small></div>
       </div>
-      <div style="font-size:9.3px;color:var(--text-3);margin-bottom:4px">Vào lệnh: <b>M15</b> · Biên độ SL/TP theo <b>${atrUseLbl}</b></div>
+      <div style="font-size:9.3px;color:var(--text-3);margin-bottom:4px">Vào lệnh: <b>${state.shSetup === 'm5_h1' ? 'M5' : (state.shSetup === 'intraday' ? 'M5/M15' : 'M15')}</b> · Biên độ SL/TP theo <b>${atrUseLbl}</b></div>
       <div class="acc-meter"><i style="width:${wr}%;background:${wr >= 55 ? 'var(--up)' : (wr >= 45 ? 'var(--gold)' : 'var(--down)')}"></i></div>
     `;
 
@@ -5068,15 +5137,19 @@
       const bSt = calcPerfStats(bot.hist || []);
       const totalPnl = +bSt.totalPnl.toFixed(2);
       const pnlRowHtml = `<div class="bot-pnl-row"><div class="bot-pnl-box"><span>Tổng: ${tot + openList.length} (${tot} đóng · ${openList.length} mở) · PnL</span><b class="${totalPnl >= 0 ? 'up' : 'down'}">${totalPnl >= 0 ? '+$' : '-$'}${Math.abs(totalPnl).toFixed(2)}</b></div><div class="bot-pnl-box"><span>PF / DD</span><b>${bSt.pf} / ${bSt.maxDd}%</b></div></div>`;
-      const histOpenRow = bot.open ? `<div class="bot-hist-item expanded" data-bhist-toggle>
-        <div class="bot-hist-row"><span><span class="bot-open-badge">MỞ</span>${bot.open.side.toUpperCase()} ${TF_LBL[bot.open.tf] || bot.open.tf}<br><small style="color:var(--text-3);font-size:9px">🕒 ${fmtTimeUtc7(bot.open.openTime || bot.open.barT)}</small></span><b class="${unreal >= 0 ? 'up' : 'down'} mono">${unreal >= 0 ? '+$' : '-$'}${Math.abs(unreal).toFixed(2)}</b></div>
-        <div class="bot-hist-detail">
-          <span>Vào: <b>${fmtTimeUtc7(bot.open.openTime || bot.open.barT)}</b></span>
-          <span>Entry: <b>${fmtP(bot.open.entry, sym)}</b></span>
-          <span>SL: <b class="down">${fmtP(bot.open.sl, sym)}</b></span>
-          <span>TP1: <b class="up">${fmtP(bot.open.tp1, sym)}</b></span>
-        </div>
-      </div>` : '';
+      const histOpenRow = openList.map(o => {
+        const uo = o.status === 'pending' ? 0 : (o.side === 'long' ? cur - o.entry : o.entry - cur) * o.qty;
+        const bLbl = o.status === 'pending' ? 'CHỜ' : 'MỞ';
+        return `<div class="bot-hist-item expanded" data-bhist-toggle>
+          <div class="bot-hist-row"><span><span class="bot-open-badge">${bLbl}</span>${o.side.toUpperCase()} ${TF_LBL[o.tf] || o.tf} <small style="color:var(--gold)">[${o.srcSetupLbl || ''}]</small><br><small style="color:var(--text-3);font-size:9px">🕒 ${fmtTimeUtc7(o.openTime || o.barT)}</small></span><b class="${uo >= 0 ? 'up' : 'down'} mono">${o.status === 'pending' ? 'Chờ' : ((uo >= 0 ? '+$' : '-$') + Math.abs(uo).toFixed(2))}</b></div>
+          <div class="bot-hist-detail">
+            <span>Vào: <b>${fmtTimeUtc7(o.openTime || o.barT)}</b></span>
+            <span>Entry: <b>${fmtP(o.entry, sym)}</b></span>
+            <span>SL: <b class="down">${fmtP(o.sl, sym)}</b></span>
+            <span>TP1: <b class="up">${fmtP(o.tp1, sym)}</b></span>
+          </div>
+        </div>`;
+      }).join('');
       const histHtml = histOpenRow + bot.hist.map(h =>
         `<div class="bot-hist-item" data-bhist-toggle>
           <div class="bot-hist-row"><span>${h.side.toUpperCase()} ${TF_LBL[h.tf] || h.tf} · ${h.reason} <small style="color:var(--text-3)">▾</small><br><small style="color:var(--text-3);font-size:9px">🕒 ${fmtTimeUtc7(h.openTime || h.closeTime)}</small></span><b class="${h.pnl >= 0 ? 'up' : 'down'} mono">${h.pnl >= 0 ? '+$' : '-$'}${Math.abs(h.pnl).toFixed(2)}</b></div>

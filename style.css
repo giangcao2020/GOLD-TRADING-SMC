@@ -2187,3 +2187,7 @@ table.atr-tbl tr.atr-active td { background: var(--gold-soft); font-weight: 700;
 .sh-setup-tabs, .pt-all-setup-tabs { flex-wrap: nowrap; overflow-x: auto; }
 .sh-setup-btn, .pt-all-setup-btn { white-space: nowrap; }
 .bot-open-list { display: flex; flex-direction: column; gap: 4px; margin-bottom: 5px; max-height: 180px; overflow-y: auto; }
+
+/* V3.8: Prevent badge wrapping & tighten setup tab active state */
+.acc-pill, .sh-wr-pill { white-space: nowrap; }
+.sh-setup-btn.active, .pt-all-setup-btn.active { transition: background 0.1s ease, color 0.1s ease; }
