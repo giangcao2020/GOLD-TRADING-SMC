@@ -36,6 +36,7 @@
     { id: 'liq', name: 'Thanh khoản (4 nhóm)', desc: 'EQH/EQL, PDH/PDL, Swing H/L, Asia H/L', color: '#f97316' },
     { id: 'chartpat', name: 'Mô hình giá (VĐV · Cốc · 2 Đỉnh/Đáy)', desc: 'Vai-Đầu-Vai, Cốc & Tay Cầm, 2/3 Đỉnh Đáy, Tam giác, Cái nêm', color: '#06b6d4' },
     { id: 'reversal', name: 'Nến đảo chiều (Rejection)', desc: 'Pin Bar, Hammer, Shooting Star, Doji, Dragonfly/Gravestone', color: '#e11d48' },
+    { id: 'structpivot', name: 'Structural Pivot (3R · EQ · 3S)', desc: 'Vẽ 3 vùng xoay trên, 3 vùng xoay dưới và vùng cân bằng kèm trạng thái Giữ/Gãy', color: '#38bdf8', on: true },
     { id: 'keylevel', name: 'Key Level (Vùng Phản Ứng SMC)', desc: 'Vẽ biên Cung/Cầu, PDH/PDL, FVG Sweep, EQL & Breaker Block trên Canvas', color: '#eab308', on: true },
     { id: 'dailybias', name: 'Bias Daily (Xu hướng ngày)', desc: 'Xác định hướng D1, đường Daily Open, PDH/PDL & nhãn Bias', color: '#7c3aed' },
     { id: 'ema20', name: 'EMA 20', desc: 'Trung bình luỹ thừa nhanh', color: '#2563eb' },
@@ -635,10 +636,10 @@
     updateConnPill();
     // V4.9 Fast Load Giai đoạn 1: tải nhanh dữ liệu cốt lõi để hiện biểu đồ & tín hiệu ngay (<1s)
     await Promise.all([
-      fetchKlines(_symLoad, state.tf, 300),
-      fetchKlines(_symLoad, '15m', 350),
-      fetchKlines(_symLoad, '1h', 350),
-      fetchKlines(_symLoad, '4h', 250)
+      fetchKlines(_symLoad, state.tf, 600),
+      fetchKlines(_symLoad, '15m', 1000),
+      fetchKlines(_symLoad, '1h', 800),
+      fetchKlines(_symLoad, '4h', 400)
     ]);
     if (_symLoad !== state.sym) return;
     if (_symLoad === 'PAXGUSDT' && state.xauActiveSource !== 'OANDA XAU_USD' && state.xauActiveSource !== 'Twelve Data XAU/USD') await fetchSpotXau();
@@ -2580,6 +2581,27 @@
       _usedLblY.push(y);
       return true;
     };
+
+    // V5.0: Vẽ chỉ báo Structural Pivot (3 vùng xoay trên R1–R3 · Cân bằng EQ · 3 vùng xoay dưới S1–S3)
+    if (state.indicators.structpivot) {
+      const spLadder = getStructuralPivotLadder(state.sym || 'PAXGUSDT');
+      for (const lv of spLadder) {
+        if (lv.price < b.minP || lv.price > b.maxP) continue;
+        const y = Math.round(yOf(lv.price)) + 0.5;
+        ctx.strokeStyle = lv.kind === 'eq' ? '#38bdf8' : (lv.kind === 'res' ? 'rgba(248,113,113,0.65)' : 'rgba(52,211,153,0.65)');
+        ctx.lineWidth = lv.kind === 'eq' ? 1.5 : 1;
+        ctx.setLineDash(lv.kind === 'eq' ? [6, 3] : [3, 4]);
+        ctx.beginPath(); ctx.moveTo(PAD.left, y); ctx.lineTo(PAD.left + layout.plotW, y); ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.lineWidth = 1;
+        if (_canDrawLbl(y - 3)) {
+          ctx.fillStyle = lv.kind === 'eq' ? '#38bdf8' : (lv.status === 'GIỮ TRÊN' ? '#34d399' : (lv.status === 'GÃY DƯỚI' ? '#f87171' : '#facc15'));
+          ctx.font = 'bold 8.8px sans-serif';
+          ctx.textAlign = 'right';
+          ctx.fillText(`${lv.id} ${fmtP(lv.price)} · ${lv.status}`, PAD.left + layout.plotW - 6, y - 2);
+        }
+      }
+    }
 
     // V4.7: Vẽ chỉ báo Key Level (Cung/Cầu, PDH/PDL, FVG Sweep, EQL, Breaker Block) & tô sáng vùng đang phản ứng
     if (state.indicators.keylevel) {
@@ -4554,7 +4576,7 @@
       for (let j = i + 1; j < stillActive.length; j++) {
         const b = stillActive[j];
         if (b.status !== 'pending' && b.status !== 'open') continue;
-        if (a.sym !== b.sym || a.side === b.side) continue;
+        if (a.sym !== b.sym || a.side === b.side || Math.abs((a.time || 0) - (b.time || 0)) > 6 * 3600 * 1000) continue;
         const pa = _tfPrio(a.tf), pb = _tfPrio(b.tf);
         if (pb > pa) {
           a.status = 'expired';
@@ -5085,9 +5107,10 @@
         kept[idx] = cand;
       }
     }
-    enforceConflictAndPriorityRules(kept);
-    kept.sort((a, b) => (b.time || 0) - (a.time || 0));
-    return kept.slice(0, limit);
+    const saneKept = kept.filter(x => isSignalPriceSane(x));
+    enforceConflictAndPriorityRules(saneKept);
+    saneKept.sort((a, b) => (b.time || 0) - (a.time || 0));
+    return saneKept.slice(0, limit);
   }
 
   function renderSignalHistoryCard() {
@@ -5100,7 +5123,7 @@
     // Compute Winrate individually for each symbol tab
     $$('.sh-setup-btn').forEach(b => b.classList.toggle('active', b.dataset.shsetup === state.shSetup));
     const calcWr = (symId) => {
-      const list = state.shSetup === 'intraday' ? buildIntradaySignalsForSym(symId, 100) : buildRecentSignalHistoryForSym(symId, 100, state.shSetup);
+      const list = (state.shSetup === 'intraday' ? buildIntradaySignalsForSym(symId, 100) : buildRecentSignalHistoryForSym(symId, 100, state.shSetup)).filter(x => isSignalPriceSane(x));
       const w = list.filter(x => x.status === 'win').length;
       const l = list.filter(x => x.status === 'loss').length;
       const cl = w + l;
@@ -5636,6 +5659,46 @@
     return { lvl, cls, dir };
   }
 
+
+  // V5.0: Structural Pivot Ladder — 3 vùng xoay trên (R1–R3), Vùng cân bằng (EQ), 3 vùng xoay dưới (S1–S3)
+  function getStructuralPivotLadder(sym) {
+    const isXau = sym === 'PAXGUSDT';
+    const cur = state.ticker[sym]?.price || ((state.candles[keyOf(sym, '15m')] || []).slice(-1)[0]?.c) || 0;
+    const h4 = state.candles[keyOf(sym, '4h')] || state.candles[keyOf(sym, '1h')] || [];
+    let eq = 0, step = 0;
+    if (isXau) {
+      eq = 3660;
+      step = h4.length >= 20 ? Math.max(12, Math.min(45, (calcATR(h4, 14).slice(-1)[0] || 18) * 1.1)) : 20;
+    } else if (h4.length >= 20) {
+      const win = h4.slice(-36);
+      const hi = Math.max(...win.map(b => b.h));
+      const lo = Math.min(...win.map(b => b.l));
+      eq = (hi + lo) / 2;
+      step = Math.max(cur * 0.008, (hi - lo) / 6);
+    } else if (cur > 0) {
+      eq = cur;
+      step = cur * 0.012;
+    } else {
+      return [];
+    }
+    const tol = isXau ? 2.5 : Math.max(15, cur * 0.0022);
+    const mk = (id, label, price, kind) => {
+      const diff = cur ? (cur - price) : 0;
+      const status = !cur ? '—' : (Math.abs(diff) <= tol ? 'ĐANG CHẠM' : (diff > 0 ? 'GIỮ TRÊN' : 'GÃY DƯỚI'));
+      const stCls = Math.abs(diff) <= tol ? 'sp-st-eq' : (diff > 0 ? 'sp-st-up' : 'sp-st-dn');
+      return { id, label, price, kind, diff, status, stCls };
+    };
+    return [
+      mk('R3', 'Xoay trên R3', eq + step * 3, 'res'),
+      mk('R2', 'Xoay trên R2', eq + step * 2, 'res'),
+      mk('R1', 'Xoay trên R1', eq + step * 1, 'res'),
+      mk('EQ', 'Cân bằng (EQ)', eq, 'eq'),
+      mk('S1', 'Xoay dưới S1', eq - step * 1, 'sup'),
+      mk('S2', 'Xoay dưới S2', eq - step * 2, 'sup'),
+      mk('S3', 'Xoay dưới S3', eq - step * 3, 'sup')
+    ];
+  }
+
   function renderStructuralPivotCard() {
     const box = $('#structPivotBody');
     const badge = $('#spBadge');
@@ -5660,6 +5723,7 @@
       badge.textContent = isTouch ? `● Chạm Pivot · ${st.lvl}` : (diff >= 0 ? 'TRÊN PIVOT' : 'DƯỚI PIVOT');
     }
     const lastUpd = fmtTimeUtc7(Date.now());
+    const ladder = getStructuralPivotLadder(sym);
     box.innerHTML = `<div class="sp-box">
       <div style="display:flex;justify-content:space-between;align-items:center">
         <b>${piv.name}</b>
@@ -5671,7 +5735,17 @@
         <div class="sp-cell"><small>Cập nhật</small><b>${lastUpd.slice(6, 11)}</b></div>
       </div>
       <div class="sp-pred">${st.dir}</div>
-      <div style="font-size:9px;color:var(--text-3);margin-top:3px">${piv.note}</div>
+      <table class="sp-lad">
+        <thead><tr><th>Vùng xoay</th><th>Giá</th><th>Trạng thái</th><th>Cách giá</th></tr></thead>
+        <tbody>
+          ${ladder.map(lv => `<tr>
+            <td style="color:${lv.kind === 'eq' ? '#38bdf8' : (lv.kind === 'res' ? '#f87171' : '#34d399')}">${lv.label}</td>
+            <td><b>${fmtP(lv.price, sym)}</b></td>
+            <td class="${lv.stCls}">${lv.status}</td>
+            <td>${lv.diff >= 0 ? '+' : ''}${fmtP(lv.diff, sym)}</td>
+          </tr>`).join('')}
+        </tbody>
+      </table>
     </div>`;
   }
 
