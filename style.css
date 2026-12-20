@@ -2233,3 +2233,11 @@ table.atr-tbl tr.atr-active td { background: var(--gold-soft); font-weight: 700;
 .wk-acc-item { display: block !important; flex-shrink: 0 !important; margin-bottom: 6px; width: 100%; }
 .wk-acc-hd { min-height: 32px; box-sizing: border-box; }
 .bot-toggle { white-space: nowrap !important; flex-shrink: 0 !important; }
+
+/* V4.6: AE Trading Key-Level Reversal auxiliary card */
+.ae-kl-row { display: flex; justify-content: space-between; align-items: center; gap: 6px; padding: 4px 6px; border-radius: 6px; font-size: 9.8px; margin-bottom: 4px; background: rgba(148,163,184,0.07); border-left: 3px solid transparent; }
+.ae-kl-row.sell { border-left-color: var(--down, #ef4444); }
+.ae-kl-row.buy  { border-left-color: var(--up, #10b981); }
+.ae-kl-row.liq  { border-left-color: var(--gold, #eab308); }
+.ae-kl-row.touch { background: rgba(234,179,8,0.16); outline: 1px solid rgba(234,179,8,0.55); }
+.ae-kl-note { font-size: 9.3px; color: var(--text-3); line-height: 1.4; margin-top: 4px; padding-top: 4px; border-top: 1px dashed rgba(148,163,184,0.2); }

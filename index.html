@@ -3,8 +3,8 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-<title>XAUUSD SMC PRO V4.5 — Tổng hợp TP1/2/3 · ATR H2/H4</title>
-<link rel="stylesheet" href="style.css?v=73" />
+<title>XAUUSD SMC PRO V4.6 — Tổng hợp TP1/2/3 · ATR H2/H4</title>
+<link rel="stylesheet" href="style.css?v=74" />
 </head>
 <body>
 <div id="app" class="hide-draw-bar">
@@ -12,7 +12,7 @@
   <header class="topbar">
     <div class="brand">
       <div class="brand-badge">49</div>
-      <span>XAUUSD SMC PRO</span><span style="font-size:9.5px;font-weight:700;color:var(--gold);background:var(--gold-soft);padding:1px 5px;border-radius:4px">V4.5</span>
+      <span>XAUUSD SMC PRO</span><span style="font-size:9.5px;font-weight:700;color:var(--gold);background:var(--gold-soft);padding:1px 5px;border-radius:4px">V4.6</span>
     </div>
     <div class="sep"></div>
 
@@ -241,7 +241,14 @@
       <section class="side-pane active" id="pane-signals">
         <button class="btn-primary btn-scan-all" style="width:100%;margin-bottom:8px" data-scan-all>🔄 Quét toàn bộ dữ liệu</button>
         <div id="activeSignalCard"></div>
-        <div id="ictM15H4Card"></div>
+                <div class="card" id="aeKeyLevelsCard">
+          <div class="card-hd">
+            <span>🧭 Phụ trợ SMC: Vùng Phản Ứng (Key Levels)</span>
+            <span id="aeKlBadge" class="acc-pill mid" style="font-size:9px">Chờ giá về biên</span>
+          </div>
+          <div id="aeKeyLevelsBody"></div>
+        </div>
+<div id="ictM15H4Card"></div>
 
         <div class="card" id="smcEntryFilterCard">
           <div class="card-hd">
@@ -644,6 +651,6 @@
 
 <div id="toast"></div>
 
-<script src="app.js?v=73"></script>
+<script src="app.js?v=74"></script>
 </body>
 </html>

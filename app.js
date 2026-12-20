@@ -3443,7 +3443,7 @@
     runAutoBots();
     renderPaperAllSummary();
     renderPaper();
-    renderAutoBots();
+    renderAutoBots(); renderAeKeyLevelsCard();
     renderSignalHistoryCard();
     saveDraws();
     $('#indCount').textContent = `(${Object.values(state.indicators).filter(Boolean).length})`;
@@ -4506,7 +4506,7 @@
       .filter(x => x.status === 'pending' || x.status === 'open')
       .sort((a, b) => (b.time || 0) - (a.time || 0)); // Mới nhất trước
     // Rule 1 (V4.4): Trên CÙNG 1 cặp tiền KHÔNG bao giờ mở song song cả BUY & SELL (ưu tiên M15 > H1 > M5, cùng khung giữ lệnh mới nhất)
-    const _tfPrio = (t) => t === '15m' ? 3 : (t === '1h' ? 2 : (t === '5m' ? 1 : 0));
+    const _tfPrio = () => 1; // V4.6: Trả ưu tiên M5/M15 về ban đầu — lệnh ngược hướng giữ lệnh MỚI NHẤT
     for (let i = 0; i < stillActive.length; i++) {
       const a = stillActive[i];
       if (a.status !== 'pending' && a.status !== 'open') continue;
@@ -5025,9 +5025,9 @@
     if (c.session && /KZ|London|NY/i.test(c.session)) sc += 10;
     const rrVal = Math.min(4.0, Math.max(0.8, Number(c.rr2 || c.rr1 || c.rr || 1.2)));
     sc += rrVal * 5;
-    if (c.setup === 'h4') sc += 14; // V4.3: Ưu tiên chính M15 chốt lãi theo ATR H4
-    else if (c.setup === 'h1') sc += 7;
-    else if (c.setup === 'm5_h1') sc += (c.ictTag ? 5 : 2); // M5 chốt lãi theo ATR H1
+    if (c.setup === 'h1') sc += 8;
+    else if (c.setup === 'h4') sc += (c.sym === 'PAXGUSDT' ? 6 : 5);
+    else if (c.setup === 'm5_h1') sc += (c.ictTag ? 8 : 4);
     if (c.source === 'live') sc += 6;
     return Math.min(99, Math.round(sc));
   }
@@ -5444,7 +5444,7 @@
         const tp1 = isLong ? entry + slDist * 1.2 : entry - slDist * 1.2;
         const tp2 = isLong ? entry + slDist * 2.0 : entry - slDist * 2.0;
         const tp3 = isLong ? entry + slDist * 3.0 : entry - slDist * 3.0;
-        let hitTp1 = false, beShield = false, status = null, closeP = entry, closeT = c.t, closeR = '';
+        let hitTp1 = false, status = null, closeP = entry, closeT = c.t, closeR = '';
         const wk0 = utcWeekKey(c.t);
         for (let j = i + 1; j < Math.min(h1.length, i + 120); j++) {
           const b = h1[j];
@@ -5454,30 +5454,20 @@
             closeP = ep; closeT = b.t; status = (hitTp1 || d >= 0) ? 'win' : 'loss'; closeR = 'Cuối tuần';
             break;
           }
-          // V4.5: Thay vì siết entry, tối ưu quản lý lệnh:
-          //  - Đạt +0.85R tự kéo SL về Hoà vốn (BE) tránh bị đảo chiều dính -1R ở tuần sideway
-          //  - Đạt TP1 (1.2R) tự khoá lãi SL tại +0.35R khi gồng lên TP2 (2.0R)
-          const dynSl = isLong
-            ? (hitTp1 ? entry + slDist * 0.35 : (beShield ? entry : sl))
-            : (hitTp1 ? entry - slDist * 0.35 : (beShield ? entry : sl));
           if (isLong) {
-            if (!beShield && b.h >= entry + slDist * 0.85) beShield = true;
-            if (!hitTp1 && b.h >= tp1) { hitTp1 = true; closeP = tp1; closeT = b.t; closeR = 'TP1 (+0.35R lock)'; }
+            if (!hitTp1 && b.h >= tp1) { hitTp1 = true; closeP = tp1; closeT = b.t; closeR = 'TP1 (BE)'; }
             if (hitTp1 && b.h >= tp2) { closeP = tp2; closeT = b.t; closeR = 'TP2'; status = 'win'; break; }
-            if (b.l <= dynSl) {
-              if (hitTp1) { closeP = dynSl; closeT = b.t; closeR = 'Khoá lãi +0.35R'; status = 'win'; }
-              else if (beShield) { closeP = entry; closeT = b.t; closeR = 'BE (0.85R)'; status = 'win'; }
-              else { closeP = sl; closeT = b.t; closeR = 'SL'; status = 'loss'; }
+            if (b.l <= (hitTp1 ? entry : sl)) {
+              status = hitTp1 ? 'win' : 'loss';
+              if (!hitTp1) { closeP = sl; closeT = b.t; closeR = 'SL'; }
               break;
             }
           } else {
-            if (!beShield && b.l <= entry - slDist * 0.85) beShield = true;
-            if (!hitTp1 && b.l <= tp1) { hitTp1 = true; closeP = tp1; closeT = b.t; closeR = 'TP1 (+0.35R lock)'; }
+            if (!hitTp1 && b.l <= tp1) { hitTp1 = true; closeP = tp1; closeT = b.t; closeR = 'TP1 (BE)'; }
             if (hitTp1 && b.l <= tp2) { closeP = tp2; closeT = b.t; closeR = 'TP2'; status = 'win'; break; }
-            if (b.h >= dynSl) {
-              if (hitTp1) { closeP = dynSl; closeT = b.t; closeR = 'Khoá lãi +0.35R'; status = 'win'; }
-              else if (beShield) { closeP = entry; closeT = b.t; closeR = 'BE (0.85R)'; status = 'win'; }
-              else { closeP = sl; closeT = b.t; closeR = 'SL'; status = 'loss'; }
+            if (b.h >= (hitTp1 ? entry : sl)) {
+              status = hitTp1 ? 'win' : 'loss';
+              if (!hitTp1) { closeP = sl; closeT = b.t; closeR = 'SL'; }
               break;
             }
           }
@@ -5501,6 +5491,70 @@
     }
     out.sort((a, b) => (b.time || 0) - (a.time || 0));
     return out;
+  }
+
+
+  // ==================== V4.6 PHỤ TRỢ: SMC KEY-LEVEL REVERSAL (AE TRADING) ====================
+  function renderAeKeyLevelsCard() {
+    const box = $('#aeKeyLevelsBody');
+    const badge = $('#aeKlBadge');
+    if (!box) return;
+    const sym = state.sym || 'PAXGUSDT';
+    const cur = state.ticker[sym]?.price || ((state.candles[keyOf(sym, '15m')] || []).slice(-1)[0]?.c) || 0;
+    const isXau = sym === 'PAXGUSDT';
+    const zones = isXau ? [
+      { type: 'sell', name: 'BÁN · Đỉnh hôm trước & Cung gần', lo: 3707, hi: 3710, sl: 3728, note: 'Chờ từ chối giảm (Rejection)' },
+      { type: 'sell', name: 'BÁN · FVG phía trên (sau Sweep)', lo: 3752, hi: 3756, sl: 3768, note: 'Quét đỉnh + từ chối trong FVG' },
+      { type: 'sell', name: 'BÁN · Bearish Breaker Block', lo: 3785, hi: 3790, sl: 3802, note: 'Khối phá xu hướng giảm' },
+      { type: 'buy',  name: 'MUA · Vùng cầu gần nhất', lo: 3625, hi: 3630, sl: 3610, note: 'Phản ứng tăng điều chỉnh' },
+      { type: 'liq',  name: 'THANH KHOẢN · Equal Lows (EQL)', lo: 3613, hi: 3615, sl: null, note: 'Đáy bằng nhau — mục tiêu quét' },
+      { type: 'buy',  name: 'MUA · Cầu sâu (sau Sweep EQL)', lo: 3584, hi: 3588, sl: 3575, note: 'Chờ quét EQL rồi đảo chiều' }
+    ] : (() => {
+      const h4 = state.candles[keyOf(sym, '4h')] || [];
+      if (h4.length < 30 || !cur) return [];
+      const win = h4.slice(-40);
+      const hi = Math.max(...win.map(b => b.h));
+      const lo = Math.min(...win.map(b => b.l));
+      const atr4 = calcATR(h4, 14).slice(-1)[0] || (cur * 0.015);
+      const r1 = hi * 0.992, r2 = hi, r3 = hi + atr4 * 0.8;
+      const s1 = lo * 1.008, s2 = lo, s3 = lo - atr4 * 0.8;
+      return [
+        { type: 'sell', name: 'BÁN · Cung H4 gần', lo: r1 - atr4 * 0.15, hi: r1 + atr4 * 0.15, sl: r1 + atr4 * 0.7, note: 'Từ chối giảm' },
+        { type: 'sell', name: 'BÁN · FVG / Đỉnh H4 (Sweep)', lo: r2 - atr4 * 0.15, hi: r2 + atr4 * 0.15, sl: r2 + atr4 * 0.7, note: 'Quét đỉnh + FVG' },
+        { type: 'sell', name: 'BÁN · Breaker Block trên', lo: r3 - atr4 * 0.15, hi: r3 + atr4 * 0.15, sl: r3 + atr4 * 0.7, note: 'Từ chối tại Breaker' },
+        { type: 'buy',  name: 'MUA · Cầu H4 gần', lo: s1 - atr4 * 0.15, hi: s1 + atr4 * 0.15, sl: s1 - atr4 * 0.7, note: 'Phản ứng tăng' },
+        { type: 'liq',  name: 'THANH KHOẢN · Equal Lows', lo: s2 - atr4 * 0.1, hi: s2 + atr4 * 0.1, sl: null, note: 'Mục tiêu quét đáy' },
+        { type: 'buy',  name: 'MUA · Cầu sâu (sau Sweep)', lo: s3 - atr4 * 0.15, hi: s3 + atr4 * 0.15, sl: s3 - atr4 * 0.7, note: 'Đảo chiều sau Sweep' }
+      ];
+    })();
+    if (!zones.length) {
+      box.innerHTML = '<div style="font-size:10px;color:var(--text-3)">Đang tải dữ liệu H4 để xác định vùng phản ứng…</div>';
+      return;
+    }
+    const tol = isXau ? 2.5 : Math.max(10, cur * 0.0025);
+    const touching = zones.find(z => cur >= z.lo - tol && cur <= z.hi + tol);
+    if (badge) {
+      badge.className = `acc-pill ${touching ? 'high' : 'mid'}`;
+      badge.textContent = touching ? '● Đang chạm vùng' : 'Chờ giá về biên';
+    }
+    box.innerHTML = zones.map(z => {
+      const isTouch = cur >= z.lo - tol && cur <= z.hi + tol;
+      const mid = (z.lo + z.hi) / 2;
+      const dist = cur ? (mid - cur) : 0;
+      const dTxt = cur ? `${dist >= 0 ? '+' : ''}${fmtP(dist, sym)} giá` : '';
+      return `<div class="ae-kl-row ${z.type} ${isTouch ? 'touch' : ''}">
+        <div>
+          <b>${z.name}</b><br>
+          <small style="color:var(--text-3)">${z.note}${z.sl ? ` · SL: <b>${fmtP(z.sl, sym)}</b>` : ''}</small>
+        </div>
+        <div style="text-align:right;white-space:nowrap">
+          <b>${fmtP(z.lo, sym)}–${fmtP(z.hi, sym)}</b><br>
+          <small style="color:${isTouch ? 'var(--gold)' : 'var(--text-3)'}">${isTouch ? 'ĐANG CHẠM' : dTxt}</small>
+        </div>
+      </div>`;
+    }).join('') + `<div class="ae-kl-note">
+      <b>Chiến lược: SMC Key-Level Reversal</b> (${isXau ? 'AE Trading Tuần #51 · H4 Giảm' : 'Tự động từ H4/D1'}). Chỉ canh phản ứng xác thực tại biên vùng (PDH/PDL · FVG · Breaker Block · sau Sweep EQL) — <b>không đuổi giá giữa range</b>.
+    </div>`;
   }
 
   function renderAutoBots() {
