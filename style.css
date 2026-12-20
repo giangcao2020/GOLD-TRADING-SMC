@@ -1948,3 +1948,52 @@
   color: var(--text-3);
   font-variant-numeric: tabular-nums;
 }
+
+/* v1.8 Bulk indicator controls & Signal TF bar */
+.ind-bulk-bar {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.ind-bulk-bar button {
+  height: 32px;
+  font-size: 12px;
+  font-weight: 700;
+  border-radius: 7px;
+}
+.sig-tf-bar {
+  display: grid;
+  grid-template-columns: repeat(8, 1fr);
+  gap: 3px;
+  margin: 8px 0 6px;
+}
+.sig-tf-btn {
+  height: 25px;
+  padding: 0 2px;
+  border-radius: 5px;
+  font-size: 10px;
+  font-weight: 800;
+  background: var(--bg-2);
+  border: 1px solid var(--line-2);
+  color: var(--text-2);
+  white-space: nowrap;
+}
+.sig-tf-btn:hover { border-color: var(--gold); color: var(--text); }
+.sig-tf-btn.active {
+  background: var(--gold);
+  border-color: var(--gold);
+  color: #fff;
+}
+.sig-tf-status {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 10.5px;
+  color: var(--text-2);
+  padding: 3px 6px;
+  margin-bottom: 6px;
+  border-radius: 5px;
+  background: var(--bg-2);
+  border: 1px solid var(--line);
+}

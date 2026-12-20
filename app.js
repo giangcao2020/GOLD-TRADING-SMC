@@ -98,6 +98,7 @@
     sigHistory: storage.get('t49_sig_hist_v38', []),
     shFilter: 'all',
     revFilter: 'all',
+    sigTf: null,
     shSym: 'PAXGUSDT',
     customBots: storage.get('t49_custom_bots_v30', []),
     sigFilter: 'all',
@@ -560,7 +561,9 @@
       fetchKlines(state.sym, '1h', 1000),
       fetchKlines(state.sym, '2h', 500),
       fetchKlines(state.sym, '4h', 500),
-      fetchKlines(state.sym, '1d', 300)
+      fetchKlines(state.sym, '30m', 400),
+      fetchKlines(state.sym, '1d', 300),
+      fetchKlines(state.sym, '1w', 180)
     ]);
     if (state.sym === 'PAXGUSDT' && state.xauActiveSource !== 'OANDA XAU_USD' && state.xauActiveSource !== 'Twelve Data XAU/USD') await fetchSpotXau();
     updateXauFeedStatus();
@@ -2151,7 +2154,7 @@
                 : zoneRef ? zoneRef.entry
                 : (inOte ? last.c : (isLong ? Math.min(last.c, (oteBuyHi + oteBuyLo) / 2) : Math.max(last.c, (oteSellHi + oteSellLo) / 2)));
 
-    const htfKey = (tf === '5m' || tf === '15m') ? '1h' : (tf === '1h' ? '4h' : '1d');
+    const htfKey = (tf === '5m' || tf === '15m' || tf === '30m') ? '1h' : ((tf === '45m' || tf === '1h' || tf === '2h') ? '4h' : (tf === '1w' ? '1M' : '1d'));
     const htfArr = state.candles[keyOf(sym, htfKey)] || arr;
     const htfWin = htfArr.slice(-40);
     const htfHigh = Math.max(...htfWin.map(c => c.h));
@@ -2207,7 +2210,7 @@
       reason = `OB ${isLong ? 'Bullish' : 'Bearish'} (${fmtP(matchOb.bot, sym)}–${fmtP(matchOb.top, sym)}) · Hold Score ${ltfObRx.holdScore}% (${ltfObRx.holdLabel}). Chờ đạt ≥ 60% kèm rút chân/CHoCH rồi mới vào.`;
     } else if (score >= 5 && htfOk) {
       status = 'valid'; statusLbl = 'HỢP LỆ';
-      reason = `Đạt xác nhận SMC (${score}/7): ${entryType} tại ${fmtP(entry, sym)} · SL ${isLong ? 'dưới' : 'trên'} OB (${fmtP(sl, sym)}) · TP1 ${tp1Label}, TP2 ${tp2Label}, TP3 ${tp3Label}.`;
+      reason = `Đạt xác nhận SMC (${score}/7): ${entryType} tại ${fmtP(entry, sym)} · SL ${matchOb ? (isLong ? 'dưới OB' : 'trên OB') : 'theo vùng'} (${fmtP(sl, sym)}) · TP1 ${tp1Label}, TP2 ${tp2Label}, TP3 ${tp3Label}.`;
     } else if (score >= 3) {
       status = 'wait'; statusLbl = 'CHỜ XÁC NHẬN';
       reason = !zoneOk
@@ -2508,6 +2511,7 @@
         ctx.fillStyle = 'rgba(209,156,34,0.09)';
         ctx.fillRect(xStart, Math.min(y618, y786), xEnd - xStart, Math.abs(y786 - y618));
 
+        const usedFibYs = [];
         [0, 0.382, 0.5, 0.618, 0.705, 0.786, 1].forEach(lvl => {
           const price = p0 + (p1 - p0) * lvl;
           const y = yOf(price);
@@ -2518,11 +2522,14 @@
           ctx.setLineDash([3, 3]);
           ctx.beginPath(); ctx.moveTo(xStart, y); ctx.lineTo(xEnd, y); ctx.stroke();
           ctx.setLineDash([]);
-          const lbl = lvl === 0.705 ? '0.705 OTE' : String(lvl);
-          ctx.fillStyle = lvl === 0.705 ? '#b7861c' : (lvl === 0.618 ? '#0284c7' : cssVar('--text-2'));
-          ctx.font = isKey ? 'bold 9.5px monospace' : '9px monospace';
-          ctx.textAlign = 'left';
-          ctx.fillText(`Fib ${lbl} (${fmtP(price)})`, xStart + 4, y - 2);
+          if (usedFibYs.every(uy => Math.abs(y - uy) >= 13) || isKey) {
+            usedFibYs.push(y);
+            const lbl = lvl === 0.705 ? '0.705 OTE' : String(lvl);
+            ctx.fillStyle = lvl === 0.705 ? '#b7861c' : (lvl === 0.618 ? '#0284c7' : cssVar('--text-2'));
+            ctx.font = isKey ? 'bold 9.5px monospace' : '9px monospace';
+            ctx.textAlign = 'right';
+            ctx.fillText(`Fib ${lbl} (${fmtP(price)})`, xEnd - 6, y - 2.5);
+          }
         });
       }
     }
@@ -3410,7 +3417,7 @@
     const body = $('#revListBody');
     const cntEl = $('#revListCnt');
     if (!body || !cntEl) return;
-    const tfOrder = ['1d', '4h', '2h', '1h', '45m', '15m'];
+    const tfOrder = ['1w', '1d', '4h', '2h', '1h', '45m', '30m', '15m'];
     const rows = [];
     for (const tf of tfOrder) {
       const arr = state.candles[keyOf(state.sym, tf)] || [];
@@ -3457,20 +3464,48 @@
     });
   }
 
+  async function selectSignalTf(tf) {
+    state.sigTf = tf;
+    if (!state.candles[keyOf(state.sym, tf)] || state.candles[keyOf(state.sym, tf)].length < 40) {
+      renderSignalsPanel();
+      await fetchKlines(state.sym, tf, 500);
+    }
+    renderSignalsPanel();
+  }
+
   function renderSignalsPanel() {
-    const sig = evaluateSignal(state.sym, state.tf);
-    if (!sig) return;
+    const activeSigTf = state.sigTf || state.tf;
+    const sigTfs = ['15m', '30m', '45m', '1h', '2h', '4h', '1d', '1w'];
+    const sigTfBarHtml = `<div class="sig-tf-bar">${sigTfs.map(t => `<button type="button" class="sig-tf-btn ${t === activeSigTf ? 'active' : ''}" data-sigtf="${t}">${TF_LBL[t]}</button>`).join('')}</div>`;
+    const sig = evaluateSignal(state.sym, activeSigTf);
+    if (!sig) {
+      $('#activeSignalCard').innerHTML = `<div class="verdict-box">
+        <div style="font-weight:800;font-size:13px">${symMeta().label} · ${TF_LBL[activeSigTf]}</div>
+        ${sigTfBarHtml}
+        <div style="font-size:11.5px;color:var(--text-3)">Đang tải nến khung ${TF_LBL[activeSigTf]}…</div>
+      </div>`;
+      $$('[data-sigtf]').forEach(b => b.addEventListener('click', () => selectSignalTf(b.dataset.sigtf)));
+      return;
+    }
     logLiveSignalIfValid(sig);
     const boxCls = sig.status === 'valid' ? (sig.side === 'long' ? 'valid-long' : 'valid-short') : (sig.status === 'wait' ? 'wait' : '');
     const badgeCls = sig.status === 'valid' ? sig.side : sig.status;
+    const tfBias = getBias(state.candles[keyOf(state.sym, activeSigTf)] || []);
+    const tfBiasTxt = tfBias === 'up' ? '<span class="up">↑ Tăng</span>' : (tfBias === 'dn' ? '<span class="down">↓ Giảm</span>' : '<span class="gold">→ Đi ngang</span>');
+    const curPriceNow = state.ticker[state.sym]?.price || sig.entry;
     $('#activeSignalCard').innerHTML = `
       <div class="verdict-box ${boxCls}">
         <div class="v-head">
           <div>
-            <div style="font-weight:800;font-size:13.5px">${symMeta().label} · ${TF_LBL[state.tf]}</div>
+            <div style="font-weight:800;font-size:13.5px">${symMeta().label} · ${TF_LBL[activeSigTf]}</div>
             <div style="font-size:11px;color:var(--text-2)">${sig.side === 'long' ? 'Ưu tiên MUA (Long)' : 'Ưu tiên BÁN (Short)'} · ${sig.mtfSummary}</div>
           </div>
           <span class="v-badge ${badgeCls}">${sig.statusLbl} ${sig.score}/7</span>
+        </div>
+        ${sigTfBarHtml}
+        <div class="sig-tf-status">
+          <span>Trạng thái <b>${TF_LBL[activeSigTf]}</b>: ${tfBiasTxt}</span>
+          <span>Giá hiện tại: <b class="mono">${fmtP(curPriceNow)}</b></span>
         </div>
         <div class="v-levels">
           <div class="v-lv"><span>Entry đề xuất</span><b>${fmtP(sig.entry)}</b></div>
@@ -3500,11 +3535,12 @@
     `;
     $('#btnApplySigChart').addEventListener('click', () => applySignalToChart(sig));
     $('#btnCopySig').addEventListener('click', () => {
-      const txt = `${symMeta().label} ${TF_LBL[state.tf]} | ${sig.side.toUpperCase()} (${sig.statusLbl} ${sig.score}/7)\nEntry (${sig.entryType}): ${fmtP(sig.entry)}\nSL: ${fmtP(sig.sl)}\nTP1 (${sig.tp1Label}): ${fmtP(sig.tp1)}\nTP2 (${sig.tp2Label}): ${fmtP(sig.tp2)}\nTP3 (${sig.tp3Label}): ${fmtP(sig.tp3)}`;
+      const txt = `${symMeta().label} ${TF_LBL[activeSigTf]} | ${sig.side.toUpperCase()} (${sig.statusLbl} ${sig.score}/7)\nEntry (${sig.entryType}): ${fmtP(sig.entry)}\nSL: ${fmtP(sig.sl)}\nTP1 (${sig.tp1Label}): ${fmtP(sig.tp1)}\nTP2 (${sig.tp2Label}): ${fmtP(sig.tp2)}\nTP3 (${sig.tp3Label}): ${fmtP(sig.tp3)}`;
       if (navigator.clipboard && navigator.clipboard.writeText) {
         navigator.clipboard.writeText(txt).then(() => toast('Đã sao chép Entry / SL / TP')).catch(() => fallbackCopy(txt));
       } else { fallbackCopy(txt); }
     });
+    $$('[data-sigtf]').forEach(b => b.addEventListener('click', () => selectSignalTf(b.dataset.sigtf)));
     $('#btnSendSigPaper').addEventListener('click', () => {
       prefillPaperFromSignal(true);
       switchSideTab('paper');
@@ -4704,6 +4740,7 @@
     if (sym === state.sym) return;
     stopReplay();
     state.sym = sym;
+    state.sigTf = null;
     state.viewOffset = 0;
     state.selectedDrawId = null;
     await loadAllForCurrent();
@@ -4713,6 +4750,7 @@
     if (tf === state.tf) return;
     stopReplay();
     state.tf = tf;
+    state.sigTf = tf;
     state.viewOffset = 0;
     await loadAllForCurrent();
     if (state.chartMode === 'tv') renderTradingView();
@@ -5123,6 +5161,25 @@
 
 
   // v2.5 Pivot config inputs & quick indicator button
+  if ($('#btnIndDisableAll')) {
+    $('#btnIndDisableAll').addEventListener('click', () => {
+      INDICATOR_DEFS.forEach(d => { state.indicators[d.id] = false; });
+      storage.set('t49_inds_v30', state.indicators);
+      renderIndModal();
+      refreshUI();
+      toast('Đã tắt toàn bộ chỉ báo SMC');
+    });
+  }
+  if ($('#btnIndDefaultSmc')) {
+    $('#btnIndDefaultSmc').addEventListener('click', () => {
+      INDICATOR_DEFS.forEach(d => { state.indicators[d.id] = false; });
+      ['swing', 'bos', 'sweep', 'fvg', 'ifvg', 'ob', 'iob', 'fibauto', 'liq', 'chartpat', 'reversal', 'dailybias', 'ema50', 'vol', 'rsi'].forEach(k => { state.indicators[k] = true; });
+      storage.set('t49_inds_v30', state.indicators);
+      renderIndModal();
+      refreshUI();
+      toast('Đã bật lại bộ chỉ báo SMC mặc định');
+    });
+  }
   if ($('#btnQuickInd')) $('#btnQuickInd').addEventListener('click', () => { renderIndModal(); openModal('modalInd'); });
   ['cfgSwingLen', 'cfgFibLen', 'cfgIobLen'].forEach(id => {
     const el = $('#' + id);
