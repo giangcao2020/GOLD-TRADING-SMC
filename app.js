@@ -96,7 +96,7 @@
       PAXGUSDT: { enabled: true, setup: 'h4', balance: 10000, riskPct: 1, open: null, hist: [], lastBarT: 0 },
       BTCUSDT:  { enabled: true, setup: 'h4', balance: 10000, riskPct: 1, open: null, hist: [], lastBarT: 0 }
     }),
-    sigHistory: storage.get('t49_sig_hist_v42', []),
+    sigHistory: storage.get('t49_sig_hist_v43', []),
     shFilter: 'all',
     revFilter: 'all',
     sigTf: null,
@@ -2184,11 +2184,13 @@
     // Nguyên tắc SMC:
     // - Nếu MTF đồng thuận rõ (≥3 khung): theo MTF
     // - Nếu MTF đang PHÂN HOÁ: ưu tiên theo cấu trúc đảo chiều CHoCH/MSS gần nhất của khung hiện tại (tránh CHoCH Giảm mà lại gợi ý LONG!)
+    const swInfo = detectSidewayTargetDir(arr, arr.length - 1);
     const side = dnCnt >= 3 ? 'short'
                : (upCnt >= 3 ? 'long'
                : (isFreshChochBear && !isFreshChochBull ? 'short'
                : (isFreshChochBull && !isFreshChochBear ? 'long'
-               : (bullBias > bearBias ? 'long' : 'short'))));
+               : (swInfo.isSideway && swInfo.dir !== 'flat' ? (swInfo.dir === 'up' ? 'long' : 'short')
+               : (bullBias > bearBias ? 'long' : 'short')))));
     const isLong = side === 'long';
     const oppositeChoch = (isLong && isFreshChochBear) || (!isLong && isFreshChochBull);
 
@@ -3667,7 +3669,12 @@
           <span>Trạng thái <b>${TF_LBL[activeSigTf]}</b>: ${tfBiasTxt}</span>
           <span>Giá hiện tại: <b class="mono">${fmtP(curPriceNow)}</b></span>
         </div>
-      ${(() => { const cf = calcTrendContinuationFromHistory(state.sym, activeSigTf); return `<div class="cont-pill ${cf.dir}">🔮 Dự đoán lịch sử: ${cf.label} (${cf.prob}%) · ${cf.basis}</div>`; })()}
+      ${(() => {
+        const cf = calcTrendContinuationFromHistory(state.sym, activeSigTf);
+        const sw = detectSidewayTargetDir(state.candles[keyOf(state.sym, activeSigTf)] || []);
+        return `<div class="cont-pill ${cf.dir}">🔮 Dự đoán lịch sử: ${cf.label} (${cf.prob}%) · ${cf.basis}</div>` +
+          (sw.isSideway ? `<div class="sw-pill">↔ Đang biên hẹp/Sideway · ${sw.label} (${sw.conf}%) · RSI ${sw.rsi}${sw.atrExpanding ? ' · ATR mở rộng' : ''}</div>` : '');
+      })()}
         <div class="v-levels">
           <div class="v-lv"><span>Entry đề xuất</span><b>${fmtP(sig.entry)}</b></div>
           <div class="v-lv"><span>SL (${sig.matchOb ? (sig.side === 'long' ? 'dưới OB' : 'trên OB') : 'theo vùng'})</span><b class="down">${fmtP(sig.sl)}</b></div>
@@ -3862,8 +3869,17 @@
           const rsi = rsiArr[i] || 50;
           const body = Math.abs(c.c - c.o);
           const rng = Math.max(1e-6, c.h - c.l);
-          // Xác định xu hướng thuần quá khứ (EMA20/EMA50 + cấu trúc đỉnh/đáy 20 nến trước)
-          const isLong = e20 >= e50;
+          // Đồng thuận xu hướng HTF tại đúng thời điểm quá khứ + nhận diện hướng sideway (tránh đánh ngược trend gây SL)
+          const htfArrForSetup = state.candles[keyOf(sym, setupAtrTf)] || [];
+          const htfBiasAtT = getHtfBiasAtTime(htfArrForSetup, c.t);
+          const swAtI = detectSidewayTargetDir(arr, i);
+          let isLong = e20 >= e50;
+          if (swAtI.isSideway && swAtI.dir !== 'flat') {
+            isLong = swAtI.dir === 'up';
+          }
+          // Chặn lệnh đi ngược rõ rệt xu hướng khung Setup (H2 cho Setup H2, H4 cho Setup H4)
+          if (htfBiasAtT === 'up' && !isLong) continue;
+          if (htfBiasAtT === 'dn' && isLong) continue;
           const pastWin = arr.slice(Math.max(0, i - 20), i - 2);
           const prevHigh20 = pastWin.length ? Math.max(...pastWin.map(b => b.h)) : c.h;
           const prevLow20 = pastWin.length ? Math.min(...pastWin.map(b => b.l)) : c.l;
@@ -3921,30 +3937,34 @@
           let beMoved = false;
           let hitTp1 = false, hitTp2 = false, hitTp3 = false;
 
-          // Không huỷ lệnh quá khứ theo ngày: theo dõi tới khi chạm TP/SL hoặc giữ ĐANG MỞ
+          // Không huỷ lệnh quá khứ theo ngày: theo dõi tới khi chạm TP/SL hoặc giữ ĐANG MỞ, ghi nhận closeTime & closePrice
           let status = 'open';
+          let closeTime = null, closePrice = null;
           const maxBars = setup === 'h1' ? 288 : 576;
           const endScan = Math.min(arr.length - 1, i + maxBars);
           for (let j = i + 1; j <= endScan; j++) {
             if (isLong) {
-              if (!hitTp1 && arr[j].h >= tp1) { hitTp1 = true; beMoved = true; activeSl = entry; }
-              if (hitTp1 && !hitTp2 && arr[j].h >= tp2) { hitTp2 = true; }
-              if (hitTp2 && !hitTp3 && arr[j].h >= tp3) { hitTp3 = true; status = 'win'; break; }
+              if (!hitTp1 && arr[j].h >= tp1) { hitTp1 = true; beMoved = true; activeSl = entry; closePrice = tp1; closeTime = arr[j].t; }
+              if (hitTp1 && !hitTp2 && arr[j].h >= tp2) { hitTp2 = true; closePrice = tp2; closeTime = arr[j].t; }
+              if (hitTp2 && !hitTp3 && arr[j].h >= tp3) { hitTp3 = true; closePrice = tp3; closeTime = arr[j].t; status = 'win'; break; }
               if (arr[j].l <= activeSl) {
                 status = hitTp1 ? 'win' : 'loss';
+                if (!hitTp1) { closePrice = activeSl; closeTime = arr[j].t; }
                 break;
               }
             } else {
-              if (!hitTp1 && arr[j].l <= tp1) { hitTp1 = true; beMoved = true; activeSl = entry; }
-              if (hitTp1 && !hitTp2 && arr[j].l <= tp2) { hitTp2 = true; }
-              if (hitTp2 && !hitTp3 && arr[j].l <= tp3) { hitTp3 = true; status = 'win'; break; }
+              if (!hitTp1 && arr[j].l <= tp1) { hitTp1 = true; beMoved = true; activeSl = entry; closePrice = tp1; closeTime = arr[j].t; }
+              if (hitTp1 && !hitTp2 && arr[j].l <= tp2) { hitTp2 = true; closePrice = tp2; closeTime = arr[j].t; }
+              if (hitTp2 && !hitTp3 && arr[j].l <= tp3) { hitTp3 = true; closePrice = tp3; closeTime = arr[j].t; status = 'win'; break; }
               if (arr[j].h >= activeSl) {
                 status = hitTp1 ? 'win' : 'loss';
+                if (!hitTp1) { closePrice = activeSl; closeTime = arr[j].t; }
                 break;
               }
             }
           }
           if (status === 'open' && hitTp1) status = 'win';
+          const priceDelta = closePrice != null ? (isLong ? (closePrice - entry) : (entry - closePrice)) : null;
           const cancelCond = isLong
             ? `Đóng nến < SL ${fmtP(sl, sym)} · chạm TP1 ${fmtP(tp1, sym)} trước Entry · CHoCH Giảm (${TF_LBL[setupAtrTf]})`
             : `Đóng nến > SL ${fmtP(sl, sym)} · chạm TP1 ${fmtP(tp1, sym)} trước Entry · CHoCH Tăng (${TF_LBL[setupAtrTf]})`;
@@ -3971,6 +3991,10 @@
             grade,
             time: c.t,
             cancelCond,
+            closeTime,
+            closePrice,
+            priceDelta,
+            isSideway: swAtI.isSideway,
             tightRange: Boolean(smartH.tightRange),
             source: 'auto'
           });
@@ -4043,7 +4067,7 @@
       source: 'live'
     });
     if (state.sigHistory.length > 100) state.sigHistory.length = 100;
-    storage.set('t49_sig_hist_v42', state.sigHistory);
+    storage.set('t49_sig_hist_v43', state.sigHistory);
   }
 
   function updateLiveSignalHistoryOutcomes() {
@@ -4055,16 +4079,99 @@
       if (!cur) continue;
       const activeSl = s.beMoved ? s.entry : s.sl;
       if (s.side === 'long') {
-        if (s.tp1 && cur >= s.tp1) { s.hitTp1 = true; s.beMoved = true; s.status = 'win'; changed = true; }
-        else if (cur <= activeSl) { s.status = s.hitTp1 ? 'win' : 'loss'; changed = true; }
+        if (s.tp1 && cur >= s.tp1) { s.hitTp1 = true; s.beMoved = true; s.status = 'win'; s.closeTime = Date.now(); s.closePrice = cur; s.priceDelta = cur - s.entry; changed = true; }
+        else if (cur <= activeSl) { s.status = s.hitTp1 ? 'win' : 'loss'; s.closeTime = Date.now(); s.closePrice = activeSl; s.priceDelta = activeSl - s.entry; changed = true; }
       } else {
-        if (s.tp1 && cur <= s.tp1) { s.hitTp1 = true; s.beMoved = true; s.status = 'win'; changed = true; }
-        else if (cur >= activeSl) { s.status = s.hitTp1 ? 'win' : 'loss'; changed = true; }
+        if (s.tp1 && cur <= s.tp1) { s.hitTp1 = true; s.beMoved = true; s.status = 'win'; s.closeTime = Date.now(); s.closePrice = cur; s.priceDelta = s.entry - cur; changed = true; }
+        else if (cur >= activeSl) { s.status = s.hitTp1 ? 'win' : 'loss'; s.closeTime = Date.now(); s.closePrice = activeSl; s.priceDelta = s.entry - activeSl; changed = true; }
       }
     }
-    if (changed) storage.set('t49_sig_hist_v42', state.sigHistory);
+    if (changed) storage.set('t49_sig_hist_v43', state.sigHistory);
   }
 
+
+
+  function detectSidewayTargetDir(arr, idx = null) {
+    const end = idx == null ? arr.length - 1 : Math.min(idx, arr.length - 1);
+    if (!arr || end < 25) return { isSideway: false, dir: 'flat', score: 0, conf: 50, label: 'Chưa đủ dữ liệu' };
+    const winStart = Math.max(0, end - 20);
+    const slice = arr.slice(winStart, end + 1);
+    const atrArr = calcATR(arr.slice(Math.max(0, end - 40), end + 1), 14);
+    const atrNow = atrArr[atrArr.length - 1] || (arr[end].c * 0.003);
+    const atrPrev = atrArr.length >= 6 ? (atrArr[atrArr.length - 6] || atrNow) : atrNow;
+    const hi = Math.max(...slice.map(b => b.h));
+    const lo = Math.min(...slice.map(b => b.l));
+    const rng = Math.max(1e-6, hi - lo);
+    const ema20Arr = calcEMA(arr.slice(Math.max(0, end - 45), end + 1), 20);
+    const ema50Arr = calcEMA(arr.slice(Math.max(0, end - 65), end + 1), 50);
+    const e20 = ema20Arr[ema20Arr.length - 1] || arr[end].c;
+    const e50 = ema50Arr[ema50Arr.length - 1] || arr[end].c;
+    const rsiArr = calcRSI(arr.slice(Math.max(0, end - 40), end + 1), 14);
+    const rsi = rsiArr[rsiArr.length - 1] || 50;
+
+    // Nhận diện biên hẹp / sideway: biên 20 nến <= 4.5 ATR hoặc EMA20 sát EMA50 <= 0.4 ATR
+    const isSideway = (rng <= atrNow * 4.5) || (Math.abs(e20 - e50) <= atrNow * 0.4);
+    let score = 0;
+
+    // (1) Volume delta: khối lượng nến tăng vs nến giảm trong 12 nến gần nhất
+    let bullVol = 0, bearVol = 0;
+    for (let k = Math.max(0, end - 11); k <= end; k++) {
+      const v = Number(arr[k].v || 1);
+      if (arr[k].c >= arr[k].o) bullVol += v;
+      else bearVol += v;
+    }
+    if (bullVol > bearVol * 1.12) score += 2;
+    else if (bearVol > bullVol * 1.12) score -= 2;
+
+    // (2) Động lượng ROC 5 nến + vị trí giá đóng cửa trong biên độ
+    const cNow = arr[end].c;
+    const cBack = arr[Math.max(0, end - 5)].c;
+    if (cNow > cBack + atrNow * 0.25) score += 1.5;
+    else if (cNow < cBack - atrNow * 0.25) score -= 1.5;
+    const posInRange = (cNow - lo) / rng;
+    if (posInRange >= 0.62) score += 1;
+    else if (posInRange <= 0.38) score -= 1;
+
+    // (3) RSI14 midline bias
+    if (rsi >= 53) score += 1;
+    else if (rsi <= 47) score -= 1;
+
+    // (4) Độ mở rộng ATR (breakout lực mạnh theo nến gần nhất)
+    if (atrNow > atrPrev * 1.05) {
+      if (cNow > arr[end].o) score += 1.2;
+      else if (cNow < arr[end].o) score -= 1.2;
+    }
+
+    // (5) Quét thanh khoản (râu nến từ chối biên dưới -> ưu tiên tăng, biên trên -> ưu tiên giảm)
+    const last3 = arr.slice(Math.max(0, end - 2), end + 1);
+    const sweptLo = last3.some(b => b.l <= lo + rng * 0.08 && b.c > lo + rng * 0.25);
+    const sweptHi = last3.some(b => b.h >= hi - rng * 0.08 && b.c < hi - rng * 0.25);
+    if (sweptLo && !sweptHi) score += 1.5;
+    else if (sweptHi && !sweptLo) score -= 1.5;
+
+    const dir = score >= 1.2 ? 'up' : (score <= -1.2 ? 'dn' : 'flat');
+    const conf = Math.min(88, Math.max(45, Math.round(50 + Math.abs(score) * 5.8)));
+    const label = dir === 'up' ? 'Hướng muốn đến: TĂNG ↑' : (dir === 'dn' ? 'Hướng muốn đến: GIẢM ↓' : 'Sideway trung lập');
+    return { isSideway, dir, score: +score.toFixed(1), conf, label, rsi: +rsi.toFixed(1), atrExpanding: atrNow > atrPrev * 1.05 };
+  }
+
+  function getHtfBiasAtTime(htfArr, targetT) {
+    if (!htfArr || htfArr.length < 30) return 'flat';
+    let idx = -1;
+    for (let k = htfArr.length - 1; k >= 0; k--) {
+      if (htfArr[k].t <= targetT) { idx = k; break; }
+    }
+    if (idx < 25) return 'flat';
+    const sub = htfArr.slice(Math.max(0, idx - 60), idx + 1);
+    const e20 = calcEMA(sub, 20);
+    const e50 = calcEMA(sub, 50);
+    const n = sub.length - 1;
+    const sw = detectSidewayTargetDir(sub, n);
+    if (sw.isSideway && sw.dir !== 'flat') return sw.dir;
+    if (e20[n] > e50[n] && sub[n].c >= e50[n] * 0.998) return 'up';
+    if (e20[n] < e50[n] && sub[n].c <= e50[n] * 1.002) return 'dn';
+    return 'flat';
+  }
 
   function calcTrendContinuationFromHistory(sym, tf = '1h') {
     const arr = state.candles[keyOf(sym, tf)] || [];
@@ -4201,9 +4308,13 @@
         </div>
         ${tpBadges}
         <div class="sh-meta" style="margin-top:2px;color:var(--text-3);font-size:9.8px">
-          <span>🕒 Vào lệnh: ${fmtTimeUtc7(s.time)}</span>
-          <span>${s.atrTf ? 'ATR ' + TF_LBL[s.atrTf] : (s.source === 'live' ? 'Live' : 'Lịch sử')}${s.tightRange ? ' · Biên hẹp' : ''}</span>
+          <span>🕒 Vào: ${fmtTimeUtc7(s.time)}</span>
+          <span>${s.atrTf ? 'ATR ' + TF_LBL[s.atrTf] : (s.source === 'live' ? 'Live' : 'Lịch sử')}${s.tightRange ? ' · Biên hẹp' : ''}${s.isSideway ? ' · Sideway' : ''}</span>
         </div>
+        ${(s.status === 'win' || s.status === 'loss') && (s.closeTime || s.priceDelta != null) ? `<div class="sh-close-row">
+          <span>🏁 Đóng: ${s.closeTime ? fmtTimeUtc7(s.closeTime) : '—'}${s.closePrice != null ? ' @ ' + fmtP(s.closePrice, s.sym) : ''}</span>
+          <b class="${(s.priceDelta || 0) >= 0 ? 'up' : 'down'}">${s.priceDelta != null ? ((s.priceDelta >= 0 ? '+' : '') + fmtP(s.priceDelta, s.sym) + ' giá') : ''}</b>
+        </div>` : ''}
         ${s.status === 'open' ? `<div class="sh-cancel-hint">⚠ Huỷ lệnh chờ khi: ${s.cancelCond || (s.side === 'long' ? `phá SL ${fmtP(s.sl, s.sym)} · chạm TP1 trước Entry · CHoCH Giảm` : `phá SL ${fmtP(s.sl, s.sym)} · chạm TP1 trước Entry · CHoCH Tăng`)}</div>` : (s.cancelReason ? `<div class="sh-cancel-hint">ℹ Lý do huỷ: ${s.cancelReason}</div>` : '')}
       </div>`;
     }).join('');
@@ -4506,7 +4617,13 @@
       const rsi = rsiArr[i] || 50;
       const body = Math.abs(c.c - c.o);
       const rng = Math.max(1e-6, c.h - c.l);
-      const isLong = e20 >= e50;
+      const htfArrB = state.candles[keyOf(sym, botObj.setup === 'h1' ? '2h' : '4h')] || [];
+      const htfBiasB = getHtfBiasAtTime(htfArrB, c.t);
+      const swB = detectSidewayTargetDir(arr, i);
+      let isLong = e20 >= e50;
+      if (swB.isSideway && swB.dir !== 'flat') isLong = swB.dir === 'up';
+      if (htfBiasB === 'up' && !isLong) continue;
+      if (htfBiasB === 'dn' && isLong) continue;
       const bMtf = {
         '15m': getBias(state.candles[keyOf(sym, '15m')]),
         '1h':  getBias(state.candles[keyOf(sym, '1h')]),
