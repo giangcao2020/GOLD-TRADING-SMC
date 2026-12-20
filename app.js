@@ -96,7 +96,7 @@
       PAXGUSDT: { enabled: true, setup: 'h4', balance: 10000, riskPct: 1, open: null, hist: [], lastBarT: 0 },
       BTCUSDT:  { enabled: true, setup: 'h4', balance: 10000, riskPct: 1, open: null, hist: [], lastBarT: 0 }
     }),
-    sigHistory: storage.get('t49_sig_hist_v44', []),
+    sigHistory: storage.get('t49_sig_hist_v45', []),
     shFilter: 'all',
     revFilter: 'all',
     sigTf: null,
@@ -3964,16 +3964,19 @@
                 break;
               }
             }
-            // Cắt sớm / Chốt sớm ngay khi xuất hiện CHoCH hoặc nến đảo chiều ngược hướng (từ nến j >= i+2)
-            if (j >= i + 2) {
-              const shift = detectEarlyExitShift(arr, j, isLong, atrArr[j] || atr);
+            // Cắt/Chốt sớm cân đối: giữ tối thiểu 4 nến (1h), bỏ qua Killzone & Sideway, chỉ đóng khi CHoCH 2 nến rõ lực
+            if (j >= i + 4) {
+              const shift = detectEarlyExitShift(arr, j, isLong, atrArr[j] || atr, { respectKillzone: true });
               if (shift) {
-                closePrice = arr[j].c;
-                closeTime = arr[j].t;
-                const dVal = isLong ? (closePrice - entry) : (entry - closePrice);
-                status = (hitTp1 || dVal >= 0) ? 'win' : 'loss';
-                closeReason = (dVal >= 0 ? 'Chốt sớm: ' : 'Cắt sớm: ') + shift;
-                break;
+                const tmpDelta = isLong ? (arr[j].c - entry) : (entry - arr[j].c);
+                const tmpR = Math.abs(tmpDelta) / Math.max(1e-6, slDist);
+                if (tmpR >= 0.25) {
+                  closePrice = arr[j].c;
+                  closeTime = arr[j].t;
+                  status = (hitTp1 || tmpDelta >= 0) ? 'win' : 'loss';
+                  closeReason = (tmpDelta >= 0 ? 'Chốt sớm: ' : 'Cắt sớm: ') + shift;
+                  break;
+                }
               }
             }
           }
@@ -4068,14 +4071,16 @@
             if (hitTp2 && !hitTp3 && arrFill[j].l <= smartF.tp3) { hitTp3 = true; closePrice = smartF.tp3; closeTime = arrFill[j].t; closeReason = 'Chạm TP3'; status = 'win'; break; }
             if (arrFill[j].h >= activeSl) { status = hitTp1 ? 'win' : 'loss'; if (!hitTp1) { closePrice = activeSl; closeTime = arrFill[j].t; closeReason = 'Chạm SL'; } break; }
           }
-          if (j >= bestI + 2) {
-            const sh = detectEarlyExitShift(arrFill, j, bestIsLong, atrFill[j] || atr);
+          if (j >= bestI + 4) {
+            const sh = detectEarlyExitShift(arrFill, j, bestIsLong, atrFill[j] || atr, { respectKillzone: true });
             if (sh) {
-              closePrice = arrFill[j].c; closeTime = arrFill[j].t;
-              const dv = bestIsLong ? (closePrice - entry) : (entry - closePrice);
-              status = (hitTp1 || dv >= 0) ? 'win' : 'loss';
-              closeReason = (dv >= 0 ? 'Chốt sớm: ' : 'Cắt sớm: ') + sh;
-              break;
+              const dv = bestIsLong ? (arrFill[j].c - entry) : (entry - arrFill[j].c);
+              if (Math.abs(dv) / Math.max(1e-6, smartF.slDist) >= 0.25) {
+                closePrice = arrFill[j].c; closeTime = arrFill[j].t;
+                status = (hitTp1 || dv >= 0) ? 'win' : 'loss';
+                closeReason = (dv >= 0 ? 'Chốt sớm: ' : 'Cắt sớm: ') + sh;
+                break;
+              }
             }
           }
         }
@@ -4165,7 +4170,7 @@
       source: 'live'
     });
     if (state.sigHistory.length > 100) state.sigHistory.length = 100;
-    storage.set('t49_sig_hist_v44', state.sigHistory);
+    storage.set('t49_sig_hist_v45', state.sigHistory);
   }
 
   function updateLiveSignalHistoryOutcomes() {
@@ -4184,7 +4189,7 @@
         else if (cur >= activeSl) { s.status = s.hitTp1 ? 'win' : 'loss'; s.closeTime = Date.now(); s.closePrice = activeSl; s.priceDelta = s.entry - activeSl; changed = true; }
       }
     }
-    if (changed) storage.set('t49_sig_hist_v44', state.sigHistory);
+    if (changed) storage.set('t49_sig_hist_v45', state.sigHistory);
   }
 
 
@@ -4199,27 +4204,41 @@
     return { id: 'off', label: 'Ngoài KZ' };
   }
 
-  function detectEarlyExitShift(arr, j, isLong, atrNow) {
-    if (!arr || j < 6 || !arr[j] || !arr[j - 1]) return null;
+  function detectEarlyExitShift(arr, j, isLong, atrNow, opts = {}) {
+    if (!arr || j < 10 || !arr[j] || !arr[j - 1] || !arr[j - 2]) return null;
     const c = arr[j], p = arr[j - 1];
+    // 1. Đang nằm trong Killzone -> để thuận theo sóng đẩy, KHÔNG chốt/cắt sớm
+    if (opts.respectKillzone !== false && getActiveKillzoneUtc7(c.t || Date.now()).id !== 'off') {
+      return null;
+    }
+    // 2. Thị trường đang sideway/biên hẹp -> dễ tạo CHoCH giả & quét thanh khoản, KHÔNG cắt sớm
+    const sw = typeof detectSidewayTargetDir === 'function' ? detectSidewayTargetDir(arr, j) : { isSideway: false };
+    if (sw && sw.isSideway) return null;
+
     const atr = Math.max(1e-6, atrNow || c.c * 0.003);
     const rng = Math.max(1e-6, c.h - c.l);
     const body = Math.abs(c.c - c.o);
-    const prevLo = Math.min(arr[j - 2].l, arr[j - 3].l, arr[j - 4].l, arr[j - 5].l);
-    const prevHi = Math.max(arr[j - 2].h, arr[j - 3].h, arr[j - 4].h, arr[j - 5].h);
-    // 1. Micro-CHoCH / MSS phá cấu trúc ngắn hạn ngược hướng lệnh
-    if (isLong && c.c < c.o && c.c < prevLo && body >= atr * 0.55) {
-      return 'CHoCH Giảm ngược lệnh';
-    }
-    if (!isLong && c.c > c.o && c.c > prevHi && body >= atr * 0.55) {
-      return 'CHoCH Tăng ngược lệnh';
-    }
-    // 2. Nến nhấn chìm đảo chiều mạnh ngược hướng lệnh
-    if (isLong && c.c < c.o && p.c > p.o && c.c <= p.o && c.o >= p.c && body / rng >= 0.62 && body >= atr * 0.75) {
-      return 'Nến nhấn chìm Giảm';
-    }
-    if (!isLong && c.c > c.o && p.c < p.o && c.c >= p.o && c.o <= p.c && body / rng >= 0.62 && body >= atr * 0.75) {
-      return 'Nến nhấn chìm Tăng';
+    const bodyPct = body / rng;
+    // Bỏ qua nến râu dài (nghi quét thanh khoản / fakeout)
+    const lowerWick = (Math.min(c.o, c.c) - c.l) / rng;
+    const upperWick = (c.h - Math.max(c.o, c.c)) / rng;
+
+    // 3. Yêu cầu phá vỡ cấu trúc 8 nến trước + XÁC NHẬN 2 nến đóng cửa ngược hướng liên tiếp (tránh fake CHoCH)
+    const swingBars = arr.slice(Math.max(0, j - 10), j - 2);
+    if (swingBars.length < 6) return null;
+    const prevLo8 = Math.min(...swingBars.map(b => b.l));
+    const prevHi8 = Math.max(...swingBars.map(b => b.h));
+
+    if (isLong) {
+      const twoBearCloses = (c.c < c.o && p.c < p.o);
+      const brokeClean = (c.c < prevLo8 && p.c < prevLo8);
+      const strongDisp = (body >= atr * 0.9 && bodyPct >= 0.58 && lowerWick <= 0.25);
+      if (twoBearCloses && brokeClean && strongDisp) return 'CHoCH Giảm xác nhận (2 nến)';
+    } else {
+      const twoBullCloses = (c.c > c.o && p.c > p.o);
+      const brokeClean = (c.c > prevHi8 && p.c > prevHi8);
+      const strongDisp = (body >= atr * 0.9 && bodyPct >= 0.58 && upperWick <= 0.25);
+      if (twoBullCloses && brokeClean && strongDisp) return 'CHoCH Tăng xác nhận (2 nến)';
     }
     return null;
   }
