@@ -95,7 +95,7 @@
       PAXGUSDT: { enabled: true, setup: 'h4', balance: 10000, riskPct: 1, open: null, hist: [], lastBarT: 0 },
       BTCUSDT:  { enabled: true, setup: 'h4', balance: 10000, riskPct: 1, open: null, hist: [], lastBarT: 0 }
     }),
-    sigHistory: storage.get('t49_sig_hist_v46', []),
+    sigHistory: storage.get('t49_sig_hist_v48', []),
     shFilter: 'all',
     revFilter: 'all',
     sigTf: null,
@@ -3671,7 +3671,7 @@
         const cf = calcTrendContinuationFromHistory(state.sym, activeSigTf);
         const sw = detectSidewayTargetDir(state.candles[keyOf(state.sym, activeSigTf)] || []);
         return `<div class="cont-pill ${cf.dir}">🔮 Dự đoán lịch sử: ${cf.label} (${cf.prob}%) · ${cf.basis}</div>` +
-          (sw.isSideway ? `<div class="sw-pill">↔ Đang biên hẹp/Sideway · ${sw.label} (${sw.conf}%) · RSI ${sw.rsi}${sw.atrExpanding ? ' · ATR mở rộng' : ''}</div>` : '') + (checkNewDayOrKillzoneRefresh(false) || state._lastKzRefreshMsg ? `<div class="kz-refresh-pill">🔄 ${state._lastKzRefreshMsg || getActiveKillzoneUtc7().label}</div>` : '') + (() => { const ez = checkEmaPullbackZone(state.candles[keyOf(state.sym, activeSigTf)] || [], (state.candles[keyOf(state.sym, activeSigTf)] || []).length - 1, sig.side === 'long', getAtrForTf(state.sym, activeSigTf, 14).atr); return ez.nearZone ? `<div class="ema-pill ${ez.strongRetrace ? 'warn' : ''}">EMA: ${ez.label}</div>` : ''; })();
+          (sw.isSideway ? `<div class="sw-pill">↔ Đang biên hẹp/Sideway · ${sw.label} (${sw.conf}%) · RSI ${sw.rsi}${sw.atrExpanding ? ' · ATR mở rộng' : ''}</div>` : '') + (checkNewDayOrKillzoneRefresh(false) || state._lastKzRefreshMsg ? `<div class="kz-refresh-pill">🔄 ${state._lastKzRefreshMsg || getActiveKillzoneUtc7().label}</div>` : '') + (() => { const ez = checkEmaPullbackZone(state.candles[keyOf(state.sym, activeSigTf)] || [], (state.candles[keyOf(state.sym, activeSigTf)] || []).length - 1, sig.side === 'long', getAtrForTf(state.sym, activeSigTf, 14).atr); const _arrIct = state.candles[keyOf(state.sym, activeSigTf)] || []; const _ictNow = detectIctSmcSetups(_arrIct, _arrIct.length - 1, sig.side === 'long', getAtrForTf(state.sym, activeSigTf, 14).atr, Boolean(sig.matchFvg), Boolean(sig.matchOb)); return (ez.nearZone ? `<div class="ema-pill ${ez.strongRetrace ? 'warn' : ''}">EMA: ${ez.label}</div>` : '') + (_ictNow ? `<div class="ict-pill">⚡ ${_ictNow.name} (${_ictNow.grade})</div>` : ''); })();
       })()}
         <div class="v-levels">
           <div class="v-lv"><span>Entry đề xuất</span><b>${fmtP(sig.entry)}</b></div>
@@ -3903,7 +3903,8 @@
           const confirmCandle = isLong
             ? ((c.c > c.o && p.c < p.o && c.c >= p.o) || (lw >= 0.4 && c.c >= c.o) || (c.c > c.o && body / rng >= 0.52))
             : ((c.c < c.o && p.c > p.o && c.c <= p.o) || (uw >= 0.4 && c.c <= c.o) || (c.c < c.o && body / rng >= 0.52));
-          if (!(trendOk && rsiOk && pullbackOk && confirmCandle && (sweepLike || dispLike))) continue;
+          const _preIct = detectIctSmcSetups(arr, i, isLong, atr, true, true);
+          if (!_preIct && !(trendOk && rsiOk && pullbackOk && confirmCandle && (sweepLike || dispLike))) continue;
 
           const entry = c.c;
           // Tìm FVG / OB gần nhất quanh điểm vào để đặt SL ngoài biên + đệm ATR (tránh SL ngắn)
@@ -3997,7 +3998,8 @@
           const tpReachedPct = hitTp3 ? 100 : (hitTp2 ? 67 : (hitTp1 ? 33 : 0));
           const achievedR = (closeReason && closeReason.includes('sớm') && priceDelta != null) ? (priceDelta / Math.max(1e-6, slDist)) : (hitTp3 ? smartH.rr3 : (hitTp2 ? smartH.rr2 : (hitTp1 ? smartH.rr1 : (status === 'loss' ? -1.0 : 0))));
           const sess = getSessionNameUtc7(c.t);
-          const grade = (nearFvg && nearOb && sweepLike && rr >= 1.5) ? 'A+' : ((nearFvg || nearOb) && rr >= 1.5 ? 'A' : 'B');
+          const ictSetup = detectIctSmcSetups(arr, i, isLong, atr, nearFvg, nearOb);
+          const grade = ictSetup ? ictSetup.grade : ((nearFvg && nearOb && sweepLike && rr >= 1.5) ? 'A+' : ((nearFvg || nearOb) && rr >= 1.5 ? 'A' : 'B'));
           items.push({
             id: `bt_${sym}_${setup}_${tf}_${c.t}`,
             sym, tf, setup, atrTf: setupAtrTf,
@@ -4010,6 +4012,8 @@
             status,
             session: sess,
             grade,
+            ictTag: ictSetup ? ictSetup.tag : '',
+            ictName: ictSetup ? ictSetup.name : '',
             time: c.t,
             cancelCond,
             closeTime,
@@ -4126,19 +4130,27 @@
       const srcBonus = o.source === 'live' ? 2 : 0;
       return gScore * 10 + srcBonus;
     };
+    // Chỉ coi là trùng khi MỞ CÙNG SÓNG (cách nhau <= 3 giờ) VÀ giá Entry sát nhau (<= 0.22%)
+    // Không bao giờ gộp/huỷ lệnh cách nhau sang ngày khác!
     const isNearOpenDup = (a, b) => {
       if (a.sym !== b.sym || a.side !== b.side) return false;
-      const slDistA = Math.abs((a.entry || 0) - (a.sl || 0));
-      const priceDiff = Math.abs((a.entry || 0) - (b.entry || 0));
       const timeDiff = Math.abs((a.time || 0) - (b.time || 0));
-      const nearPrice = priceDiff <= Math.max(slDistA * 0.55, (a.entry || 0) * 0.0035);
-      const nearTime = timeDiff <= 4 * 3600 * 1000;
-      return nearPrice || nearTime;
+      const priceDiff = Math.abs((a.entry || 0) - (b.entry || 0));
+      const samePriceBand = priceDiff <= (a.entry || 1) * 0.0022;
+      const sameWaveTime = timeDiff <= 3 * 3600 * 1000;
+      return sameWaveTime && samePriceBand;
+    };
+    const isSameDayDupOpen = (a, b) => {
+      if (a.sym !== b.sym || a.side !== b.side) return false;
+      const timeDiff = Math.abs((a.time || 0) - (b.time || 0));
+      const priceDiff = Math.abs((a.entry || 0) - (b.entry || 0));
+      return timeDiff <= 6 * 3600 * 1000 && priceDiff <= (a.entry || 1) * 0.0030;
     };
     const keptOpen = [];
-    // Khử trùng cả cụm lệnh đã đóng cùng vùng Entry/SL (tránh 1 cú quét ghi thành 2–4 lệnh SL)
+    // Khử trùng cụm lệnh cùng sóng (cách <= 3h VÀ chênh Entry <= 0.22%), giữ lại lệnh tốt nhất
     const keptCluster = [];
     for (const item of out) {
+      if (item.status === 'open') continue;
       const dupIdx = keptCluster.findIndex(k => isNearOpenDup(k, item));
       if (dupIdx === -1) {
         keptCluster.push(item);
@@ -4146,17 +4158,17 @@
         const prev = keptCluster[dupIdx];
         if (rankOrder(item) > rankOrder(prev) || (rankOrder(item) === rankOrder(prev) && (item.time || 0) > (prev.time || 0))) {
           prev.status = 'expired';
-          prev.cancelReason = 'Trùng cụm Entry / SL cùng sóng';
+          prev.cancelReason = 'Trùng sóng (≤ 3h · cùng Entry)';
           keptCluster[dupIdx] = item;
         } else {
           item.status = 'expired';
-          item.cancelReason = 'Trùng cụm Entry / SL cùng sóng';
+          item.cancelReason = 'Trùng sóng (≤ 3h · cùng Entry)';
         }
       }
     }
     for (const item of out) {
       if (item.status !== 'open') continue;
-      const dupIdx = keptOpen.findIndex(k => isNearOpenDup(k, item));
+      const dupIdx = keptOpen.findIndex(k => isSameDayDupOpen(k, item));
       if (dupIdx === -1) {
         keptOpen.push(item);
       } else {
@@ -4194,7 +4206,7 @@
       source: 'live'
     });
     if (state.sigHistory.length > 100) state.sigHistory.length = 100;
-    storage.set('t49_sig_hist_v46', state.sigHistory);
+    storage.set('t49_sig_hist_v48', state.sigHistory);
   }
 
   function updateLiveSignalHistoryOutcomes() {
@@ -4213,7 +4225,7 @@
         else if (cur >= activeSl) { s.status = s.hitTp1 ? 'win' : 'loss'; s.closeTime = Date.now(); s.closePrice = activeSl; s.priceDelta = s.entry - activeSl; changed = true; }
       }
     }
-    if (changed) storage.set('t49_sig_hist_v46', state.sigHistory);
+    if (changed) storage.set('t49_sig_hist_v48', state.sigHistory);
   }
 
 
@@ -4281,6 +4293,62 @@
     return true;
   }
 
+
+
+  function detectIctSmcSetups(arr, i, isLong, atr, nearFvg, nearOb) {
+    if (!arr || i < 24 || !arr[i]) return null;
+    const c = arr[i], p = arr[i - 1] || c;
+    const safeAtr = Math.max(1e-6, atr || c.c * 0.003);
+    const body = Math.abs(c.c - c.o);
+    const hr7 = new Date((c.t || Date.now()) + 7 * 3600 * 1000).getUTCHours();
+
+    // 1. ICT Silver Bullet (London 14–17h hoặc NY AM 20–22h UTC+7): Sweep + Displacement + FVG
+    const inSbWindow = (hr7 >= 14 && hr7 < 17) || (hr7 >= 20 && hr7 < 22);
+    const win12 = arr.slice(Math.max(0, i - 12), i);
+    const hi12 = win12.length ? Math.max(...win12.map(b => b.h)) : c.h;
+    const lo12 = win12.length ? Math.min(...win12.map(b => b.l)) : c.l;
+    const sweptLiq12 = isLong
+      ? (c.l < lo12 || p.l < lo12) && c.c > lo12
+      : (c.h > hi12 || p.h > hi12) && c.c < hi12;
+    const dispOk = isLong ? (c.c > c.o && body >= safeAtr * 0.72) : (c.c < c.o && body >= safeAtr * 0.72);
+    if (inSbWindow && sweptLiq12 && dispOk && nearFvg) {
+      return { id: 'SB', tag: 'ICT SB', name: 'ICT Silver Bullet (Sweep + FVG)', grade: 'A+' };
+    }
+
+    // 2. ICT Judas Swing (Mở cửa London 14–16h hoặc NY 19–21h UTC+7): phá giả biên 20 nến rồi đảo mạnh
+    const inJudasWindow = (hr7 >= 14 && hr7 < 16) || (hr7 >= 19 && hr7 < 21);
+    const win20 = arr.slice(Math.max(0, i - 22), Math.max(1, i - 2));
+    if (inJudasWindow && win20.length >= 12) {
+      const hi20 = Math.max(...win20.map(b => b.h));
+      const lo20 = Math.min(...win20.map(b => b.l));
+      const fakeBreakLo = (p.l < lo20 || c.l < lo20) && c.c > lo20 && c.c > c.o && body >= safeAtr * 0.6;
+      const fakeBreakHi = (p.h > hi20 || c.h > hi20) && c.c < hi20 && c.c < c.o && body >= safeAtr * 0.6;
+      if ((isLong && fakeBreakLo) || (!isLong && fakeBreakHi)) {
+        return { id: 'JS', tag: 'Judas', name: 'ICT Judas Swing (Phá giả đầu phiên)', grade: 'A+' };
+      }
+    }
+
+    // 3. ICT OTE 0.705 (Vùng hồi 0.618–0.786 của con sóng đẩy 28 nến gần nhất)
+    const win28 = arr.slice(Math.max(0, i - 28), i);
+    if (win28.length >= 16) {
+      const swH = Math.max(...win28.map(b => b.h));
+      const swL = Math.min(...win28.map(b => b.l));
+      const rng = swH - swL;
+      if (rng >= safeAtr * 1.8) {
+        const fibPos = isLong ? (swH - c.c) / rng : (c.c - swL) / rng;
+        if (fibPos >= 0.60 && fibPos <= 0.80) {
+          const confirmDir = isLong ? (c.c >= c.o) : (c.c <= c.o);
+          if (confirmDir && (nearFvg || nearOb)) {
+            return { id: 'OTE', tag: 'OTE 0.705', name: 'ICT OTE 0.705 + FVG/OB', grade: 'A+' };
+          }
+          if (confirmDir) {
+            return { id: 'OTE', tag: 'OTE 0.705', name: 'ICT OTE 0.705', grade: 'A' };
+          }
+        }
+      }
+    }
+    return null;
+  }
 
   function checkEmaPullbackZone(arr, idx, isLong, atrNow) {
     if (!arr || idx < 60) return { blockEntry: false, nearZone: null, strongRetrace: false, label: 'Chưa đủ dữ liệu EMA' };
@@ -4534,7 +4602,7 @@
       </div>`;
       return `<div class="sh-row ${s.status}">
         <div class="sh-top">
-          <b>${symMeta(s.sym).label} · ${TF_LBL[s.tf]} <span class="${s.side === 'long' ? 'up' : 'down'}">${s.side === 'long' ? 'BUY' : 'SELL'}</span>${s.grade ? `<span class="grade-badge ${s.grade === 'A+' ? 'ap' : (s.grade === 'A' ? 'a' : 'b')}">${s.grade}</span>` : ''}${s.session ? `<span class="sess-tag">${s.session}</span>` : ''}</b>
+          <b>${symMeta(s.sym).label} · ${TF_LBL[s.tf]} <span class="${s.side === 'long' ? 'up' : 'down'}">${s.side === 'long' ? 'BUY' : 'SELL'}</span>${s.grade ? `<span class="grade-badge ${s.grade === 'A+' ? 'ap' : (s.grade === 'A' ? 'a' : 'b')}">${s.grade}</span>` : ''}${s.ictTag ? `<span class="ict-tag">${s.ictTag}</span>` : ''}${s.session ? `<span class="sess-tag">${s.session}</span>` : ''}</b>
           <span class="sh-res ${s.status}">${resLbl}</span>
         </div>
         <div class="sh-meta">
