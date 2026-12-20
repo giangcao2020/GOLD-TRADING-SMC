@@ -3992,8 +3992,12 @@
             ? `Đóng nến < SL ${fmtP(sl, sym)} · chạm TP1 ${fmtP(tp1, sym)} trước Entry · CHoCH Giảm (${TF_LBL[setupAtrTf]})`
             : `Đóng nến > SL ${fmtP(sl, sym)} · chạm TP1 ${fmtP(tp1, sym)} trước Entry · CHoCH Tăng (${TF_LBL[setupAtrTf]})`;
           if (status === 'open') {
-            if (tfHasOpen) continue; // Only allow 1 active OPEN signal per (sym, tf)
-            tfHasOpen = true;
+            const curLive = state.ticker[sym]?.price || (arr[arr.length - 1]?.c || entry);
+            const touchedAfter = arr.slice(i + 1).some(b => b.l <= entry && b.h >= entry);
+            const nearEntryNow = Math.abs(curLive - entry) <= Math.max(slDist * 0.15, entry * 0.0012);
+            if (!touchedAfter && !nearEntryNow) status = 'pending';
+            if (tfHasOpen && status === 'open') continue;
+            if (status === 'open') tfHasOpen = true;
           }
           lastEntryIdx = i;
           const tpReachedPct = hitTp3 ? 100 : (hitTp2 ? 67 : (hitTp1 ? 33 : 0));
@@ -4188,7 +4192,7 @@
   }
 
   function logLiveSignalIfValid(sig) {
-    if (!sig || sig.status !== 'valid') return;
+    if (!sig || (sig.status !== 'valid' && sig.status !== 'wait')) return;
     const arr = state.candles[keyOf(sig.sym, sig.tf)] || [];
     const lastT = arr.length ? arr[arr.length - 1].t : Date.now();
     const id = `live_${sig.sym}_${sig.tf}_${lastT}`;
@@ -4202,7 +4206,7 @@
       tpLabel: sig.tp1Label || (sig.side === 'long' ? 'BSL' : 'SSL'),
       rr: sig.rr1,
       grade: sig.grade,
-      status: 'open',
+      status: (sig.status === 'valid' && (!state.ticker[sig.sym]?.price || Math.abs(state.ticker[sig.sym].price - sig.entry) <= Math.abs(sig.entry - sig.sl) * 0.15)) ? 'open' : 'pending',
       time: Date.now(),
       source: 'live'
     });
@@ -4214,9 +4218,14 @@
     if (!state.sigHistory || !state.sigHistory.length) return;
     let changed = false;
     for (const s of state.sigHistory) {
-      if (s.status !== 'open') continue;
       const cur = state.ticker[s.sym]?.price;
       if (!cur) continue;
+      if (s.status === 'pending') {
+        const tol = Math.abs((s.entry || cur) - (s.sl || cur)) * 0.18;
+        if (Math.abs(cur - s.entry) <= tol) { s.status = 'open'; changed = true; }
+        continue;
+      }
+      if (s.status !== 'open') continue;
       const activeSl = s.beMoved ? s.entry : s.sl;
       if (s.side === 'long') {
         if (s.tp1 && cur >= s.tp1) { s.hitTp1 = true; s.beMoved = true; s.status = 'win'; s.closeTime = Date.now(); s.closePrice = cur; s.priceDelta = cur - s.entry; changed = true; }
@@ -4621,9 +4630,9 @@
         <div class="ict-m15h4-kv"><span>SL (ATR H4)</span><b class="down">${fmtP(d.sl, d.sym)}</b></div>
       </div>
       <div class="ict-m15h4-tp">
-        <div class="ict-m15h4-kv"><span>TP1 (${d.rr1.toFixed(1)}R)</span><b class="up">${fmtP(d.tp1, d.sym)}</b></div>
-        <div class="ict-m15h4-kv"><span>TP2 (${d.rr2.toFixed(1)}R)</span><b class="up">${fmtP(d.tp2, d.sym)}</b></div>
-        <div class="ict-m15h4-kv"><span>TP3 (${d.rr3.toFixed(1)}R)</span><b class="up">${fmtP(d.tp3, d.sym)}</b></div>
+        <div class="ict-m15h4-kv"><span>TP1 (${d.rr1.toFixed(1)}R · ${Math.abs(d.tp1 - d.entry).toFixed(2)} giá)</span><b class="up">${fmtP(d.tp1, d.sym)}</b></div>
+        <div class="ict-m15h4-kv"><span>TP2 (${d.rr2.toFixed(1)}R · ${Math.abs(d.tp2 - d.entry).toFixed(2)} giá)</span><b class="up">${fmtP(d.tp2, d.sym)}</b></div>
+        <div class="ict-m15h4-kv"><span>TP3 (${d.rr3.toFixed(1)}R · ${Math.abs(d.tp3 - d.entry).toFixed(2)} giá)</span><b class="up">${fmtP(d.tp3, d.sym)}</b></div>
       </div>
       <div class="ict-m15h4-why">
         <b>Phiên:</b> ${d.kzLbl} · <b>EMA:</b> ${d.emaLbl} · <b>Khớp vùng P/D:</b> ${d.zoneAligned ? '✓ Đúng vùng' : '× Chưa đúng vùng (tránh đuổi giá)'}
@@ -4721,13 +4730,17 @@
     `;
 
     $$('.sh-flt-btn').forEach(b => b.classList.toggle('active', b.dataset.shflt === state.shFilter));
-    const flt = all.filter(x => state.shFilter === 'all' ? true : x.status === state.shFilter);
+    const _ordRank = (st) => st === 'pending' ? 0 : (st === 'open' ? 1 : 2);
+    const flt = all
+      .filter(x => state.shFilter === 'all' ? true : x.status === state.shFilter)
+      .slice()
+      .sort((a, b) => (_ordRank(a.status) - _ordRank(b.status)) || ((b.time || 0) - (a.time || 0)));
     if (!flt.length) {
       listBox.innerHTML = '<div class="liq-tag" style="text-align:center;padding:8px">Không có tín hiệu khớp bộ lọc.</div>';
       return;
     }
     listBox.innerHTML = flt.map(s => {
-      const resLbl = s.status === 'win' ? `WIN +${(s.rr || 1.3).toFixed(1)}R` : (s.status === 'loss' ? 'LOSS -1.0R' : (s.status === 'be' ? 'HOÀ VỐN (BE)' : (s.status === 'expired' ? (s.cancelReason ? 'ĐÃ HUỶ (TRÙNG)' : 'ĐÃ HUỶ (VÔ HIỆU)') : 'ĐANG MỞ')));
+      const resLbl = s.status === 'win' ? `WIN +${(s.rr || 1.3).toFixed(1)}R` : (s.status === 'loss' ? 'LOSS -1.0R' : (s.status === 'be' ? 'HOÀ VỐN (BE)' : (s.status === 'expired' ? (s.cancelReason ? 'ĐÃ HUỶ (TRÙNG)' : 'ĐÃ HUỶ (VÔ HIỆU)') : (s.status === 'pending' ? 'CHỜ KHỚP' : 'ĐANG MỞ'))));
       const tp1H = Boolean(s.hitTp1 || s.status === 'win');
       const tp2H = Boolean(s.hitTp2);
       const tp3H = Boolean(s.hitTp3);
@@ -4749,9 +4762,9 @@
           <span>SL <b class="down">${fmtP(s.sl, s.sym)}</b></span>
         </div>
         <div class="sh-tp-grid">
-          <div class="sh-tp-cell ${tp1H ? 'hit' : ''}"><span>TP1</span><b>${s.tp1 != null ? fmtP(s.tp1, s.sym) : '—'}</b></div>
-          <div class="sh-tp-cell ${tp2H ? 'hit' : ''}"><span>TP2</span><b>${s.tp2 != null ? fmtP(s.tp2, s.sym) : '—'}</b></div>
-          <div class="sh-tp-cell ${tp3H ? 'hit' : ''}"><span>TP3</span><b>${s.tp3 != null ? fmtP(s.tp3, s.sym) : '—'}</b></div>
+          <div class="sh-tp-cell ${tp1H ? 'hit' : ''}"><span>TP1</span><b>${s.tp1 != null ? fmtP(s.tp1, s.sym) : '—'}</b><small>${s.tp1 != null ? (Math.abs(s.tp1 - s.entry)).toFixed(2) + ' giá' : ''}</small></div>
+          <div class="sh-tp-cell ${tp2H ? 'hit' : ''}"><span>TP2</span><b>${s.tp2 != null ? fmtP(s.tp2, s.sym) : '—'}</b><small>${s.tp2 != null ? (Math.abs(s.tp2 - s.entry)).toFixed(2) + ' giá' : ''}</small></div>
+          <div class="sh-tp-cell ${tp3H ? 'hit' : ''}"><span>TP3</span><b>${s.tp3 != null ? fmtP(s.tp3, s.sym) : '—'}</b><small>${s.tp3 != null ? (Math.abs(s.tp3 - s.entry)).toFixed(2) + ' giá' : ''}</small></div>
         </div>
         ${tpBadges}
         <div class="sh-meta" style="margin-top:2px;color:var(--text-3);font-size:9.8px">
@@ -4762,7 +4775,7 @@
           <span>🏁 Đóng: ${s.closeTime ? fmtTimeUtc7(s.closeTime) : '—'}${s.closePrice != null ? ' @ ' + fmtP(s.closePrice, s.sym) : ''}${s.closeReason ? `<span class="sh-exit-tag ${(s.priceDelta || 0) >= 0 ? 'ok' : ''}">${s.closeReason}</span>` : ''}</span>
           <b class="${(s.priceDelta || 0) >= 0 ? 'up' : 'down'}">${s.priceDelta != null ? ((s.priceDelta >= 0 ? '+' : '') + fmtP(s.priceDelta, s.sym) + ' giá') : ''}</b>
         </div>` : ''}
-        ${s.status === 'open' ? `<div class="sh-cancel-hint">⚠ Huỷ lệnh chờ khi: ${s.cancelCond || (s.side === 'long' ? `phá SL ${fmtP(s.sl, s.sym)} · chạm TP1 trước Entry · CHoCH Giảm` : `phá SL ${fmtP(s.sl, s.sym)} · chạm TP1 trước Entry · CHoCH Tăng`)}</div>` : (s.cancelReason ? `<div class="sh-cancel-hint">ℹ Lý do huỷ: ${s.cancelReason}</div>` : '')}
+        ${(s.status === 'open' || s.status === 'pending') ? `<div class="sh-cancel-hint">⚠ Huỷ lệnh chờ khi: ${s.cancelCond || (s.side === 'long' ? `phá SL ${fmtP(s.sl, s.sym)} · chạm TP1 trước Entry · CHoCH Giảm` : `phá SL ${fmtP(s.sl, s.sym)} · chạm TP1 trước Entry · CHoCH Tăng`)}</div>` : (s.cancelReason ? `<div class="sh-cancel-hint">ℹ Lý do huỷ: ${s.cancelReason}</div>` : '')}
       </div>`;
     }).join('');
   }

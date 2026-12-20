@@ -2176,3 +2176,9 @@ table.atr-tbl tr.atr-active td { background: var(--gold-soft); font-weight: 700;
 .ict-status-pill.skip{background:rgba(100,116,139,.14);color:#475569}
 .bot-unified-tag{font-size:9px;font-weight:800;padding:2px 6px;border-radius:5px;background:rgba(168,85,247,.12);color:#7e22ce;border:1px solid rgba(168,85,247,.28);white-space:nowrap}
 .id-score-tag{font-size:8.9px;font-weight:800;padding:1px 5px;border-radius:4px;margin-left:4px;background:rgba(14,165,233,.13);color:#0369a1;border:1px solid rgba(14,165,233,.30)}
+
+.sh-row.pending{border-left:3px solid #f59e0b;background:rgba(245,158,11,.05)}
+.sh-res.pending{background:rgba(245,158,11,.15);color:#b45309}
+.sh-tp-cell{flex-direction:column;align-items:flex-start;gap:1px}
+.sh-tp-cell small{font-size:8.3px;color:var(--text-3);font-weight:700;font-variant-numeric:tabular-nums}
+.sh-tp-cell.hit small{color:#15803d}
