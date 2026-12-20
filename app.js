@@ -580,8 +580,9 @@
   function syncXauSpotBasis() {
     if (state.xauActiveSource === 'OANDA XAU_USD' || state.xauActiveSource === 'Twelve Data XAU/USD') return;
     if (!state.spotXau) return;
-    const rawArr = state.rawCandles[keyOf('PAXGUSDT', state.tf)]
-                || state.rawCandles[keyOf('PAXGUSDT', '15m')]
+    // V5.4: Dùng 1 khung tham chiếu cố định ('15m' trước) để tránh lệch ±$0.05 giữa biểu đồ / Danh sách / Bot
+    const rawArr = state.rawCandles[keyOf('PAXGUSDT', '15m')]
+                || state.rawCandles[keyOf('PAXGUSDT', state.tf)]
                 || state.rawCandles[keyOf('PAXGUSDT', '1h')];
     if (!rawArr || !rawArr.length) return;
     const rawLast = rawArr[rawArr.length - 1];
@@ -598,8 +599,9 @@
           t: b.t, o: b.o + nextOffset, h: b.h + nextOffset, l: b.l + nextOffset, c: b.c + nextOffset, v: b.v
         }));
         state.candles[k] = shifted;
-        updateTickerFromCandles('PAXGUSDT', shifted);
       }
+      const refShifted = state.candles[keyOf('PAXGUSDT', state.tf)] || state.candles[keyOf('PAXGUSDT', '15m')] || state.candles[keyOf('PAXGUSDT', '1h')];
+      if (refShifted && refShifted.length >= 2) updateTickerFromCandles('PAXGUSDT', refShifted);
       const m15 = state.candles[keyOf('PAXGUSDT', '15m')];
       if (m15 && m15.length >= 90) {
         state.candles[keyOf('PAXGUSDT', '45m')] = build45mFrom15m(m15);
@@ -3523,7 +3525,11 @@
 
   function renderWatchlist() {
     const html = SYMBOLS.map(s => {
-      const t = state.ticker[s.id] || { price: s.base, chg: 0, pct: 0 };
+      const _curArr = state.candles[keyOf(s.id, state.tf)] || state.candles[keyOf(s.id, '15m')] || state.candles[keyOf(s.id, '1h')];
+      const _rawT = state.ticker[s.id] || { price: s.base, chg: 0, pct: 0 };
+      const t = (s.id === 'PAXGUSDT' && _curArr && _curArr.length >= 2)
+        ? { price: _curArr[_curArr.length - 1].c, chg: _rawT.chg, pct: _rawT.pct }
+        : _rawT;
       const isUp = t.pct >= 0;
       return `<div class="wl-row ${s.id === state.sym ? 'active' : ''}" data-sym="${s.id}">
         <div>
@@ -4032,6 +4038,85 @@
   }
 
   // Cho phép ngược hướng MTF nếu nến khung nhỏ (ưu tiên M10, M15) đảo chiều mạnh VÀ chạm/trùng đường EMA (20/34/50/89/200)
+  // SMC/ICT Confirmation Engine V5.3 (theo đề xuất V4.4 — bật/tắt độc lập từng lớp)
+  const DEFAULT_SMC_ENGINE_CFG = {
+    requireMssCounterMtf: true,   // Bắt buộc Liquidity Sweep + Displacement + MSS khi ngược HTF
+    usePremiumDiscount: true,     // BUY ưu tiên Discount, SELL ưu tiên Premium trong dealing range
+    filterMitigatedFvgOb: true,   // Loại FVG đã lấp hoàn toàn & OB đã bị invalidation
+    strictM5Push: true,           // M5 bắt buộc lực đẩy mạnh (body >= 0.90 ATR & >= 60% biên độ)
+    conservativeSlFirst: true,    // Chạm cả TP & SL cùng nến -> tính SL trước (bảo thủ)
+    distinguishBeFromWin: true,   // TP1 rồi quay về Entry -> tính BE riêng (không cộng vào WIN)
+    protectOpenTrades: true       // Không huỷ lệnh đã khớp (open) vì tín hiệu mới ưu tiên hơn
+  };
+  function getSmcEngineCfg() {
+    if (!state.smcEngineCfg) {
+      state.smcEngineCfg = { ...DEFAULT_SMC_ENGINE_CFG, ...(storage.get('t49_smc_engine_v1', {}) || {}) };
+    }
+    return state.smcEngineCfg;
+  }
+  function getDealingRangeAt(arr, idx, lookback = 36) {
+    const start = Math.max(0, idx - lookback);
+    let hi = -Infinity, lo = Infinity;
+    for (let k = start; k < idx; k++) {
+      if (arr[k].h > hi) hi = arr[k].h;
+      if (arr[k].l < lo) lo = arr[k].l;
+    }
+    if (!isFinite(hi) || !isFinite(lo) || hi <= lo) return { hi: 0, lo: 0, eq: 0, zone: 'eq' };
+    const eq = (hi + lo) / 2;
+    const px = arr[idx].c;
+    const zone = px < eq * 0.999 ? 'discount' : (px > eq * 1.001 ? 'premium' : 'eq');
+    return { hi, lo, eq, zone };
+  }
+  function classifyLiquiditySweep(arr, idx, isLong, atr) {
+    const c = arr[idx], p = arr[idx - 1];
+    if (!c || !p || idx < 6) return { swept: false, type: 'none' };
+    // External: quét đỉnh/đáy swing 20-36 nến gần nhất
+    const extStart = Math.max(0, idx - 32);
+    let extH = -Infinity, extL = Infinity;
+    for (let k = extStart; k < idx - 1; k++) {
+      if (arr[k].h > extH) extH = arr[k].h;
+      if (arr[k].l < extL) extL = arr[k].l;
+    }
+    const extSwept = isLong
+      ? (c.l < extL && c.c > extL - atr * 0.1)
+      : (c.h > extH && c.c < extH + atr * 0.1);
+    if (extSwept) return { swept: true, type: 'external' };
+    // Internal: quét đỉnh/đáy 4 nến gần nhất
+    const intStart = Math.max(0, idx - 4);
+    let intH = -Infinity, intL = Infinity;
+    for (let k = intStart; k < idx; k++) {
+      if (arr[k].h > intH) intH = arr[k].h;
+      if (arr[k].l < intL) intL = arr[k].l;
+    }
+    const intSwept = isLong ? (c.l < intL && c.c > p.l) : (c.h > intH && c.c < p.h);
+    return intSwept ? { swept: true, type: 'internal' } : { swept: false, type: 'none' };
+  }
+  function hasConfirmedMssAt(arr, idx, isLong, lookback = 12) {
+    if (!arr || idx < lookback + 2) return false;
+    const c = arr[idx];
+    let swingH = -Infinity, swingL = Infinity;
+    for (let k = idx - lookback; k < idx - 1; k++) {
+      if (arr[k].h > swingH) swingH = arr[k].h;
+      if (arr[k].l < swingL) swingL = arr[k].l;
+    }
+    // Ưu tiên xác nhận bằng nến đóng cửa phá swing có ý nghĩa
+    return isLong ? (c.c > swingH) : (c.c < swingL);
+  }
+  function isFvgUnmitigated(arr, fvgIdx, curIdx, isLong, bot, top) {
+    for (let m = fvgIdx + 1; m < curIdx; m++) {
+      if (isLong && arr[m].l <= bot) return false; // FVG tăng đã bị lấp hoàn toàn
+      if (!isLong && arr[m].h >= top) return false; // FVG giảm đã bị lấp hoàn toàn
+    }
+    return true;
+  }
+  function isObValid(arr, obIdx, curIdx, isLong, bot, top) {
+    for (let m = obIdx + 1; m < curIdx; m++) {
+      if (isLong && arr[m].c < bot) return false; // OB tăng bị đóng cửa phá vỡ
+      if (!isLong && arr[m].c > top) return false; // OB giảm bị đóng cửa phá vỡ
+    }
+    return true;
+  }
+
   function checkCounterMtfReversalWithEma(sym, entryTime, isLong, curArr, curIdx) {
     const c = curArr[curIdx];
     if (!c) return { ok: false, tag: '' };
@@ -4051,10 +4136,19 @@
       const lw = (Math.min(bar.o, bar.c) - bar.l) / rng;
       const uw = (bar.h - Math.max(bar.o, bar.c)) / rng;
       const atrLocal = calcATR(tfArr.slice(Math.max(0, idx - 20), idx + 1), 14).slice(-1)[0] || (rng * 1.1);
-      const strongRev = isLong
+      const _mssOk = hasConfirmedMssAt(tfArr, idx, isLong, 10) || hasConfirmedMssAt(tfArr, idx - 1, isLong, 10);
+      const strongRevCandle = isLong
         ? ((bar.c > bar.o && prev.c < prev.o && bar.c >= prev.o && body >= atrLocal * 0.72) || (lw >= 0.48 && bar.c >= bar.o) || (bar.c > bar.o && body >= atrLocal * 0.90 && body / rng >= 0.62))
         : ((bar.c < bar.o && prev.c > prev.o && bar.c <= prev.o && body >= atrLocal * 0.72) || (uw >= 0.48 && bar.c <= bar.o) || (bar.c < bar.o && body >= atrLocal * 0.90 && body / rng >= 0.62));
+      // V5.4: Bắt buộc có xác nhận MSS đóng cửa trong điều kiện đảo chiều mạnh
+      const strongRev = strongRevCandle && _mssOk;
       if (!strongRev) return null;
+      const _cfg = getSmcEngineCfg();
+      if (_cfg.requireMssCounterMtf) {
+        const _sw = classifyLiquiditySweep(tfArr, idx, isLong, atrLocal);
+        const _disp = body >= atrLocal * 0.72;
+        if (!_sw.swept || !_disp) return null;
+      }
       // Kiểm tra trùng cụm đường EMA (20/34/50/89/200)
       const slice = tfArr.slice(Math.max(0, idx - 210), idx + 1);
       const tol = Math.max(atrLocal * 0.50, bar.c * 0.0012);
@@ -4148,24 +4242,48 @@
             ? ((c.c > c.o && p.c < p.o && c.c >= p.o) || (lw >= 0.4 && c.c >= c.o) || (c.c > c.o && body / rng >= 0.52))
             : ((c.c < c.o && p.c > p.o && c.c <= p.o) || (uw >= 0.4 && c.c <= c.o) || (c.c < c.o && body / rng >= 0.52));
           const entry = c.c;
-          // Tìm FVG / OB gần nhất TRƯỚC khi lọc ICT/SMC để tránh tín hiệu ảo làm tuột Winrate (đặc biệt M5·H1)
+          const _smcCfg = getSmcEngineCfg();
+          const _dr = getDealingRangeAt(arr, i, 36);
+          const _liq = classifyLiquiditySweep(arr, i, isLong, atr);
+          const _hasMss = hasConfirmedMssAt(arr, i, isLong, 12);
+          // Tìm FVG / OB gần nhất TRƯỚC khi lọc ICT/SMC (loại bỏ vùng đã mitigation/invalidation)
           let nearFvg = null, nearOb = null;
           for (let k = i; k >= Math.max(2, i - 14); k--) {
             if (!nearFvg) {
-              if (isLong && arr[k].l > arr[k - 2].h) nearFvg = { origBot: arr[k - 2].h, origTop: arr[k].l };
-              if (!isLong && arr[k].h < arr[k - 2].l) nearFvg = { origBot: arr[k].h, origTop: arr[k - 2].l };
+              if (isLong && arr[k].l > arr[k - 2].h) {
+                const _b = arr[k - 2].h, _t = arr[k].l;
+                if (!_smcCfg.filterMitigatedFvgOb || isFvgUnmitigated(arr, k, i, true, _b, _t)) nearFvg = { origBot: _b, origTop: _t };
+              }
+              if (!isLong && arr[k].h < arr[k - 2].l) {
+                const _b = arr[k].h, _t = arr[k - 2].l;
+                if (!_smcCfg.filterMitigatedFvgOb || isFvgUnmitigated(arr, k, i, false, _b, _t)) nearFvg = { origBot: _b, origTop: _t };
+              }
             }
             if (!nearOb && k >= 1) {
-              if (isLong && arr[k - 1].c < arr[k - 1].o && arr[k].c > arr[k - 1].h) nearOb = { bot: arr[k - 1].l, top: arr[k - 1].h };
-              if (!isLong && arr[k - 1].c > arr[k - 1].o && arr[k].c < arr[k - 1].l) nearOb = { bot: arr[k - 1].l, top: arr[k - 1].h };
+              if (isLong && arr[k - 1].c < arr[k - 1].o && arr[k].c > arr[k - 1].h) {
+                const _b = arr[k - 1].l, _t = arr[k - 1].h;
+                if (!_smcCfg.filterMitigatedFvgOb || isObValid(arr, k - 1, i, true, _b, _t)) nearOb = { bot: _b, top: _t };
+              }
+              if (!isLong && arr[k - 1].c > arr[k - 1].o && arr[k].c < arr[k - 1].l) {
+                const _b = arr[k - 1].l, _t = arr[k - 1].h;
+                if (!_smcCfg.filterMitigatedFvgOb || isObValid(arr, k - 1, i, false, _b, _t)) nearOb = { bot: _b, top: _t };
+              }
             }
             if (nearFvg && nearOb) break;
           }
+          // M5 bắt buộc có lực đẩy mạnh nếu bật strictM5Push
+          if (setup === 'm5_h1' && _smcCfg.strictM5Push) {
+            const _m5PushOk = body >= atr * 0.90 && (body / rng) >= 0.60;
+            if (!_m5PushOk && !_hasMss) continue;
+          }
+          // Ưu tiên Premium/Discount cho nhánh chuẩn khi không phải sweep mạnh
+          const _pdAligned = (isLong && _dr.zone !== 'premium') || (!isLong && _dr.zone !== 'discount');
           const _preIct = detectIctSmcSetups(arr, i, isLong, atr, nearFvg, nearOb);
-          const _stdOk = trendOk && rsiOk && pullbackOk && confirmCandle && (sweepLike || dispLike);
+          const _stdOk = trendOk && rsiOk && pullbackOk && confirmCandle && (sweepLike || dispLike) && (!_smcCfg.usePremiumDiscount || _pdAligned || _liq.swept);
           if (!counterMtfTag && !_preIct && !_stdOk) continue;
           // Require structural zone OR sweep rejection to avoid noisy entries
-          if (!nearFvg && !nearOb && !sweepLike) continue;
+          if (!nearFvg && !nearOb && !sweepLike && !_liq.swept) continue;
+          const _branch = counterMtfTag ? 'COUNTER-MTF' : (_preIct ? 'ICT' : 'STANDARD');
           const look = arr.slice(Math.max(0, i - 36), i);
           const histPools = look.length ? [
             { dir: 'up', price: Math.max(...look.map(b => b.h)), shortLbl: 'BSL', kind: 'SH' },
@@ -4193,23 +4311,35 @@
           const endScan = Math.min(arr.length - 1, i + maxBars);
           for (let j = i + 1; j <= endScan; j++) {
             if (isLong) {
+              if (_smcCfg.conservativeSlFirst && arr[j].l <= activeSl) {
+                status = hitTp2 ? 'win' : (hitTp1 ? (_smcCfg.distinguishBeFromWin ? 'be' : 'win') : 'loss');
+                if (!hitTp1) { closePrice = activeSl; closeTime = arr[j].t; closeReason = 'Chạm SL'; }
+                else { closePrice = hitTp2 ? tp2 : entry; closeTime = arr[j].t; closeReason = hitTp2 ? 'TP2 (BE)' : 'TP1 → BE (hòa vốn)'; }
+                break;
+              }
               if (!hitTp1 && arr[j].h >= tp1) { hitTp1 = true; beMoved = true; activeSl = entry; closePrice = tp1; closeTime = arr[j].t; closeReason = 'Chạm TP1'; }
               if (hitTp1 && !hitTp2 && arr[j].h >= tp2) { hitTp2 = true; closePrice = tp2; closeTime = arr[j].t; closeReason = 'Chạm TP2'; }
               if (hitTp2 && !hitTp3 && arr[j].h >= tp3) { hitTp3 = true; closePrice = tp3; closeTime = arr[j].t; closeReason = 'Chạm TP3'; status = 'win'; break; }
-              if (arr[j].l <= activeSl) {
-                status = hitTp1 ? 'win' : 'loss';
+              if (!_smcCfg.conservativeSlFirst && arr[j].l <= activeSl) {
+                status = hitTp2 ? 'win' : (hitTp1 ? (_smcCfg.distinguishBeFromWin ? 'be' : 'win') : 'loss');
                 if (!hitTp1) { closePrice = activeSl; closeTime = arr[j].t; closeReason = 'Chạm SL'; }
-                else { closeReason = hitTp2 ? 'TP2 (BE)' : 'TP1 (BE)'; }
+                else { closePrice = hitTp2 ? tp2 : entry; closeTime = arr[j].t; closeReason = hitTp2 ? 'TP2 (BE)' : 'TP1 → BE (hòa vốn)'; }
                 break;
               }
             } else {
+              if (_smcCfg.conservativeSlFirst && arr[j].h >= activeSl) {
+                status = hitTp2 ? 'win' : (hitTp1 ? (_smcCfg.distinguishBeFromWin ? 'be' : 'win') : 'loss');
+                if (!hitTp1) { closePrice = activeSl; closeTime = arr[j].t; closeReason = 'Chạm SL'; }
+                else { closePrice = hitTp2 ? tp2 : entry; closeTime = arr[j].t; closeReason = hitTp2 ? 'TP2 (BE)' : 'TP1 → BE (hòa vốn)'; }
+                break;
+              }
               if (!hitTp1 && arr[j].l <= tp1) { hitTp1 = true; beMoved = true; activeSl = entry; closePrice = tp1; closeTime = arr[j].t; closeReason = 'Chạm TP1'; }
               if (hitTp1 && !hitTp2 && arr[j].l <= tp2) { hitTp2 = true; closePrice = tp2; closeTime = arr[j].t; closeReason = 'Chạm TP2'; }
               if (hitTp2 && !hitTp3 && arr[j].l <= tp3) { hitTp3 = true; closePrice = tp3; closeTime = arr[j].t; closeReason = 'Chạm TP3'; status = 'win'; break; }
-              if (arr[j].h >= activeSl) {
-                status = hitTp1 ? 'win' : 'loss';
+              if (!_smcCfg.conservativeSlFirst && arr[j].h >= activeSl) {
+                status = hitTp2 ? 'win' : (hitTp1 ? (_smcCfg.distinguishBeFromWin ? 'be' : 'win') : 'loss');
                 if (!hitTp1) { closePrice = activeSl; closeTime = arr[j].t; closeReason = 'Chạm SL'; }
-                else { closeReason = hitTp2 ? 'TP2 (BE)' : 'TP1 (BE)'; }
+                else { closePrice = hitTp2 ? tp2 : entry; closeTime = arr[j].t; closeReason = hitTp2 ? 'TP2 (BE)' : 'TP1 → BE (hòa vốn)'; }
                 break;
               }
             }
@@ -4272,6 +4402,11 @@
             grade,
             ictTag: ictSetup ? ictSetup.tag : '',
             ictName: ictSetup ? ictSetup.name : '',
+            branch: _branch,
+            liqType: _liq.type,
+            hasMss: _hasMss,
+            pdZone: _dr.zone,
+            htfAligned: !isCounterMtf,
             time: c.t,
             cancelCond,
             closeTime,
@@ -4578,6 +4713,7 @@
         if (a.sym !== b.sym) continue;
         const dt = Math.abs((a.time || 0) - (b.time || 0));
         if (dt <= 90 * 60 * 1000 && a.side !== b.side) {
+          if (getSmcEngineCfg().protectOpenTrades && b.status === 'open') continue;
           b.status = 'expired';
           b.cancelReason = 'Cùng khung giờ ngược hướng (giữ lệnh mới nhất)';
           changed = true;
@@ -4592,7 +4728,7 @@
         if (h1.tf !== '1h') continue;
         if (h1.sym !== m15.sym || h1.side !== m15.side) continue;
         const dt = Math.abs((m15.time || 0) - (h1.time || 0));
-        if (dt <= 4 * 3600 * 1000 && (h1.status === 'pending' || h1.status === 'open')) {
+        if (dt <= 4 * 3600 * 1000 && (h1.status === 'pending' || (!getSmcEngineCfg().protectOpenTrades && h1.status === 'open'))) {
           h1.status = 'expired';
           h1.cancelReason = 'Mục tiêu xa (ưu tiên M15)';
           changed = true;
@@ -4607,7 +4743,7 @@
         if (m5.tf !== '5m') continue;
         if (m5.sym !== m15.sym || m5.side === m15.side) continue;
         const dt = Math.abs((m15.time || 0) - (m5.time || 0));
-        if (dt <= 4 * 3600 * 1000 && (m5.status === 'pending' || m5.status === 'open')) {
+        if (dt <= 4 * 3600 * 1000 && (m5.status === 'pending' || (!getSmcEngineCfg().protectOpenTrades && m5.status === 'open'))) {
           m5.status = 'expired';
           m5.cancelReason = 'Ngược hướng M15 (ưu tiên M15)';
           changed = true;
@@ -5073,8 +5209,11 @@
     if (c.session && /KZ|London|NY/i.test(c.session)) sc += 10;
     const rrVal = Math.min(4.0, Math.max(0.8, Number(c.rr2 || c.rr1 || c.rr || 1.2)));
     sc += rrVal * 5;
-    if (c.setup === 'h4') sc += 18; // V4.7: Ưu tiên mạnh H4 (M15·ATR H4) nếu cùng sóng với H1
-    else if (c.setup === 'm5_h1') sc += (c.ictTag ? 6 : 2); // H1 (M5·ATR H1)
+    if (c.setup === 'h4') sc += 18; // H4/M15
+    else if (c.setup === 'm5_h1') sc += (c.ictTag || c.branch === 'ICT' ? 6 : 2); // H1/M5 ICT +6, Standard +2
+    if (c.liqType === 'external') sc += 4;
+    if (c.hasMss) sc += 3;
+    if ((c.side === 'long' && c.pdZone === 'discount') || (c.side === 'short' && c.pdZone === 'premium')) sc += 2;
     if (c.source === 'live') sc += 6;
     return Math.min(99, Math.round(sc));
   }
@@ -5118,8 +5257,9 @@
       const list = (state.shSetup === 'intraday' ? buildIntradaySignalsForSym(symId, 100) : buildRecentSignalHistoryForSym(symId, 100, state.shSetup)).filter(x => isSignalPriceSane(x));
       const w = list.filter(x => x.status === 'win').length;
       const l = list.filter(x => x.status === 'loss').length;
+      const be = list.filter(x => x.status === 'be').length;
       const cl = w + l;
-      return { list, w, l, cl, wr: cl > 0 ? Math.round((w / cl) * 100) : 0 };
+      return { list, w, l, be, cl, wr: cl > 0 ? Math.round((w / cl) * 100) : 0 };
     };
     const rXau = calcWr('PAXGUSDT');
     const rBtc = calcWr('BTCUSDT');
@@ -5145,6 +5285,7 @@
         <div class="sh-stat"><span>Tổng</span><b>${all.length}</b></div>
         <div class="sh-stat"><span>WIN</span><b class="up">${wins}</b></div>
         <div class="sh-stat"><span>LOSS</span><b class="down">${losses}</b></div>
+        <div class="sh-stat"><span>BE</span><b style="color:var(--text-2)">${cur.be || 0}</b></div>
         <div class="sh-stat"><span>Winrate</span><b class="gold">${closed > 0 ? wr + '%' : '—'}</b></div>
       </div>
       <div class="tp-rates-row">
@@ -5179,7 +5320,7 @@
     }
     listBox.innerHTML = flt.map(s => {
       const resLbl = s.status === 'win' ? `WIN +${(s.rr || 1.3).toFixed(1)}R` : (s.status === 'loss' ? 'LOSS -1.0R' : (s.status === 'be' ? 'HOÀ VỐN (BE)' : (s.status === 'expired' ? (s.cancelReason ? 'ĐÃ HUỶ (TRÙNG)' : 'ĐÃ HUỶ (VÔ HIỆU)') : (s.status === 'pending' ? 'CHỜ KHỚP' : 'ĐANG MỞ'))));
-      const tp1H = Boolean(s.hitTp1 || s.status === 'win');
+      const tp1H = Boolean(s.hitTp1 || s.status === 'win' || s.status === 'be');
       const tp2H = Boolean(s.hitTp2);
       const tp3H = Boolean(s.hitTp3);
       const tpPct = s.tpReachedPct != null ? s.tpReachedPct : (tp3H ? 100 : (tp2H ? 67 : (tp1H ? 33 : 0)));
@@ -5192,7 +5333,7 @@
       </div>`;
       return `<div class="sh-row ${s.status}">
         <div class="sh-top">
-          <b>${symMeta(s.sym).label} · ${TF_LBL[s.tf]} <span class="${s.side === 'long' ? 'up' : 'down'}">${s.side === 'long' ? 'BUY' : 'SELL'}</span>${s.grade ? `<span class="grade-badge ${s.grade === 'A+' ? 'ap' : (s.grade === 'A' ? 'a' : 'b')}">${s.grade}</span>` : ''}${s.srcSetupLbl ? `<span class="sess-tag">${s.srcSetupLbl}</span>` : ''}${s.ictTag ? `<span class="ict-tag">${s.ictTag}</span>` : ''}${s.intradayScore ? `<span class="id-score-tag">XS ${s.intradayScore}%</span>` : ''}${s.session ? `<span class="sess-tag">${s.session}</span>` : ''}</b>
+          <b>${symMeta(s.sym).label} · ${TF_LBL[s.tf]} <span class="${s.side === 'long' ? 'up' : 'down'}">${s.side === 'long' ? 'BUY' : 'SELL'}</span>${s.grade ? `<span class="grade-badge ${s.grade === 'A+' ? 'ap' : (s.grade === 'A' ? 'a' : 'b')}">${s.grade}</span>` : ''}${s.srcSetupLbl ? `<span class="sess-tag">${s.srcSetupLbl}</span>` : ''}${s.branch ? `<span class="sess-tag">${s.branch === 'COUNTER-MTF' ? 'C-MTF' : (s.branch === 'STANDARD' ? 'STD' : 'ICT')}</span>` : ''}${s.liqType === 'external' ? `<span class="sess-tag">EXT</span>` : (s.liqType === 'internal' ? `<span class="sess-tag">INT</span>` : '')}${s.hasMss ? `<span class="sess-tag">MSS</span>` : ''}${s.ictTag ? `<span class="ict-tag">${s.ictTag}</span>` : ''}${s.intradayScore ? `<span class="id-score-tag">XS ${s.intradayScore}%</span>` : ''}${s.session ? `<span class="sess-tag">${s.session}</span>` : ''}</b>
           <span class="sh-res ${s.status}">${resLbl}</span>
         </div>
         <div class="sh-meta">
