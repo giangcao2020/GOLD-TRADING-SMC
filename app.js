@@ -66,6 +66,8 @@
     rawCandles: {},   // unshifted PAXGUSDT candles to prevent offset drift
     spotXau: null,
     xauOffset: 0,
+    xauFeed: storage.get('t49_xau_feed_v43', { provider: 'paxg', apiKey: '', oandaEnv: 'practice' }),
+    xauActiveSource: 'PAXGUSDT + Spot',
     showDrawBar: false,
     isLive: {},       // key -> bool
     ticker: {},       // sym -> {price, chg, pct}
@@ -321,6 +323,73 @@
     return out;
   }
 
+  const TD_TF = {
+    '1m': '1min', '3m': '1min', '5m': '5min', '15m': '15min', '30m': '30min', '45m': '45min',
+    '1h': '1h', '2h': '2h', '4h': '4h', '6h': '4h', '8h': '8h', '12h': '1day',
+    '1d': '1day', '3d': '1day', '1w': '1week', '1M': '1month'
+  };
+  const OANDA_TF = {
+    '1m': 'M1', '3m': 'M1', '5m': 'M5', '15m': 'M15', '30m': 'M30', '45m': 'M15',
+    '1h': 'H1', '2h': 'H2', '4h': 'H4', '6h': 'H6', '8h': 'H8', '12h': 'H12',
+    '1d': 'D', '3d': 'D', '1w': 'W', '1M': 'M'
+  };
+
+  async function fetchTwelveDataXau(tf, limit = 500) {
+    const key = (state.xauFeed?.apiKey || '').trim();
+    if (!key) return null;
+    const interval = TD_TF[tf] || '1h';
+    const outSize = Math.min(1000, Math.max(50, limit));
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 7000);
+    try {
+      const url = `https://api.twelvedata.com/time_series?symbol=XAU/USD&interval=${encodeURIComponent(interval)}&outputsize=${outSize}&apikey=${encodeURIComponent(key)}`;
+      const res = await fetch(url, { signal: ctrl.signal });
+      clearTimeout(timer);
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      const data = await res.json();
+      if (!data || data.status === 'error' || !Array.isArray(data.values) || data.values.length < 30) {
+        throw new Error(data?.message || 'Bad TD data');
+      }
+      const arr = data.values.slice().reverse().map(r => ({
+        t: new Date(String(r.datetime).replace(' ', 'T') + (String(r.datetime).includes('T') || String(r.datetime).length <= 10 ? '' : 'Z')).getTime(),
+        o: +r.open, h: +r.high, l: +r.low, c: +r.close, v: +(r.volume || 1)
+      })).filter(b => Number.isFinite(b.t) && Number.isFinite(b.c));
+      return arr.length >= 30 ? arr : null;
+    } catch {
+      clearTimeout(timer);
+      return null;
+    }
+  }
+
+  async function fetchOandaXau(tf, limit = 500) {
+    const token = (state.xauFeed?.apiKey || '').trim();
+    if (!token) return null;
+    const gran = OANDA_TF[tf] || 'H1';
+    const count = Math.min(1000, Math.max(50, limit));
+    const host = state.xauFeed?.oandaEnv === 'live' ? 'https://api-fxtrade.oanda.com' : 'https://api-fxpractice.oanda.com';
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 7000);
+    try {
+      const url = `${host}/v3/instruments/XAU_USD/candles?granularity=${encodeURIComponent(gran)}&count=${count}&price=M`;
+      const res = await fetch(url, {
+        signal: ctrl.signal,
+        headers: { 'Authorization': `Bearer ${token}` }
+      });
+      clearTimeout(timer);
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      const data = await res.json();
+      if (!data || !Array.isArray(data.candles) || data.candles.length < 30) throw new Error('Bad OANDA data');
+      const arr = data.candles.map(c => ({
+        t: new Date(c.time).getTime(),
+        o: +c.mid.o, h: +c.mid.h, l: +c.mid.l, c: +c.mid.c, v: +(c.volume || 1)
+      })).filter(b => Number.isFinite(b.t) && Number.isFinite(b.c));
+      return arr.length >= 30 ? arr : null;
+    } catch {
+      clearTimeout(timer);
+      return null;
+    }
+  }
+
   async function fetchKlines(sym, tf, limit = 1000) {
     if (tf === '45m') {
       const m15Key = keyOf(sym, '15m');
@@ -338,6 +407,34 @@
       return false;
     }
     const k = keyOf(sym, tf);
+    // Nếu người dùng cấu hình nguồn XAU/USD chuẩn (Twelve Data / OANDA), ưu tiên gọi trước
+    if (sym === 'PAXGUSDT' && state.xauFeed && state.xauFeed.provider !== 'paxg' && (state.xauFeed.apiKey || '').trim()) {
+      const extArr = state.xauFeed.provider === 'oanda'
+        ? await fetchOandaXau(tf, limit)
+        : await fetchTwelveDataXau(tf, limit);
+      if (extArr && extArr.length >= 30) {
+        state.candles[k] = extArr;
+        state.rawCandles[k] = extArr.map(b => ({ ...b }));
+        state.isLive[k] = true;
+        state.xauOffset = 0;
+        state.xauActiveSource = state.xauFeed.provider === 'oanda' ? 'OANDA XAU_USD' : 'Twelve Data XAU/USD';
+        if (tf === '15m') {
+          const syn45 = build45mFrom15m(extArr);
+          if (syn45.length) {
+            state.candles[keyOf(sym, '45m')] = syn45;
+            state.isLive[keyOf(sym, '45m')] = true;
+          }
+        }
+        updateTickerFromCandles(sym, extArr);
+        updateXauFeedStatus();
+        return true;
+      } else {
+        state.xauActiveSource = 'PAXGUSDT + Spot (Fallback)';
+        updateXauFeedStatus();
+      }
+    } else if (sym === 'PAXGUSDT') {
+      state.xauActiveSource = 'PAXGUSDT + Spot';
+    }
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), 5500);
     try {
@@ -395,6 +492,7 @@
 
 
   function syncXauSpotBasis() {
+    if (state.xauActiveSource === 'OANDA XAU_USD' || state.xauActiveSource === 'Twelve Data XAU/USD') return;
     if (!state.spotXau) return;
     const rawArr = state.rawCandles[keyOf('PAXGUSDT', state.tf)]
                 || state.rawCandles[keyOf('PAXGUSDT', '15m')]
@@ -440,7 +538,7 @@
     pill.classList.remove('live', 'mock', 'err');
     if (live) {
       pill.classList.add('live');
-      $('#connText').textContent = (state.sym === 'PAXGUSDT' && state.spotXau) ? 'Live · XAU Spot' : 'Live · Binance';
+      $('#connText').textContent = state.sym === 'PAXGUSDT' ? `Live · ${state.xauActiveSource || 'XAU Spot'}` : 'Live · Binance';
     } else {
       pill.classList.add('mock');
       $('#connText').textContent = 'Mô phỏng dự phòng';
@@ -458,7 +556,8 @@
       fetchKlines(state.sym, '4h', 500),
       fetchKlines(state.sym, '1d', 300)
     ]);
-    if (state.sym === 'PAXGUSDT') await fetchSpotXau();
+    if (state.sym === 'PAXGUSDT' && state.xauActiveSource !== 'OANDA XAU_USD' && state.xauActiveSource !== 'Twelve Data XAU/USD') await fetchSpotXau();
+    updateXauFeedStatus();
     updateConnPill();
     prefillPaperFromSignal(false);
     refreshUI();
@@ -1719,7 +1818,8 @@
 
     const bullBias = (mtf['4h'] === 'up' ? 2 : 0) + (mtf['1h'] === 'up' ? 1 : 0) + (mtf['1d'] === 'up' ? 1 : 0) + (last.c >= e50 ? 1 : 0) + (bosBull ? 1 : 0) + (sweepLow ? 1 : 0);
     const bearBias = (mtf['4h'] === 'dn' ? 2 : 0) + (mtf['1h'] === 'dn' ? 1 : 0) + (mtf['1d'] === 'dn' ? 1 : 0) + (last.c <= e50 ? 1 : 0) + (bosBear ? 1 : 0) + (sweepHigh ? 1 : 0);
-    const side = bullBias >= bearBias ? 'long' : 'short';
+    // Khoá hướng ưu tiên theo đồng thuận MTF để tránh báo "Đồng thuận Giảm" nhưng lại gợi ý MUA (hoặc ngược lại)
+    const side = dnCnt >= 3 ? 'short' : (upCnt >= 3 ? 'long' : (bullBias > bearBias ? 'long' : 'short'));
     const isLong = side === 'long';
 
     const matchFvg = fvgs.slice().reverse().find(f => (isLong ? f.type === 'bull' : f.type === 'bear') && (isLong ? f.ce <= last.c + atr * 0.4 : f.ce >= last.c - atr * 0.4) && Math.abs(last.c - f.ce) <= atr * 2.8);
@@ -1843,8 +1943,9 @@
   function getVisibleBounds(arr) {
     const n = arr.length;
     const count = Math.max(15, Math.min(n, state.viewCount));
-    const minFutureOff = -Math.round(count * 0.65);
+    const minFutureOff = -Math.round(count * 0.35);
     const clampedOff = Math.max(minFutureOff, Math.min(Math.max(0, n - 12), state.viewOffset));
+    state.viewOffset = clampedOff;
     const endIdx = Math.max(12, Math.min(n, n - Math.max(0, clampedOff)));
     const startIdx = Math.max(0, endIdx - count);
     const extraRight = clampedOff < 0 ? Math.abs(clampedOff) : 0;
@@ -1868,7 +1969,10 @@
     const mid = (minP + maxP) / 2;
     const half = Math.max((maxP - minP) * 0.5, maxP * 0.0005);
     const padHalf = half * 1.16 * state.pricePadScale;
-    const pan = state.pricePan || 0;
+    // Giới hạn pricePan trong phạm vi hợp lý để khi phóng to không bao giờ trôi mất nến
+    const maxPan = padHalf * 0.75;
+    const pan = Math.max(-maxPan, Math.min(maxPan, state.pricePan || 0));
+    state.pricePan = pan;
     return {
       startIdx, endIdx, count: endIdx - startIdx, extraRight,
       minP: mid - padHalf + pan, maxP: mid + padHalf + pan,
@@ -2630,8 +2734,8 @@
     if (lblZ) lblZ.textContent = String(Math.min(maxZ, state.viewCount));
     const maxOff = Math.max(0, totalLen - 18);
     rngP.max = String(maxOff);
-    // Slider right = newest (viewOffset=0), Slider left = oldest (viewOffset=maxOff)
-    rngP.value = String(Math.max(0, maxOff - state.viewOffset));
+    // Slider right = newest (viewOffset<=0), Slider left = oldest (viewOffset=maxOff)
+    rngP.value = String(Math.max(0, Math.min(maxOff, maxOff - Math.max(0, state.viewOffset))));
   }
 
   function updateHud(arr, idx) {
@@ -3013,6 +3117,16 @@
     }
 
     // 2. Backfill from loaded historical candles for this specific symbol & setup
+    const mtfNow = {
+      '15m': getBias(state.candles[keyOf(sym, '15m')]),
+      '1h':  getBias(state.candles[keyOf(sym, '1h')]),
+      '4h':  getBias(state.candles[keyOf(sym, '4h')]),
+      '1d':  getBias(state.candles[keyOf(sym, '1d')])
+    };
+    const mtfUp = Object.values(mtfNow).filter(x => x === 'up').length;
+    const mtfDn = Object.values(mtfNow).filter(x => x === 'dn').length;
+    const mtfLockSide = mtfDn >= 3 ? 'short' : (mtfUp >= 3 ? 'long' : null);
+
     for (const tf of tfs) {
         const arr = state.candles[keyOf(sym, tf)] || [];
         if (arr.length < 65) continue;
@@ -3034,6 +3148,7 @@
           const body = Math.abs(c.c - c.o);
           const rng = Math.max(1e-6, c.h - c.l);
           const isLong = e20 >= e50;
+          if (mtfLockSide && (isLong ? 'long' : 'short') !== mtfLockSide) continue;
           // Higher-winrate filters: EMA50 slope + trend + RSI safe zone + value-zone pullback (no chasing)
           const slopeOk = isLong ? (e50 >= e50Prev) : (e50 <= e50Prev);
           const trendOk = slopeOk && (isLong ? (c.c > e50 && p.c >= e50 * 0.998) : (c.c < e50 && p.c <= e50 * 1.002));
@@ -3550,6 +3665,16 @@
       const body = Math.abs(c.c - c.o);
       const rng = Math.max(1e-6, c.h - c.l);
       const isLong = e20 >= e50;
+      const bMtf = {
+        '15m': getBias(state.candles[keyOf(sym, '15m')]),
+        '1h':  getBias(state.candles[keyOf(sym, '1h')]),
+        '4h':  getBias(state.candles[keyOf(sym, '4h')]),
+        '1d':  getBias(state.candles[keyOf(sym, '1d')])
+      };
+      const bUp = Object.values(bMtf).filter(x => x === 'up').length;
+      const bDn = Object.values(bMtf).filter(x => x === 'dn').length;
+      const bLock = bDn >= 3 ? 'short' : (bUp >= 3 ? 'long' : null);
+      if (bLock && (isLong ? 'long' : 'short') !== bLock) continue;
       const slopeOk = isLong ? (e50 >= e50Prev) : (e50 <= e50Prev);
       const trendOk = slopeOk && (isLong ? (c.c > e50 && p.c >= e50 * 0.998) : (c.c < e50 && p.c <= e50 * 1.002));
       const rsiOk = isLong ? (rsi >= 38 && rsi <= 63) : (rsi <= 62 && rsi >= 37);
@@ -4059,6 +4184,11 @@
     const factor = ev.deltaY > 0 ? 1.14 : 0.88;
     const maxLen = Math.max(40, getActiveCandles().length);
     state.viewCount = Math.max(20, Math.min(maxLen, Math.round(state.viewCount * factor)));
+    // Giữ nến trong khung nhìn khi phóng to / thu nhỏ
+    const minFutureOff = -Math.round(state.viewCount * 0.35);
+    const maxOff = Math.max(0, getActiveCandles().length - 12);
+    state.viewOffset = Math.max(minFutureOff, Math.min(maxOff, state.viewOffset));
+    state.pricePan = 0;
     renderChart();
   }, { passive: false });
 
@@ -4232,6 +4362,10 @@
   if ($('#canvasTfSelect')) $('#canvasTfSelect').addEventListener('change', (e) => switchTf(e.target.value));
   if ($('#rngZoom')) $('#rngZoom').addEventListener('input', (e) => {
     state.viewCount = +e.target.value;
+    const minFutureOff = -Math.round(state.viewCount * 0.35);
+    const maxOff = Math.max(0, getActiveCandles().length - 12);
+    state.viewOffset = Math.max(minFutureOff, Math.min(maxOff, state.viewOffset));
+    state.pricePan = 0;
     if ($('#lblZoomVal')) $('#lblZoomVal').textContent = e.target.value;
     renderChart();
   });
@@ -4398,8 +4532,17 @@
   });
 
   // Chart nav & bottom bar
-  $('#navZoomIn').addEventListener('click', () => { state.viewCount = Math.max(20, Math.round(state.viewCount * 0.8)); renderChart(); });
-  $('#navZoomOut').addEventListener('click', () => { state.viewCount = Math.min(getActiveCandles().length, Math.round(state.viewCount * 1.25)); renderChart(); });
+  $('#navZoomIn').addEventListener('click', () => {
+    state.viewCount = Math.max(20, Math.round(state.viewCount * 0.8));
+    state.viewOffset = Math.max(-Math.round(state.viewCount * 0.35), state.viewOffset);
+    state.pricePan = 0;
+    renderChart();
+  });
+  $('#navZoomOut').addEventListener('click', () => {
+    state.viewCount = Math.min(getActiveCandles().length, Math.round(state.viewCount * 1.25));
+    state.pricePan = 0;
+    renderChart();
+  });
   $('#navLeft').addEventListener('click', () => { state.viewOffset = Math.min(Math.max(0, getActiveCandles().length - 18), state.viewOffset + 10); renderChart(); });
   $('#navRight').addEventListener('click', () => { state.viewOffset = Math.max(0, state.viewOffset - 10); renderChart(); });
   $('#navReset').addEventListener('click', () => {
@@ -4496,6 +4639,10 @@
   }
 
   function connectLiveWs() {
+    if (state.sym === 'PAXGUSDT' && (state.xauActiveSource === 'OANDA XAU_USD' || state.xauActiveSource === 'Twelve Data XAU/USD')) {
+      closeLiveWs();
+      return;
+    }
     const k = keyOf();
     if (liveWs && liveWsKey === k && (liveWs.readyState === 0 || liveWs.readyState === 1)) return;
     closeLiveWs();
@@ -4648,6 +4795,43 @@
     }
   }
   $$('[data-scan-all]').forEach(b => b.addEventListener('click', scanAllDataUnified));
+
+  function updateXauFeedStatus() {
+    const el = $('#xauFeedStatus');
+    if (el) {
+      el.textContent = `Đang dùng: ${state.xauActiveSource || 'PAXGUSDT + Spot'}`;
+    }
+    const envWrap = $('#oandaEnvWrap');
+    if (envWrap && $('#xauFeedProvider')) {
+      envWrap.style.display = $('#xauFeedProvider').value === 'oanda' ? 'block' : 'none';
+    }
+  }
+
+  // Init XAU feed config UI
+  if ($('#xauFeedProvider')) {
+    $('#xauFeedProvider').value = state.xauFeed?.provider || 'paxg';
+    if ($('#xauApiKey')) $('#xauApiKey').value = state.xauFeed?.apiKey || '';
+    if ($('#oandaEnv')) $('#oandaEnv').value = state.xauFeed?.oandaEnv || 'practice';
+    updateXauFeedStatus();
+    $('#xauFeedProvider').addEventListener('change', () => updateXauFeedStatus());
+    $('#btnSaveXauFeed')?.addEventListener('click', async () => {
+      state.xauFeed = {
+        provider: $('#xauFeedProvider').value || 'paxg',
+        apiKey: ($('#xauApiKey')?.value || '').trim(),
+        oandaEnv: $('#oandaEnv')?.value || 'practice'
+      };
+      storage.set('t49_xau_feed_v43', state.xauFeed);
+      state.xauOffset = 0;
+      if (state.xauFeed.provider !== 'paxg' && !state.xauFeed.apiKey) {
+        toast('Vui lòng nhập API key để dùng ' + (state.xauFeed.provider === 'oanda' ? 'OANDA' : 'Twelve Data'));
+        return;
+      }
+      toast('Đang tải lại dữ liệu XAUUSD...');
+      closeLiveWs();
+      await loadAllForCurrent();
+      toast(`Đã cập nhật nguồn XAU: ${state.xauActiveSource}`);
+    });
+  }
 
   // Init — immediately paint chart and refresh all data on HTML open
   applyTheme(state.theme);

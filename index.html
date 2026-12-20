@@ -4,7 +4,7 @@
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
 <title>XAUUSD SMC PRO V1.0 — OANDA:XAUUSD · D1/H4/M15</title>
-<link rel="stylesheet" href="style.css?v=41" />
+<link rel="stylesheet" href="style.css?v=43" />
 </head>
 <body>
 <div id="app" class="hide-draw-bar">
@@ -346,9 +346,29 @@
           <div id="dataTech"></div>
         </div>
         <div class="card">
-          <div class="card-hd"><span>Nguồn giá</span></div>
-          <div style="font-size:11.5px;color:var(--text-2);line-height:1.5">
-            Biểu đồ chính dùng <b>TradingView Live</b> với nguồn ổn định: <b>OANDA:XAUUSD</b> / <b>TVC:GOLD</b> cho Vàng và <b>BINANCE:BTCUSDT</b> / <b>COINBASE:BTCUSD</b> cho BTC. Bảng tín hiệu SMC &amp; <b>TP1/TP2 Target BSL/SSL theo khung thời gian</b> tính trực tiếp từ nến công khai Binance (<code>PAXGUSDT</code>/<code>BTCUSDT</code>) và đối chiếu giá XAU Spot (<code>api.gold-api.com</code>).
+          <div class="card-hd"><span>Nguồn nến XAUUSD (Canvas)</span><span id="xauFeedStatus" style="font-size:10px;color:var(--gold)">PAXGUSDT + Spot</span></div>
+          <div class="field" style="margin-bottom:6px">
+            <label>Nhà cung cấp dữ liệu XAUUSD</label>
+            <select id="xauFeedProvider">
+              <option value="paxg">Binance PAXGUSDT + XAU Spot (Mặc định)</option>
+              <option value="twelvedata">Twelve Data XAU/USD (API Key)</option>
+              <option value="oanda">OANDA v20 XAU_USD (Token)</option>
+            </select>
+          </div>
+          <div class="field" id="oandaEnvWrap" style="margin-bottom:6px;display:none">
+            <label>Môi trường OANDA</label>
+            <select id="oandaEnv">
+              <option value="practice">Practice (Demo)</option>
+              <option value="live">Live (Thật)</option>
+            </select>
+          </div>
+          <div class="field" style="margin-bottom:7px">
+            <label>API Key / OANDA Token (chỉ lưu local trên máy bạn)</label>
+            <input id="xauApiKey" type="password" placeholder="Dán API Key Twelve Data hoặc OANDA Token..." />
+          </div>
+          <button class="btn-primary" id="btnSaveXauFeed" style="width:100%;height:28px;font-size:11.5px">Lưu &amp; Tải lại XAUUSD</button>
+          <div style="font-size:10.5px;color:var(--text-3);line-height:1.45;margin-top:6px">
+            Khi để trống key hoặc API lỗi/hết lượt, Canvas tự động quay về <code>PAXGUSDT + XAU Spot</code>. Chế độ <b>TV Live</b> luôn dùng trực tiếp <b>OANDA:XAUUSD</b>.
           </div>
         </div>
       </section>
@@ -628,6 +648,6 @@
 
 <div id="toast"></div>
 
-<script src="app.js?v=41"></script>
+<script src="app.js?v=43"></script>
 </body>
 </html>
