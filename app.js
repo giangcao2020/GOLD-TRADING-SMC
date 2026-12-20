@@ -99,13 +99,13 @@
     shFilter: 'all',
     revFilter: 'all',
     sigTf: null,
-    ptAllSetup: 'all',
+    ptAllSetup: 'intraday',
     shSym: 'PAXGUSDT',
     customBots: storage.get('t49_custom_bots_v30', []),
     sigFilter: 'all',
     entryFilterSide: 'auto',
     activeSetupReport: 'h4', // 'h1' | 'h4'
-    shSetup: 'h4', // 'h1' | 'h4'
+    shSetup: 'intraday', // 'intraday' | 'h1' | 'h4'
     allSignals: [],
     refreshTimer: null
   };
@@ -4631,6 +4631,45 @@
     </div>`;
   }
 
+
+  function scoreIntradayCandidate(c) {
+    let sc = 0;
+    sc += c.grade === 'A+' ? 30 : (c.grade === 'A' ? 20 : 8);
+    if (c.ictTag === 'ICT SB') sc += 18;
+    else if (c.ictTag === 'Judas') sc += 16;
+    else if (c.ictTag === 'OTE 0.705') sc += 14;
+    if (c.session && /KZ|London|NY/i.test(c.session)) sc += 10;
+    const rrVal = Math.min(4.0, Math.max(0.8, Number(c.rr2 || c.rr1 || c.rr || 1.2)));
+    sc += rrVal * 5;
+    if (c.setup === 'h1') sc += 8;
+    else if (c.sym === 'PAXGUSDT' && c.setup === 'h4') sc += 5;
+    if (c.source === 'live') sc += 6;
+    return Math.min(99, Math.round(sc));
+  }
+
+  function buildIntradaySignalsForSym(sym, limit = 100) {
+    const h2 = buildRecentSignalHistoryForSym(sym, 100, 'h1').filter(x => x.status !== 'expired');
+    const h4 = buildRecentSignalHistoryForSym(sym, 100, 'h4').filter(x => x.status !== 'expired');
+    const pool = [...h2, ...h4].map(x => ({
+      ...x,
+      srcSetupLbl: x.setup === 'h1' ? 'H2' : 'H4',
+      intradayScore: scoreIntradayCandidate(x)
+    }));
+    // Gom các lệnh trùng cửa sổ 6 giờ và CHỈ GIỮ 1 lệnh có xác suất lợi nhuận cao nhất
+    pool.sort((a, b) => (b.time || 0) - (a.time || 0));
+    const kept = [];
+    for (const cand of pool) {
+      const idx = kept.findIndex(k => k.sym === cand.sym && Math.abs((k.time || 0) - (cand.time || 0)) <= 6 * 3600 * 1000);
+      if (idx === -1) {
+        kept.push(cand);
+      } else if (cand.intradayScore > kept[idx].intradayScore) {
+        kept[idx] = cand;
+      }
+    }
+    kept.sort((a, b) => (b.time || 0) - (a.time || 0));
+    return kept.slice(0, limit);
+  }
+
   function renderSignalHistoryCard() {
     const listBox = $('#shList');
     const sumBox = $('#shSummary');
@@ -4641,7 +4680,7 @@
     // Compute Winrate individually for each symbol tab
     $$('.sh-setup-btn').forEach(b => b.classList.toggle('active', b.dataset.shsetup === state.shSetup));
     const calcWr = (symId) => {
-      const list = buildRecentSignalHistoryForSym(symId, 100, state.shSetup);
+      const list = state.shSetup === 'intraday' ? buildIntradaySignalsForSym(symId, 100) : buildRecentSignalHistoryForSym(symId, 100, state.shSetup);
       const w = list.filter(x => x.status === 'win').length;
       const l = list.filter(x => x.status === 'loss').length;
       const cl = w + l;
@@ -4664,7 +4703,7 @@
     badge.textContent = closed > 0 ? `${symMeta(state.shSym).label} ${wr}% WR` : '--% WR';
 
     const tpr = calcTpRates(all);
-    const atrUseLbl = state.shSetup === 'h1' ? 'ATR H2' : 'ATR H4';
+    const atrUseLbl = state.shSetup === 'intraday' ? 'Intraday (giữ 1 lệnh điểm XS cao nhất / 6h từ H2 + H4 + ICT/SMC)' : (state.shSetup === 'h1' ? 'ATR H2' : 'ATR H4');
     sumBox.innerHTML = `
       <div class="sh-stats">
         <div class="sh-stat"><span>Tổng</span><b>${all.length}</b></div>
@@ -4702,7 +4741,7 @@
       </div>`;
       return `<div class="sh-row ${s.status}">
         <div class="sh-top">
-          <b>${symMeta(s.sym).label} · ${TF_LBL[s.tf]} <span class="${s.side === 'long' ? 'up' : 'down'}">${s.side === 'long' ? 'BUY' : 'SELL'}</span>${s.grade ? `<span class="grade-badge ${s.grade === 'A+' ? 'ap' : (s.grade === 'A' ? 'a' : 'b')}">${s.grade}</span>` : ''}${s.ictTag ? `<span class="ict-tag">${s.ictTag}</span>` : ''}${s.session ? `<span class="sess-tag">${s.session}</span>` : ''}</b>
+          <b>${symMeta(s.sym).label} · ${TF_LBL[s.tf]} <span class="${s.side === 'long' ? 'up' : 'down'}">${s.side === 'long' ? 'BUY' : 'SELL'}</span>${s.grade ? `<span class="grade-badge ${s.grade === 'A+' ? 'ap' : (s.grade === 'A' ? 'a' : 'b')}">${s.grade}</span>` : ''}${s.srcSetupLbl ? `<span class="sess-tag">${s.srcSetupLbl}</span>` : ''}${s.ictTag ? `<span class="ict-tag">${s.ictTag}</span>` : ''}${s.intradayScore ? `<span class="id-score-tag">XS ${s.intradayScore}%</span>` : ''}${s.session ? `<span class="sess-tag">${s.session}</span>` : ''}</b>
           <span class="sh-res ${s.status}">${resLbl}</span>
         </div>
         <div class="sh-meta">
@@ -5195,8 +5234,8 @@
     const perSym = [];
     let combined = [];
     for (const s of SYMBOLS) {
-      let arrS = [];
-      for (const stp of setups) arrS = arrS.concat(buildRecentSignalHistoryForSym(s.id, 100, stp));
+      let arrS = state.ptAllSetup === 'intraday' ? buildIntradaySignalsForSym(s.id, 100) : [];
+      if (state.ptAllSetup !== 'intraday') { for (const stp of setups) arrS = arrS.concat(buildRecentSignalHistoryForSym(s.id, 100, stp)); }
       const w = arrS.filter(x => x.status === 'win').length;
       const l = arrS.filter(x => x.status === 'loss').length;
       const cl = w + l;
