@@ -3,8 +3,8 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-<title>XAUUSD SMC PRO V1.9 — Đánh giá đa khung · SL/TP chuẩn</title>
-<link rel="stylesheet" href="style.css?v=47" />
+<title>XAUUSD SMC PRO V2.0 — Khóa CHoCH ngược · ATR Đa khung</title>
+<link rel="stylesheet" href="style.css?v=48" />
 </head>
 <body>
 <div id="app" class="hide-draw-bar">
@@ -12,7 +12,7 @@
   <header class="topbar">
     <div class="brand">
       <div class="brand-badge">49</div>
-      <span>XAUUSD SMC PRO</span><span style="font-size:9.5px;font-weight:700;color:var(--gold);background:var(--gold-soft);padding:1px 5px;border-radius:4px">V1.9</span>
+      <span>XAUUSD SMC PRO</span><span style="font-size:9.5px;font-weight:700;color:var(--gold);background:var(--gold-soft);padding:1px 5px;border-radius:4px">V2.0</span>
     </div>
     <div class="sep"></div>
 
@@ -361,6 +361,10 @@
           <div id="dataTech"></div>
         </div>
         <div class="card">
+          <div class="card-hd"><span>ATR 14 &amp; Biên độ SL tối thiểu (Đa khung)</span><span>M15–W1</span></div>
+          <div id="atrTfTable"></div>
+        </div>
+        <div class="card">
           <div class="card-hd"><span>Nguồn nến XAUUSD (Canvas)</span><span id="xauFeedStatus" style="font-size:10px;color:var(--gold)">PAXGUSDT + Spot</span></div>
           <div class="field" style="margin-bottom:6px">
             <label>Nhà cung cấp dữ liệu XAUUSD</label>
@@ -667,6 +671,6 @@
 
 <div id="toast"></div>
 
-<script src="app.js?v=47"></script>
+<script src="app.js?v=48"></script>
 </body>
 </html>

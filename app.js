@@ -43,7 +43,8 @@
     { id: 'vwap', name: 'VWAP phiên', desc: 'Giá bình quân gia quyền khối lượng', color: '#ec4899' },
     { id: 'supertrend', name: 'SuperTrend', desc: 'Bám xu hướng ATR (10, 3)', color: '#12936d' },
     { id: 'vol', name: 'Khối lượng (Volume)', desc: 'Cột khối lượng phía dưới biểu đồ', color: '#94a3b8' },
-    { id: 'rsi', name: 'RSI 14', desc: 'Khung dao động động lượng phụ', color: '#a855f7' }
+    { id: 'rsi', name: 'RSI 14', desc: 'Khung dao động động lượng phụ', color: '#a855f7' },
+    { id: 'atr', name: 'ATR 14 (Đa khung M15–W1)', desc: 'Hiển thị ATR 14 & sàn SL tối thiểu từng khung giờ', color: '#f59e0b' }
   ];
 
   const storage = {
@@ -65,7 +66,7 @@
     scalePct: false,
     scaleLog: false,
     scaleAuto: true,
-    indicators: storage.get('t49_inds_v30', { swing: true, bos: true, sweep: true, fvg: true, ifvg: true, ob: true, iob: true, fibauto: true, fibmtf: false, liq: true, chartpat: true, reversal: true, dailybias: true, ema50: true, vol: true, rsi: true }),
+    indicators: storage.get('t49_inds_v31', { swing: true, bos: true, sweep: true, fvg: true, ifvg: true, ob: true, iob: true, fibauto: true, fibmtf: false, liq: true, chartpat: true, reversal: true, dailybias: true, ema50: true, vol: true, rsi: true, atr: true }),
     cfg: storage.get('t49_cfg_v25', { swingLen: 5, fibLen: 5, iobLen: 3 }),
     candles: {},      // key: `${sym}_${tf}` -> [{t,o,h,l,c,v}]
     rawCandles: {},   // unshifted PAXGUSDT candles to prevent offset drift
@@ -95,7 +96,7 @@
       PAXGUSDT: { enabled: true, setup: 'h4', balance: 10000, riskPct: 1, open: null, hist: [], lastBarT: 0 },
       BTCUSDT:  { enabled: true, setup: 'h4', balance: 10000, riskPct: 1, open: null, hist: [], lastBarT: 0 }
     }),
-    sigHistory: storage.get('t49_sig_hist_v38', []),
+    sigHistory: storage.get('t49_sig_hist_v40', []),
     shFilter: 'all',
     revFilter: 'all',
     sigTf: null,
@@ -649,6 +650,41 @@
       out[i] = (out[i - 1] * (period - 1) + tr[i]) / period;
     }
     return out;
+  }
+
+
+  // Tính ATR 14 và sàn biên độ SL/TP thực tế cho TỪNG khung thời gian
+  const XAU_MIN_SL_PTS = { '1m': 1.5, '3m': 2.0, '5m': 2.5, '15m': 4.0, '30m': 5.5, '45m': 6.5, '1h': 8.0, '2h': 11.0, '4h': 16.0, '1d': 32.0, '1w': 65.0 };
+  const TF_MIN_SL_PCT  = { '1m': 0.0005, '3m': 0.0007, '5m': 0.0009, '15m': 0.0018, '30m': 0.0022, '45m': 0.0026, '1h': 0.0032, '2h': 0.0042, '4h': 0.0065, '1d': 0.012, '1w': 0.025 };
+
+  function getAtrForTf(sym, tf, period = 14) {
+    const arr = state.candles[keyOf(sym, tf)] || [];
+    const curPrice = state.ticker[sym]?.price || (arr.length ? arr[arr.length - 1].c : symMeta(sym).base);
+    if (!arr || arr.length < period + 2) {
+      const floorPct = TF_MIN_SL_PCT[tf] || 0.003;
+      const minSl = sym === 'PAXGUSDT'
+        ? Math.max(curPrice * floorPct, XAU_MIN_SL_PTS[tf] || 6.0)
+        : curPrice * floorPct;
+      return { atr: 0, atrPct: 0, minSl, minTp1: minSl * 1.5, ok: false };
+    }
+    const atrArr = calcATR(arr, period);
+    // Dùng giá trị max giữa ATR hiện tại và ATR trung bình 10 nến gần nhất để tránh phiên cuối tuần nén giả
+    const valid = atrArr.filter(v => Number.isFinite(v) && v > 0);
+    const curAtr = valid.length ? valid[valid.length - 1] : curPrice * 0.003;
+    const recent10 = valid.slice(-10);
+    const avgAtr = recent10.length ? recent10.reduce((s, x) => s + x, 0) / recent10.length : curAtr;
+    const effAtr = Math.max(curAtr, avgAtr);
+    const floorPct = TF_MIN_SL_PCT[tf] || 0.003;
+    const ptFloor = sym === 'PAXGUSDT' ? (XAU_MIN_SL_PTS[tf] || 6.0) : 0;
+    const minSl = Math.max(effAtr * 2.2, curPrice * floorPct, ptFloor);
+    return {
+      atr: effAtr,
+      atrRaw: curAtr,
+      atrPct: curPrice > 0 ? (effAtr / curPrice) * 100 : 0,
+      minSl,
+      minTp1: minSl * 1.5,
+      ok: true
+    };
   }
 
   function calcRSI(arr, period = 14) {
@@ -1965,10 +2001,11 @@
       rawSl = isLong ? entry - safeAtr * 2.6 : entry + safeAtr * 2.6;
     }
 
-    // Đảm bảo biên độ SL thoáng theo ATR (2.2×ATR) + sàn % giá theo khung để không bị quét râu nhiễu
-    const tfMinPctMap = { '15m': 0.0014, '30m': 0.0018, '45m': 0.0022, '1h': 0.0026, '2h': 0.0035, '4h': 0.0052, '1d': 0.010, '1w': 0.020 };
-    const minPctDist = entry * (tfMinPctMap[tf] || 0.0025);
-    const minDist = Math.max(safeAtr * 2.2, minPctDist);
+    // Áp dụng ATR thực tế theo từng khung + sàn % giá + sàn điểm tối thiểu cho XAUUSD
+    const _symForAtr = opts.sym || state.sym;
+    const _atrInfo = getAtrForTf(_symForAtr, tf, 14);
+    const _effAtr = Math.max(safeAtr, _atrInfo.atr || 0);
+    const minDist = Math.max(_effAtr * 2.2, _atrInfo.minSl || entry * (TF_MIN_SL_PCT[tf] || 0.003));
     const rawDist = isLong ? (entry - rawSl) : (rawSl - entry);
     const slDist = Math.max(minDist, rawDist > 0 ? rawDist : minDist);
     const sl = isLong ? entry - slDist : entry + slDist;
@@ -2126,11 +2163,24 @@
     const bullConfirm = (lowerWick >= 0.42 && last.c >= last.o) || (last.c > prev.h && last.c > last.o && prev.c < prev.o);
     const bearConfirm = (upperWick >= 0.42 && last.c <= last.o) || (last.c < prev.l && last.c < last.o && prev.c > prev.o);
 
-    const bullBias = (mtf['4h'] === 'up' ? 2 : 0) + (mtf['1h'] === 'up' ? 1 : 0) + (mtf['1d'] === 'up' ? 1 : 0) + (last.c >= e50 ? 1 : 0) + (bosBull ? 1 : 0) + (sweepLow ? 1 : 0);
-    const bearBias = (mtf['4h'] === 'dn' ? 2 : 0) + (mtf['1h'] === 'dn' ? 1 : 0) + (mtf['1d'] === 'dn' ? 1 : 0) + (last.c <= e50 ? 1 : 0) + (bosBear ? 1 : 0) + (sweepHigh ? 1 : 0);
-    // Khoá hướng ưu tiên theo đồng thuận MTF để tránh báo "Đồng thuận Giảm" nhưng lại gợi ý MUA (hoặc ngược lại)
-    const side = dnCnt >= 3 ? 'short' : (upCnt >= 3 ? 'long' : (bullBias > bearBias ? 'long' : 'short'));
+    const lastEv = structInfo.lastEvent;
+    const isFreshChochBull = Boolean(lastEv && (lastEv.type === 'choch' || lastEv.isMss) && lastEv.dir === 'up');
+    const isFreshChochBear = Boolean(lastEv && (lastEv.type === 'choch' || lastEv.isMss) && lastEv.dir === 'dn');
+
+    // Trọng số SMC: CHoCH/MSS đảo chiều ưu tiên cao (+3), BOS (+1), MTF 4H (+2), 1H/1D (+1), EMA50 (+1), Sweep (+1)
+    const bullBias = (mtf['4h'] === 'up' ? 2 : 0) + (mtf['1h'] === 'up' ? 1 : 0) + (mtf['1d'] === 'up' ? 1 : 0) + (last.c >= e50 ? 1 : 0) + (isFreshChochBull ? 3 : (bosBull ? 1 : 0)) + (sweepLow ? 1 : 0);
+    const bearBias = (mtf['4h'] === 'dn' ? 2 : 0) + (mtf['1h'] === 'dn' ? 1 : 0) + (mtf['1d'] === 'dn' ? 1 : 0) + (last.c <= e50 ? 1 : 0) + (isFreshChochBear ? 3 : (bosBear ? 1 : 0)) + (sweepHigh ? 1 : 0);
+
+    // Nguyên tắc SMC:
+    // - Nếu MTF đồng thuận rõ (≥3 khung): theo MTF
+    // - Nếu MTF đang PHÂN HOÁ: ưu tiên theo cấu trúc đảo chiều CHoCH/MSS gần nhất của khung hiện tại (tránh CHoCH Giảm mà lại gợi ý LONG!)
+    const side = dnCnt >= 3 ? 'short'
+               : (upCnt >= 3 ? 'long'
+               : (isFreshChochBear && !isFreshChochBull ? 'short'
+               : (isFreshChochBull && !isFreshChochBear ? 'long'
+               : (bullBias > bearBias ? 'long' : 'short'))));
     const isLong = side === 'long';
+    const oppositeChoch = (isLong && isFreshChochBear) || (!isLong && isFreshChochBull);
 
     const matchFvg = fvgs.slice().reverse().find(f => (isLong ? f.type === 'bull' : f.type === 'bear') && (isLong ? f.ce <= last.c + atr * 0.4 : f.ce >= last.c - atr * 0.4) && Math.abs(last.c - f.ce) <= atr * 2.8);
     // Tìm OB cùng hướng gần giá nhất (ưu tiên OB nằm sát bên dưới cho BUY / bên trên cho SELL)
@@ -2171,6 +2221,7 @@
     const { sl, slDist, tp1, tp2, tp3, rr1, rr2, rr3, tp1Label, tp2Label, tp3Label, sideLiq, fib05 } = computeSmartSlTp(
       isLong, entry, atr, matchFvg, matchOb, liq.allPools || [], tf, htfKey, htfHigh, htfLow,
       {
+        sym,
         allFvgs: fvgs,
         allObs: allCurObs,
         htfFvgs,
@@ -2198,6 +2249,9 @@
     if (!isSignalTfAllowed(tf)) {
       status = 'skip'; statusLbl = 'KHÓA <M15';
       reason = 'Chỉ lọc & vào lệnh từ khung M15 trở lên (không vào lệnh từ M5 / khung nhỏ hơn).';
+    } else if (oppositeChoch) {
+      status = 'wait'; statusLbl = 'CHỜ (NGƯỢC CHoCH)';
+      reason = `Cảnh báo SMC: Khung ${TF_LBL[tf] || tf} vừa có ${lastEv.tag} ${lastEv.dir === 'up' ? 'Tăng ↑' : 'Giảm ↓'} ngược hướng ${isLong ? 'MUA (Long)' : 'BÁN (Short)'}. Không vào lệnh ngược cấu trúc — chờ xác nhận đồng pha.`;
     } else if (rsiExt) {
       status = 'wait'; statusLbl = 'CHỜ HỒI';
       reason = isLong
@@ -2717,6 +2771,33 @@
         ctx.fillText(txt, bx + 8, by + 10, tw - 14);
         ctx.restore();
       }
+    }
+
+    // ATR 14 Multi-TF badge on Canvas
+    if (state.indicators.atr) {
+      const tfsAtr = ['15m', '1h', '4h', '1d'];
+      const parts = tfsAtr.map(t => {
+        const info = getAtrForTf(state.sym, t, 14);
+        return `${TF_LBL[t]}: ${info.atr > 0 ? fmtP(info.atr) : '—'}`;
+      });
+      const txt = `ATR 14 · ${parts.join(' | ')}`;
+      ctx.save();
+      ctx.font = 'bold 9.5px ui-monospace, monospace';
+      const tw = Math.min(layout.plotW - 20, ctx.measureText(txt).width + 14);
+      const ax = PAD.left + 8;
+      const ay = state.indicators.dailybias ? PAD.top + 32 : PAD.top + 8;
+      ctx.fillStyle = cssVar('--bg-2');
+      ctx.globalAlpha = 0.9;
+      ctx.fillRect(ax, ay, tw, 18);
+      ctx.globalAlpha = 1;
+      ctx.strokeStyle = '#f59e0b';
+      ctx.lineWidth = 1.1;
+      ctx.strokeRect(ax, ay, tw, 18);
+      ctx.fillStyle = '#b45309';
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(txt, ax + 7, ay + 9, tw - 12);
+      ctx.restore();
     }
 
     // Volume histogram (Enhanced clarity: Vol MA20 + spike highlights + live readout)
@@ -3621,12 +3702,32 @@
     $('#dataTech').innerHTML = `
       <div class="kv-row"><span>EMA 50</span><b>${fmtP(sig.e50)}</b></div>
       <div class="kv-row"><span>RSI 14</span><b>${sig.rsi.toFixed(1)}</b></div>
-      <div class="kv-row"><span>ATR 14</span><b>${fmtP(sig.atr)}</b></div>
+      <div class="kv-row"><span>ATR 14 (${TF_LBL[activeSigTf]})</span><b>${fmtP(getAtrForTf(state.sym, activeSigTf, 14).atr || sig.atr)}</b></div>
       <div class="kv-row"><span>FVG / OTE gần</span><b>${sig.fvgLabel}</b></div>
       <div class="kv-row"><span>Thanh khoản</span><b>${sig.liqLabel}</b></div>
       ${(() => { const _db = computeDailyBias(state.sym); return _db ? `<div class="kv-row"><span>Bias Daily</span><b><span class="bias-pill ${_db.bias}">${_db.label}</span></b></div>` : ''; })()}
     `;
 
+    // Multi-TF ATR 14 table inside Data tab
+    const atrBox = $('#atrTfTable');
+    if (atrBox) {
+      const atrTfs = ['15m', '30m', '45m', '1h', '2h', '4h', '1d', '1w'];
+      atrBox.innerHTML = `<table class="atr-tbl">
+        <thead><tr><th>Khung</th><th>ATR 14</th><th>% giá</th><th>SL tối thiểu</th><th>TP1 (1.5R)</th></tr></thead>
+        <tbody>
+          ${atrTfs.map(t => {
+            const info = getAtrForTf(state.sym, t, 14);
+            return `<tr class="${t === state.tf ? 'atr-active' : ''}">
+              <td><b>${TF_LBL[t]}</b></td>
+              <td>${info.ok ? fmtP(info.atr) : '—'}</td>
+              <td>${info.ok ? info.atrPct.toFixed(2) + '%' : '—'}</td>
+              <td class="down">${fmtP(info.minSl)}</td>
+              <td class="up">${fmtP(info.minTp1)}</td>
+            </tr>`;
+          }).join('')}
+        </tbody>
+      </table>`;
+    }
     // Killzone status (UTC+7)
     const h = (new Date().getUTCHours() + 7) % 24;
     let kz = 'Ngoài Killzone', kzCol = 'var(--text-3)';
@@ -3800,7 +3901,7 @@
           const hLook = arr.slice(Math.max(0, i - 36), i + 1);
           const hSwH = hLook.length ? Math.max(...hLook.map(b => b.h)) : entry;
           const hSwL = hLook.length ? Math.min(...hLook.map(b => b.l)) : entry;
-          const smartH = computeSmartSlTp(isLong, entry, atr, nearFvg, nearOb, histPools, tf, tf, hSwH, hSwL, { allFvgs: detectFVGs(arr.slice(Math.max(0, i - 60), i + 1)), allObs: detectOBs(arr.slice(Math.max(0, i - 60), i + 1), 1.05, 6), swingHigh: hSwH, swingLow: hSwL });
+          const smartH = computeSmartSlTp(isLong, entry, atr, nearFvg, nearOb, histPools, tf, tf, hSwH, hSwL, { sym, allFvgs: detectFVGs(arr.slice(Math.max(0, i - 60), i + 1)), allObs: detectOBs(arr.slice(Math.max(0, i - 60), i + 1), 1.05, 6), swingHigh: hSwH, swingLow: hSwL });
           const sl = smartH.sl;
           const slDist = smartH.slDist;
           const tp1 = smartH.tp1;
@@ -3885,7 +3986,7 @@
       source: 'live'
     });
     if (state.sigHistory.length > 100) state.sigHistory.length = 100;
-    storage.set('t49_sig_hist_v38', state.sigHistory);
+    storage.set('t49_sig_hist_v40', state.sigHistory);
   }
 
   function updateLiveSignalHistoryOutcomes() {
@@ -3905,7 +4006,7 @@
         else if (cur <= s.tp1) { s.status = 'win'; changed = true; }
       }
     }
-    if (changed) storage.set('t49_sig_hist_v38', state.sigHistory);
+    if (changed) storage.set('t49_sig_hist_v40', state.sigHistory);
   }
 
   function renderSignalHistoryCard() {
@@ -4322,7 +4423,7 @@
       const bLook = arr.slice(Math.max(0, i - 36), i + 1);
       const bSwH = bLook.length ? Math.max(...bLook.map(b => b.h)) : entry;
       const bSwL = bLook.length ? Math.min(...bLook.map(b => b.l)) : entry;
-      const smartB = computeSmartSlTp(isLong, entry, atr, nearFvg, nearOb, botPools, tf, tf, bSwH, bSwL, { allFvgs: detectFVGs(arr.slice(Math.max(0, i - 60), i + 1)), allObs: detectOBs(arr.slice(Math.max(0, i - 60), i + 1), 1.05, 6), swingHigh: bSwH, swingLow: bSwL });
+      const smartB = computeSmartSlTp(isLong, entry, atr, nearFvg, nearOb, botPools, tf, tf, bSwH, bSwL, { sym, allFvgs: detectFVGs(arr.slice(Math.max(0, i - 60), i + 1)), allObs: detectOBs(arr.slice(Math.max(0, i - 60), i + 1), 1.05, 6), swingHigh: bSwH, swingLow: bSwL });
       const slDist = smartB.slDist;
       const sl = smartB.sl;
       const tp1 = smartB.tp1;
@@ -4886,7 +4987,7 @@
       el.addEventListener('click', () => {
         const id = el.dataset.ind;
         state.indicators[id] = !state.indicators[id];
-        storage.set('t49_inds_v30', state.indicators);
+        storage.set('t49_inds_v31', state.indicators);
         renderIndModal();
         refreshUI();
       });
@@ -5097,7 +5198,7 @@
       state.indicators.chartpat = false;
       state.indicators.reversal = false;
       state.indicators.dailybias = false;
-      storage.set('t49_inds_v30', state.indicators);
+      storage.set('t49_inds_v31', state.indicators);
     }
     saveDraws();
     refreshUI();
@@ -5229,7 +5330,7 @@
   if ($('#btnIndDisableAll')) {
     $('#btnIndDisableAll').addEventListener('click', () => {
       INDICATOR_DEFS.forEach(d => { state.indicators[d.id] = false; });
-      storage.set('t49_inds_v30', state.indicators);
+      storage.set('t49_inds_v31', state.indicators);
       renderIndModal();
       refreshUI();
       toast('Đã tắt toàn bộ chỉ báo SMC');
@@ -5238,8 +5339,8 @@
   if ($('#btnIndDefaultSmc')) {
     $('#btnIndDefaultSmc').addEventListener('click', () => {
       INDICATOR_DEFS.forEach(d => { state.indicators[d.id] = false; });
-      ['swing', 'bos', 'sweep', 'fvg', 'ifvg', 'ob', 'iob', 'fibauto', 'liq', 'chartpat', 'reversal', 'dailybias', 'ema50', 'vol', 'rsi'].forEach(k => { state.indicators[k] = true; });
-      storage.set('t49_inds_v30', state.indicators);
+      ['swing', 'bos', 'sweep', 'fvg', 'ifvg', 'ob', 'iob', 'fibauto', 'liq', 'chartpat', 'reversal', 'dailybias', 'ema50', 'vol', 'rsi', 'atr'].forEach(k => { state.indicators[k] = true; });
+      storage.set('t49_inds_v31', state.indicators);
       renderIndModal();
       refreshUI();
       toast('Đã bật lại bộ chỉ báo SMC mặc định');

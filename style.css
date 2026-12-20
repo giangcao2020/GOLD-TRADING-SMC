@@ -2051,3 +2051,25 @@
 .rev-score.a  { background: var(--up-soft); color: var(--up-t); }
 .rev-score.b  { background: var(--gold-soft); color: var(--gold); }
 .rev-score.c  { background: var(--bg-3); color: var(--text-3); }
+
+/* v2.0 Multi-TF ATR table */
+table.atr-tbl {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 10.2px;
+  font-variant-numeric: tabular-nums;
+}
+table.atr-tbl th {
+  text-align: left;
+  padding: 4px 5px;
+  background: var(--bg-3);
+  color: var(--text-2);
+  font-weight: 700;
+  border-bottom: 1px solid var(--line);
+}
+table.atr-tbl td {
+  padding: 4px 5px;
+  border-bottom: 1px dashed var(--line);
+}
+table.atr-tbl tr:last-child td { border-bottom: none; }
+table.atr-tbl tr.atr-active td { background: var(--gold-soft); font-weight: 700; }
