@@ -79,7 +79,6 @@
     --watermark: rgba(255, 255, 255, 0.04);
     --shadow: 0 10px 36px rgba(0, 0, 0, 0.7);
   }
-
   * { box-sizing: border-box; margin: 0; padding: 0; }
   html, body {
     height: 100%;
@@ -109,8 +108,6 @@
   .up { color: var(--up-t); }
   .down { color: var(--down-t); }
   .gold { color: var(--gold); }
-
-  /* App shell */
   #app {
     display: grid;
     grid-template-rows: 46px 1fr 30px;
@@ -128,8 +125,6 @@
     grid-template-columns: 46px 1fr 0px;
   }
   #app.hide-right .sidebar { display: none; }
-
-  /* Top Bar */
   .topbar {
     grid-area: top;
     background: var(--bg-2);
@@ -216,8 +211,6 @@
   .status-pill.live .status-dot { background: var(--up); box-shadow: 0 0 0 3px var(--up-soft); }
   .status-pill.mock .status-dot { background: var(--gold); }
   .status-pill.err .status-dot { background: var(--down); }
-
-  /* Left Toolbar */
   .leftbar {
     grid-area: left;
     background: var(--bg-2);
@@ -242,8 +235,6 @@
   .tool-btn.active { background: var(--gold-soft); color: var(--gold); }
   .tool-btn.danger:hover { background: var(--down-soft); color: var(--down-t); }
   .l-sep { width: 24px; height: 1px; background: var(--line); margin: 3px 0; flex-shrink: 0; }
-
-  /* Main Chart Area */
   .main-area {
     grid-area: main;
     position: relative;
@@ -293,8 +284,6 @@
     border: 1px solid var(--line);
     opacity: 0.92;
   }
-
-  /* Floating Favorites Bar */
   .fav-bar {
     position: absolute;
     bottom: 32px;
@@ -326,8 +315,6 @@
   }
   .fav-btn:hover { background: var(--bg-3); color: var(--text); }
   .fav-btn.active { background: var(--gold-soft); color: var(--gold); font-weight: 700; }
-
-  /* Chart Nav buttons */
   .chart-nav {
     position: absolute;
     bottom: 34px;
@@ -347,8 +334,6 @@
     opacity: 0.85;
   }
   .nav-btn:hover { opacity: 1; color: var(--text); border-color: var(--gold); }
-
-  /* Replay Bar */
   .replay-bar {
     position: absolute;
     top: 52px;
@@ -376,8 +361,6 @@
     font-size: 11.5px;
   }
   .replay-bar button:hover { background: var(--gold-soft); color: var(--gold); }
-
-  /* Right Sidebar */
   .sidebar {
     grid-area: right;
     background: var(--bg-2);
@@ -412,7 +395,6 @@
   }
   .side-pane { display: none; flex-direction: column; gap: 10px; }
   .side-pane.active { display: flex; }
-
   .card {
     background: var(--bg);
     border: 1px solid var(--line);
@@ -431,8 +413,6 @@
     text-transform: uppercase;
     letter-spacing: 0.03em;
   }
-
-  /* Watchlist */
   .wl-row {
     display: grid;
     grid-template-columns: 1fr auto auto;
@@ -451,8 +431,6 @@
   .wl-chg { font-size: 11px; font-weight: 600; text-align: right; padding: 2px 6px; border-radius: 4px; min-width: 60px; font-variant-numeric: tabular-nums; }
   .wl-chg.up { background: var(--up-soft); color: var(--up-t); }
   .wl-chg.down { background: var(--down-soft); color: var(--down-t); }
-
-  /* MTF Grid */
   .mtf-grid {
     display: grid;
     grid-template-columns: repeat(4, 1fr);
@@ -469,8 +447,6 @@
   .mtf-cell:hover { border-color: var(--gold); }
   .mtf-tf { font-size: 10.5px; color: var(--text-3); font-weight: 600; }
   .mtf-dir { font-size: 13px; font-weight: 800; margin-top: 2px; }
-
-  /* Liquidity rows */
   .liq-row {
     display: flex;
     align-items: center;
@@ -481,8 +457,6 @@
   }
   .liq-row:last-child { border-bottom: none; }
   .liq-tag { font-size: 10.5px; color: var(--text-3); }
-
-  /* Signal Verdict & Checklist */
   .verdict-box {
     border-radius: var(--r-m);
     padding: 10px;
@@ -532,7 +506,6 @@
   .chk-ok { color: var(--up-t); font-weight: 700; white-space: nowrap; }
   .chk-no { color: var(--down-t); font-weight: 700; white-space: nowrap; }
   .chk-mid { color: var(--gold); font-weight: 700; white-space: nowrap; }
-
   .act-row { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-top: 8px; }
   .btn-primary {
     height: 32px;
@@ -557,8 +530,6 @@
     padding: 0 10px;
   }
   .btn-sec:hover { border-color: var(--gold); }
-
-  /* Data / OHLC list */
   .kv-row {
     display: flex;
     justify-content: space-between;
@@ -569,8 +540,6 @@
   .kv-row:last-child { border-bottom: none; }
   .kv-row span { color: var(--text-2); }
   .kv-row b { font-variant-numeric: tabular-nums; }
-
-  /* Paper trading */
   .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
   .field label { display: block; font-size: 10.5px; color: var(--text-3); margin-bottom: 3px; font-weight: 600; }
   .field input, .field select {
@@ -592,8 +561,6 @@
     flex-direction: column;
     gap: 4px;
   }
-
-  /* Bottom Bar */
   .botbar {
     grid-area: bot;
     background: var(--bg-2);
@@ -617,8 +584,6 @@
   }
   .bb-btn:hover { background: var(--bg-3); color: var(--text); }
   .bb-btn.active { color: var(--gold); background: var(--gold-soft); font-weight: 700; }
-
-  /* Modals */
   .modal-back {
     position: fixed;
     inset: 0;
@@ -655,8 +620,6 @@
   }
   .modal-bd { padding: 12px 14px; overflow-y: auto; flex: 1; }
   .modal-ft { padding: 10px 14px; border-top: 1px solid var(--line); display: flex; justify-content: flex-end; gap: 8px; }
-
-  /* Signal Table inside Modal */
   .tbl-wrap { width: 100%; overflow-x: auto; }
   table.sig-tbl {
     width: 100%;
@@ -680,8 +643,6 @@
     font-variant-numeric: tabular-nums;
   }
   table.sig-tbl tr:hover td { background: var(--bg-3); }
-
-  /* Indicator modal */
   .ind-grid {
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(195px, 1fr));
@@ -702,8 +663,6 @@
   .ind-item.on { border-color: var(--gold); background: var(--gold-soft); }
   .ind-name { font-weight: 700; font-size: 12.5px; }
   .ind-desc { font-size: 11px; color: var(--text-3); }
-
-  /* Toast */
   #toast {
     position: fixed;
     bottom: 42px;
@@ -724,8 +683,6 @@
     box-shadow: var(--shadow);
   }
   #toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
-
-  /* Drawing count badge */
   .draw-count {
     position: absolute;
     top: 2px;
@@ -740,9 +697,6 @@
     display: none;
   }
   .draw-count.show { display: inline-block; }
-
-  
-  /* TradingView Embed Layer */
   #tvContainer {
     position: absolute;
     inset: 0;
@@ -828,8 +782,6 @@
         "bot";
     }
   }
-
-  /* Responsive Mobile */
   @media (max-width: 900px) {
     #app, #app.hide-right {
       grid-template-rows: 46px minmax(300px, 56dvh) 1fr 30px;
@@ -845,8 +797,6 @@
     .chart-nav { bottom: 44px; right: 66px; }
     .hide-mobile { display: none !important; }
   }
-
-  /* Fullscreen Mode (works on iPhone Safari + Desktop) */
   #app.fullscreen-mode {
     grid-template-rows: 0px 1fr 0px !important;
     grid-template-columns: 0px 1fr 0px !important;
@@ -881,8 +831,6 @@
     box-shadow: var(--shadow);
   }
   #app.fullscreen-mode #btnExitFs { display: inline-flex; }
-
-  /* Active drawing tool hint banner */
   #drawHint {
     position: absolute;
     top: 44px;
@@ -909,8 +857,6 @@
     font-size: 11px;
     padding: 0 4px;
   }
-
-  /* Clearer action hint inside Signal Card */
   .v-reason {
     margin-top: 7px;
     padding: 6px 8px;
@@ -923,8 +869,6 @@
   }
   .v-reason.ok { border-left-color: var(--up); }
   .v-reason.warn { border-left-color: var(--down); }
-
-  /* v2.4 Mobile-first Polish & Always-visible Fullscreen Pill */
   #btnQuickFull {
     position: absolute;
     top: 8px;
@@ -942,7 +886,6 @@
   }
   #btnQuickFull:hover { background: var(--gold); }
   #app.fullscreen-mode #btnQuickFull { display: none; }
-
   .fav-bar {
     gap: 4px !important;
     padding: 4px 8px !important;
@@ -951,8 +894,6 @@
     padding: 0 9px !important;
     flex-shrink: 0 !important;
   }
-
-  /* Mobile App Bottom Navigation (Biểu đồ / Tín hiệu / Danh sách / Giả lập) */
   #mobileNav {
     display: none;
     grid-area: mnav;
@@ -975,7 +916,6 @@
     border-top-color: var(--gold);
     background: var(--gold-soft);
   }
-
   @media (max-width: 900px) {
     #app, #app.tv-mode {
       grid-template-rows: 46px 1fr 48px !important;
@@ -1005,8 +945,6 @@
     .fav-bar { left: 50% !important; bottom: 8px !important; max-width: calc(100% - 14px) !important; }
     .chart-nav { bottom: 46px !important; right: 10px !important; }
   }
-
-  /* v2.5 Indicator Settings */
   .ind-cfg {
     display: flex;
     flex-wrap: wrap;
@@ -1052,8 +990,6 @@
   }
   #app.tv-mode #btnQuickInd { display: none; }
   #app.fullscreen-mode #btnQuickInd { display: none; }
-
-  /* v2.7 Hide drawing toolbar by default (toggle via ✎ Vẽ) */
   #app.hide-draw-bar {
     grid-template-columns: 0px 1fr 328px !important;
   }
@@ -1099,7 +1035,6 @@
   #btnQuickDraw.active { background: var(--gold); }
   #app.tv-mode #btnQuickDraw { display: none; }
   #app.fullscreen-mode #btnQuickDraw { display: none; }
-
   #selDrawBar {
     position: absolute;
     top: 46px;
@@ -1128,9 +1063,6 @@
     font-size: 11px;
   }
   #selDrawBar button.desel { background: rgba(255,255,255,0.18); }
-
-
-  /* v2.8 Canvas Quick Bar + Timeframe Switcher */
   .canvas-quick-bar {
     position: absolute;
     top: 8px;
@@ -1171,7 +1103,6 @@
   }
   .canvas-tf-btn:hover { background: rgba(255,255,255,0.14); color: #fff; }
   .canvas-tf-btn.active { background: var(--gold); color: #fff; }
-
   #btnQuickDraw, #btnQuickInd, #btnQuickFull {
     position: static !important;
     top: auto !important;
@@ -1194,7 +1125,6 @@
   #app.tv-mode #btnQuickDraw,
   #app.tv-mode #btnQuickInd { display: none !important; }
   #app.fullscreen-mode .canvas-quick-bar { display: none !important; }
-
   @media (max-width: 900px) {
     .canvas-quick-bar { top: 6px; left: 6px; right: 6px; justify-content: flex-end; gap: 4px; }
     .canvas-tf-bar { height: 28px; }
@@ -1202,8 +1132,6 @@
     #btnQuickDraw, #btnQuickInd, #btnQuickFull { height: 28px; padding: 0 8px; font-size: 10.5px; }
     .chart-hud { top: 40px !important; }
   }
-
-  /* v2.8 SMC Entry Filter Card & Accuracy Pill */
   .acc-pill {
     font-size: 10.5px;
     font-weight: 800;
@@ -1216,7 +1144,6 @@
   .acc-pill.high { background: var(--up-soft); color: var(--up-t); }
   .acc-pill.mid { background: var(--gold-soft); color: var(--gold); }
   .acc-pill.low { background: var(--down-soft); color: var(--down-t); }
-
   .acc-meter {
     height: 6px;
     background: var(--bg-3);
@@ -1239,7 +1166,6 @@
     margin-bottom: 6px;
   }
   .acc-stats b { color: var(--text); font-variant-numeric: tabular-nums; }
-
   .flt-side-tabs {
     display: grid;
     grid-template-columns: repeat(3, 1fr);
@@ -1261,7 +1187,6 @@
     background: var(--gold);
     color: #fff;
   }
-
   table.smc-matrix {
     width: 100%;
     border-collapse: collapse;
@@ -1290,7 +1215,6 @@
   table.smc-matrix .mx-no { color: var(--text-3); }
   table.smc-matrix .mx-hl-buy { background: rgba(18, 147, 109, 0.08); }
   table.smc-matrix .mx-hl-sell { background: rgba(210, 63, 42, 0.08); }
-
   .smc-steps {
     display: flex;
     flex-direction: column;
@@ -1310,7 +1234,6 @@
   .smc-step-row.ok { border-left: 3px solid var(--up); }
   .smc-step-row.no { border-left: 3px solid var(--line-2); }
   .smc-step-row small { display: block; font-size: 9.8px; color: var(--text-3); margin-top: 1px; }
-
   .liq-cat-title {
     font-size: 9.5px;
     font-weight: 800;
@@ -1329,8 +1252,6 @@
   }
   .sweep-badge.bsl { background: var(--down-soft); color: var(--down-t); }
   .sweep-badge.ssl { background: var(--up-soft); color: var(--up-t); }
-
-  /* v2.9 Auto Paper Trading Bots & Signal History (100) */
   .bot-card {
     background: var(--bg);
     border: 1px solid var(--line-2);
@@ -1412,7 +1333,6 @@
     border-bottom: 1px dashed var(--line);
   }
   .bot-hist-row:last-child { border-bottom: none; }
-
   .sh-stats {
     display: grid;
     grid-template-columns: repeat(4, 1fr);
@@ -1486,8 +1406,6 @@
     color: var(--text-2);
     font-variant-numeric: tabular-nums;
   }
-
-  /* v3.0 Full Timeframe Selectors */
   .tf-select {
     height: 27px;
     padding: 0 5px;
@@ -1513,8 +1431,6 @@
     flex-shrink: 0;
   }
   .canvas-tf-select option { background: #132128; color: #fff; }
-
-  /* v3.0 Mobile-friendly Zoom & Pan Sliders */
   .canvas-sliders {
     position: absolute;
     bottom: 6px;
@@ -1561,8 +1477,6 @@
     .chart-nav { bottom: 42px !important; right: 8px !important; }
     .fav-bar { bottom: 42px !important; }
   }
-
-  /* v3.0 Separate 100 Signals per Symbol */
   .sh-sym-tabs {
     display: grid;
     grid-template-columns: repeat(2, 1fr);
@@ -1592,8 +1506,6 @@
     color: var(--gold);
   }
   .sh-sym-btn.active small { color: var(--text); }
-
-  /* v3.0 Weekday schedule selector */
   .dow-row {
     display: grid;
     grid-template-columns: repeat(7, 1fr);
@@ -1620,8 +1532,6 @@
     margin-bottom: 4px;
     display: block;
   }
-
-  /* v3.1 Vertical Zoom Slider Rail next to Price Column (Right side) */
   .canvas-zoom-rail {
     position: absolute;
     right: 4px;
@@ -1661,8 +1571,6 @@
     .canvas-zoom-rail { right: 2px; padding: 6px 2px; gap: 4px; }
     .zr-range { width: 20px; height: 120px; }
   }
-
-  /* v3.2 Taller Zoom Rail pulled inward + Unified Bottom History & Nav Strip */
   .canvas-zoom-rail {
     right: 78px !important;
     padding: 9px 4px !important;
@@ -1676,7 +1584,6 @@
     .canvas-zoom-rail { right: 62px !important; }
     .zr-range { height: 175px !important; width: 22px !important; }
   }
-
   .canvas-bottom-bar {
     position: absolute;
     bottom: 5px;
@@ -1718,8 +1625,6 @@
     .canvas-bottom-bar .nav-btn { width: 24px; height: 24px; font-size: 12px; }
   }
   .fav-bar { bottom: 38px !important; }
-
-  /* v3.2 Separate H1 / H4 Setup Report Tabs */
   .setup-report-tabs {
     display: grid;
     grid-template-columns: 1fr 1fr;
@@ -1754,8 +1659,6 @@
     font-weight: 700;
     cursor: pointer;
   }
-
-  /* V1.0 Fix Vertical Zoom Rail: tuck neatly into right price column margin, never cover candles */
   .canvas-zoom-rail {
     right: 3px !important;
     padding: 5px 2px !important;
@@ -1780,8 +1683,6 @@
       height: 130px !important;
     }
   }
-
-  /* V1.0 Setup Quality Grade & Session Badges */
   .grade-badge {
     display: inline-block;
     font-size: 9px;
@@ -1834,7 +1735,6 @@
   .bot-pnl-box span { color: var(--text-3); }
   .bot-pnl-box b { font-variant-numeric: tabular-nums; }
   .bot-hist { max-height: 140px !important; }
-
   .bot-hist-item { border-bottom: 1px solid var(--border); }
   .bot-hist-item:last-child { border-bottom: none; }
   .bot-hist-item .bot-hist-row { border-bottom: none; cursor: pointer; padding: 4px 3px; border-radius: 5px; transition: background .15s; }
@@ -1843,17 +1743,13 @@
   .bot-hist-item.expanded .bot-hist-detail { display: grid; grid-template-columns: 1fr 1fr; gap: 3px 8px; }
   .bot-hist-detail b { color: var(--text-1); font-weight: 600; }
   .bot-open-badge { display: inline-block; font-size: 8.8px; font-weight: 800; padding: 1px 4px; border-radius: 4px; background: rgba(14,165,233,0.18); color: #38bdf8; margin-right: 3px; }
-
   .sh-res.expired, .sh-res.be { background: rgba(148,163,184,0.16); color: var(--text-2); }
   .sh-row.expired { opacity: 0.72; }
   .sh-row.be { border-left: 2px solid var(--gold); }
-
   .btn-scan-all { display: flex; align-items: center; justify-content: center; gap: 6px; font-weight: 700; font-size: 12px; height: 34px; border-radius: 8px; cursor: pointer; }
   .btn-scan-all[disabled] { opacity: 0.65; cursor: wait; }
   .bot-hist { max-height: 260px; overflow-y: auto; }
   .pt-hist-scroll { max-height: 240px; overflow-y: auto; }
-
-/* v1.6 Risk disclaimer & Daily Bias readout */
 .risk-note {
   font-size: 10.2px;
   line-height: 1.4;
@@ -1875,8 +1771,6 @@
 .bias-pill.up { background: var(--up-soft); color: var(--up-t); }
 .bias-pill.dn { background: var(--down-soft); color: var(--down-t); }
 .bias-pill.flat { background: var(--gold-soft); color: var(--gold); }
-
-/* v1.7 Multi-TF Reversal Candles list */
 .rev-flt-row {
   display: grid;
   grid-template-columns: repeat(4, 1fr);
@@ -1948,8 +1842,6 @@
   color: var(--text-3);
   font-variant-numeric: tabular-nums;
 }
-
-/* v1.8 Bulk indicator controls & Signal TF bar */
 .ind-bulk-bar {
   display: grid;
   grid-template-columns: 1fr 1fr;
@@ -1997,8 +1889,6 @@
   background: var(--bg-2);
   border: 1px solid var(--line);
 }
-
-/* v1.9 Signal TF evaluation pills + Reversal score/grade badges */
 .sig-tf-bar {
   display: grid;
   grid-template-columns: repeat(4, 1fr);
@@ -2051,8 +1941,6 @@
 .rev-score.a  { background: var(--up-soft); color: var(--up-t); }
 .rev-score.b  { background: var(--gold-soft); color: var(--gold); }
 .rev-score.c  { background: var(--bg-3); color: var(--text-3); }
-
-/* v2.0 Multi-TF ATR table */
 table.atr-tbl {
   width: 100%;
   border-collapse: collapse;
@@ -2073,8 +1961,6 @@ table.atr-tbl td {
 }
 table.atr-tbl tr:last-child td { border-bottom: none; }
 table.atr-tbl tr.atr-active td { background: var(--gold-soft); font-weight: 700; }
-
-/* v2.1 TP1/TP2/TP3 chips & aggregated paper summary */
 .tp-rates-row {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
@@ -2134,34 +2020,27 @@ table.atr-tbl tr.atr-active td { background: var(--gold-soft); font-weight: 700;
 }
 .pt-all-setup-btn.active { background: var(--gold); color: #fff; }
 #paperAllSummaryCard .setup-report-tabs { grid-template-columns: repeat(3, 1fr); }
-
 .sh-cancel-hint{font-size:9.3px;color:#b45309;background:rgba(245,158,11,.10);border:1px solid rgba(245,158,11,.28);border-radius:6px;padding:3px 6px;margin-top:3px;line-height:1.35}
 .cont-pill{display:inline-flex;align-items:center;gap:4px;font-size:9.5px;font-weight:700;padding:2px 7px;border-radius:999px;margin-top:4px;background:rgba(14,165,233,.10);color:#0369a1;border:1px solid rgba(14,165,233,.28)}
 .cont-pill.up{background:rgba(22,163,74,.10);color:#15803d;border-color:rgba(22,163,74,.28)}
 .cont-pill.dn{background:rgba(220,38,38,.10);color:#b91c1c;border-color:rgba(220,38,38,.28)}
-
 .sh-tp-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px;margin-top:3px;font-size:9.8px}
 .sh-tp-cell{background:rgba(15,23,42,.035);border:1px solid rgba(15,23,42,.08);border-radius:6px;padding:2px 5px;display:flex;justify-content:space-between;align-items:center;gap:3px;font-variant-numeric:tabular-nums}
 .sh-tp-cell span{color:var(--text-3);font-weight:700;font-size:8.9px}
 .sh-tp-cell b{color:#0f172a;font-size:9.6px}
 .sh-tp-cell.hit{background:rgba(22,163,74,.10);border-color:rgba(22,163,74,.30)}
 .sh-tp-cell.hit b{color:#15803d}
-
 .sh-close-row{display:flex;justify-content:space-between;align-items:center;gap:6px;margin-top:3px;padding:2px 6px;border-radius:6px;background:rgba(15,23,42,.04);font-size:9.5px;color:var(--text-2);font-variant-numeric:tabular-nums}
 .sh-close-row b.up{color:#15803d}
 .sh-close-row b.down{color:#b91c1c}
 .sw-pill{display:inline-flex;align-items:center;gap:4px;font-size:9.3px;font-weight:700;padding:2px 7px;border-radius:999px;margin-top:3px;background:rgba(245,158,11,.12);color:#92400e;border:1px solid rgba(245,158,11,.30)}
-
 .kz-refresh-pill{display:inline-flex;align-items:center;gap:4px;font-size:9.1px;font-weight:700;padding:2px 7px;border-radius:999px;margin-top:3px;background:rgba(99,102,241,.10);color:#4338ca;border:1px solid rgba(99,102,241,.28)}
 .sh-exit-tag{font-size:9px;font-weight:700;padding:1px 5px;border-radius:4px;background:rgba(245,158,11,.15);color:#b45309;margin-left:4px}
 .sh-exit-tag.ok{background:rgba(22,163,74,.14);color:#15803d}
-
 .ema-pill{display:inline-flex;align-items:center;gap:4px;font-size:9.3px;font-weight:700;padding:2px 7px;border-radius:999px;margin-top:3px;background:rgba(16,185,129,.11);color:#047857;border:1px solid rgba(16,185,129,.28)}
 .ema-pill.warn{background:rgba(239,68,68,.11);color:#b91c1c;border-color:rgba(239,68,68,.30)}
-
 .ict-tag{font-size:8.9px;font-weight:800;padding:1px 5px;border-radius:4px;margin-left:4px;background:rgba(168,85,247,.14);color:#7e22ce;border:1px solid rgba(168,85,247,.30);letter-spacing:.2px}
 .ict-pill{display:inline-flex;align-items:center;gap:4px;font-size:9.3px;font-weight:700;padding:2px 7px;border-radius:999px;margin-top:3px;background:rgba(168,85,247,.11);color:#7e22ce;border:1px solid rgba(168,85,247,.30)}
-
 .ict-m15h4-box{background:linear-gradient(180deg,rgba(168,85,247,.06),rgba(255,255,255,.98));border:1px solid rgba(168,85,247,.26);border-radius:12px;padding:10px;margin:8px 0 10px}
 .ict-m15h4-hd{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px}
 .ict-m15h4-hd b{font-size:12px;color:#581c87}
@@ -2176,33 +2055,22 @@ table.atr-tbl tr.atr-active td { background: var(--gold-soft); font-weight: 700;
 .ict-status-pill.skip{background:rgba(100,116,139,.14);color:#475569}
 .bot-unified-tag{font-size:9px;font-weight:800;padding:2px 6px;border-radius:5px;background:rgba(168,85,247,.12);color:#7e22ce;border:1px solid rgba(168,85,247,.28);white-space:nowrap}
 .id-score-tag{font-size:8.9px;font-weight:800;padding:1px 5px;border-radius:4px;margin-left:4px;background:rgba(14,165,233,.13);color:#0369a1;border:1px solid rgba(14,165,233,.30)}
-
 .sh-row.pending{border-left:3px solid #f59e0b;background:rgba(245,158,11,.05)}
 .sh-res.pending{background:rgba(245,158,11,.15);color:#b45309}
 .sh-tp-cell{flex-direction:column;align-items:flex-start;gap:1px}
 .sh-tp-cell small{font-size:8.3px;color:var(--text-3);font-weight:700;font-variant-numeric:tabular-nums}
 .sh-tp-cell.hit small{color:#15803d}
-
-/* V3.6: 4-tab setup bars & multi-open bot styling */
 .sh-setup-tabs, .pt-all-setup-tabs { flex-wrap: nowrap; overflow-x: auto; }
 .sh-setup-btn, .pt-all-setup-btn { white-space: nowrap; }
 .bot-open-list { display: flex; flex-direction: column; gap: 4px; margin-bottom: 5px; max-height: 180px; overflow-y: auto; }
-
-/* V3.8: Prevent badge wrapping & tighten setup tab active state */
 .acc-pill, .sh-wr-pill { white-space: nowrap; }
 .sh-setup-btn.active, .pt-all-setup-btn.active { transition: background 0.1s ease, color 0.1s ease; }
-
-/* V3.9: Keep all 6 signal filter buttons on 1 neat horizontal row on mobile */
 .sh-filter-row { display: grid !important; grid-template-columns: repeat(6, 1fr); gap: 3px; }
 .sh-flt-btn { padding: 4px 2px !important; font-size: 9.8px !important; white-space: nowrap; text-align: center; }
-
-/* V4.0: Weekly Bot archive comparison card */
 .bot-week-archive { margin-top: 8px; padding: 8px; border-radius: 8px; background: var(--surface-2, rgba(148,163,184,0.08)); border: 1px solid var(--border, rgba(148,163,184,0.2)); }
 .bot-week-hd { display: flex; justify-content: space-between; align-items: center; font-size: 10.5px; font-weight: 700; margin-bottom: 5px; color: var(--gold); }
 .bot-week-row { display: flex; justify-content: space-between; align-items: center; font-size: 9.8px; padding: 3px 0; border-top: 1px dashed rgba(148,163,184,0.18); gap: 6px; }
 .bot-week-row:first-of-type { border-top: none; }
-
-/* V4.2: Clean Weekly & Monthly Bot Comparison Report */
 .rep-mode-tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; margin: 6px 0; }
 .rep-mode-btn { height: 24px; font-size: 10.5px; font-weight: 700; border-radius: 6px; border: 1px solid rgba(148,163,184,0.28); background: transparent; color: var(--text-2); cursor: pointer; }
 .rep-mode-btn.active { background: var(--gold); color: #111; border-color: var(--gold); }
@@ -2213,8 +2081,6 @@ table.atr-tbl tr.atr-active td { background: var(--gold-soft); font-weight: 700;
 .rep-tbl td:first-child, .rep-tbl th:first-child { text-align: left; padding-left: 6px; font-weight: 700; }
 .rep-tbl tr.rep-total { background: rgba(234,179,8,0.12); font-weight: 700; }
 .rep-tbl tr.rep-total td { border-top: 1px solid var(--gold); border-bottom: none; }
-
-/* V4.3: Expandable Weekly History Accordion inside #ptHistList */
 .wk-acc-item { border: 1px solid rgba(148,163,184,0.22); border-radius: 7px; overflow: hidden; background: var(--surface-2, rgba(148,163,184,0.05)); }
 .wk-acc-hd { display: flex; justify-content: space-between; align-items: center; padding: 6px 8px; cursor: pointer; font-size: 10.5px; gap: 6px; user-select: none; }
 .wk-acc-hd:hover { background: rgba(234,179,8,0.08); }
@@ -2223,26 +2089,21 @@ table.atr-tbl tr.atr-active td { background: var(--gold-soft); font-weight: 700;
 .wk-acc-tbl { width: 100%; border-collapse: collapse; font-size: 9px; }
 .wk-acc-tbl th { background: rgba(15,23,42,0.55); color: var(--text-2); padding: 4px 3px; text-align: center; white-space: nowrap; }
 .wk-acc-tbl td { padding: 3.5px 3px; text-align: center; border-top: 1px solid rgba(148,163,184,0.1); white-space: nowrap; }
-
-/* V4.3 polish: prevent bot header horizontal overflow */
 .bot-hd { flex-wrap: wrap; gap: 4px; }
 .bot-actions { flex-wrap: wrap; gap: 3px; }
-
-/* V4.4: Fix squished weekly accordion items + keep bot toggle pill on 1 line */
 #ptHistList { display: block !important; max-height: 420px; overflow-y: auto; }
 .wk-acc-item { display: block !important; flex-shrink: 0 !important; margin-bottom: 6px; width: 100%; }
 .wk-acc-hd { min-height: 32px; box-sizing: border-box; }
 .bot-toggle { white-space: nowrap !important; flex-shrink: 0 !important; }
-
-/* V4.6: AE Trading Key-Level Reversal auxiliary card */
 .ae-kl-row { display: flex; justify-content: space-between; align-items: center; gap: 6px; padding: 4px 6px; border-radius: 6px; font-size: 9.8px; margin-bottom: 4px; background: rgba(148,163,184,0.07); border-left: 3px solid transparent; }
 .ae-kl-row.sell { border-left-color: var(--down, #ef4444); }
 .ae-kl-row.buy  { border-left-color: var(--up, #10b981); }
 .ae-kl-row.liq  { border-left-color: var(--gold, #eab308); }
 .ae-kl-row.touch { background: rgba(234,179,8,0.16); outline: 1px solid rgba(234,179,8,0.55); }
 .ae-kl-note { font-size: 9.3px; color: var(--text-3); line-height: 1.4; margin-top: 4px; padding-top: 4px; border-top: 1px dashed rgba(148,163,184,0.2); }
-
-/* V4.7: Key Level reaction comment & reversal badge inside #aeKeyLevelsCard */
 .ae-kl-react { margin-top: 3px; padding: 3px 5px; border-radius: 5px; background: rgba(15,23,42,0.45); font-size: 9px; line-height: 1.35; color: var(--text); }
 .ae-kl-rev-pill { display: inline-block; padding: 1px 5px; border-radius: 99px; font-weight: 700; font-size: 8.7px; background: rgba(16,185,129,0.2); color: #34d399; margin-right: 4px; }
 .ae-kl-rev-pill.warn { background: rgba(239,68,68,0.2); color: #f87171; }
+.ae-kl-row.pivot{border-left-color:#38bdf8;background:rgba(56,189,248,.10)}
+
+.sp-box{padding:6px;border-radius:7px;background:rgba(56,189,248,.08);border:1px solid rgba(56,189,248,.35);font-size:10px;line-height:1.45}.sp-grid{display:grid;grid-template-columns:1fr 1fr 1fr;gap:4px;margin:5px 0}.sp-cell{padding:4px;border-radius:5px;background:rgba(15,23,42,.35);text-align:center}.sp-cell small{display:block;font-size:8.6px;color:var(--text-3)}.sp-pred{margin-top:4px;padding:4px 6px;border-radius:5px;background:rgba(234,179,8,.12);font-weight:600;font-size:9.6px}

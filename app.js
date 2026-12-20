@@ -193,7 +193,6 @@
     state.redoStack[sym] = [];
   }
 
-  
   // ==================== TRADINGVIEW WIDGET (EXNESS) ====================
   const TV_TF = { '1m': '1', '3m': '3', '5m': '5', '15m': '15', '30m': '30', '1h': '60', '2h': '120', '4h': '240', '6h': '360', '8h': '480', '12h': '720', '1d': 'D', '3d': '3D', '1w': 'W', '1M': 'M' };
   let tvScriptState = 'idle'; // idle | loading | ready | error
@@ -577,7 +576,6 @@
     } catch {}
   }
 
-
   function syncXauSpotBasis() {
     if (state.xauActiveSource === 'OANDA XAU_USD' || state.xauActiveSource === 'Twelve Data XAU/USD') return;
     if (!state.spotXau) return;
@@ -633,24 +631,37 @@
   }
 
   async function loadAllForCurrent() {
+    const _symLoad = state.sym;
     updateConnPill();
+    // V4.9 Fast Load Giai đoạn 1: tải nhanh dữ liệu cốt lõi để hiện biểu đồ & tín hiệu ngay (<1s)
     await Promise.all([
-      fetchKlines(state.sym, state.tf, 1000),
-      fetchKlines(state.sym, '5m', 600),
-      fetchKlines(state.sym, '15m', 1500),
-      fetchKlines(state.sym, '1h', 4320),
-      fetchKlines(state.sym, '2h', 1100),
-      fetchKlines(state.sym, '4h', 1100),
-      fetchKlines(state.sym, '30m', 600),
-      fetchKlines(state.sym, '1d', 220),
-      fetchKlines(state.sym, '1w', 180)
+      fetchKlines(_symLoad, state.tf, 300),
+      fetchKlines(_symLoad, '15m', 350),
+      fetchKlines(_symLoad, '1h', 350),
+      fetchKlines(_symLoad, '4h', 250)
     ]);
-    if (state.sym === 'PAXGUSDT' && state.xauActiveSource !== 'OANDA XAU_USD' && state.xauActiveSource !== 'Twelve Data XAU/USD') await fetchSpotXau();
+    if (_symLoad !== state.sym) return;
+    if (_symLoad === 'PAXGUSDT' && state.xauActiveSource !== 'OANDA XAU_USD' && state.xauActiveSource !== 'Twelve Data XAU/USD') await fetchSpotXau();
     updateXauFeedStatus();
     updateConnPill();
     prefillPaperFromSignal(false);
     refreshUI();
     connectLiveWs();
+    // Giai đoạn 2: nạp ngầm lịch sử đủ 6 tháng cho báo cáo Tuần/Tháng mà không chặn giao diện
+    setTimeout(async () => {
+      if (_symLoad !== state.sym) return;
+      await Promise.all([
+        fetchKlines(_symLoad, '5m', 600),
+        fetchKlines(_symLoad, '15m', 1500),
+        fetchKlines(_symLoad, '1h', 4320),
+        fetchKlines(_symLoad, '2h', 1100),
+        fetchKlines(_symLoad, '4h', 1100),
+        fetchKlines(_symLoad, '30m', 600),
+        fetchKlines(_symLoad, '1d', 220),
+        fetchKlines(_symLoad, '1w', 180)
+      ]);
+      if (_symLoad === state.sym) refreshUI();
+    }, 150);
   }
 
   async function scanAllSignals() {
@@ -731,7 +742,6 @@
     return out;
   }
 
-
   // Tính ATR 14 và sàn biên độ SL/TP thực tế cho TỪNG khung thời gian
   const XAU_MIN_SL_PTS = { '1m': 1.5, '3m': 2.0, '5m': 2.5, '15m': 4.0, '30m': 5.5, '45m': 6.5, '1h': 8.0, '2h': 11.0, '4h': 16.0, '1d': 32.0, '1w': 65.0 };
   const TF_MIN_SL_PCT  = { '1m': 0.0005, '3m': 0.0007, '5m': 0.0009, '15m': 0.0018, '30m': 0.0022, '45m': 0.0026, '1h': 0.0032, '2h': 0.0042, '4h': 0.0065, '1d': 0.012, '1w': 0.025 };
@@ -808,7 +818,6 @@
     }
     return { st, dir };
   }
-
 
   // ==================== NEW SMC INDICATORS (MÔ HÌNH NẾN, NẾN ĐẢO CHIỀU, BIAS DAILY) ====================
   // Classical Chart Patterns: Vai-Đầu-Vai (H&S / IH&S), Cốc & Tay Cầm, 2/3 Đỉnh Đáy, Tam giác, Cái nêm
@@ -1679,7 +1688,6 @@
     if (last < e && e <= ePrev) return 'dn';
     return 'flat';
   }
-
 
   // V1.0 Confirmation Candle detector (Engulfing, Pin Bar, strong close near high/low)
   function detectConfirmCandle(arr, isLong) {
@@ -2587,7 +2595,7 @@
           ? (isReact ? 'rgba(239,68,68,0.22)' : 'rgba(239,68,68,0.09)')
           : (z.type === 'buy'
             ? (isReact ? 'rgba(16,185,129,0.22)' : 'rgba(16,185,129,0.09)')
-            : (isReact ? 'rgba(234,179,8,0.22)' : 'rgba(234,179,8,0.10)'));
+            : (z.type === 'pivot' ? 'rgba(56,189,248,0.18)' : (isReact ? 'rgba(234,179,8,0.22)' : 'rgba(234,179,8,0.10)')));
         const stroke = isReact ? '#eab308' : (z.type === 'sell' ? 'rgba(239,68,68,0.55)' : (z.type === 'buy' ? 'rgba(16,185,129,0.55)' : 'rgba(234,179,8,0.55)'));
         ctx.fillStyle = fill;
         ctx.fillRect(PAD.left, Math.min(yTop, yBot), layout.plotW, hBand);
@@ -3478,7 +3486,7 @@
     runAutoBots();
     renderPaperAllSummary();
     renderPaper();
-    renderAutoBots(); renderAeKeyLevelsCard();
+    renderAutoBots(); renderAeKeyLevelsCard(); renderStructuralPivotCard();
     renderSignalHistoryCard();
     saveDraws();
     $('#indCount').textContent = `(${Object.values(state.indicators).filter(Boolean).length})`;
@@ -3653,7 +3661,6 @@
       }));
     }
   }
-
 
   // ==================== DANH SÁCH NẾN ĐẢO CHIỀU (MỚI NHẤT · % & XẾP LOẠI) ====================
   function scoreReversalCandle(arr, idx, dir, tf) {
@@ -3980,7 +3987,6 @@
       });
     });
   }
-
 
   // ==================== SIGNAL HISTORY (100 GẦN NHẤT) ====================
   // Gộp 2 nến M5 thành nến M10 chuẩn UTC để lọc đảo chiều mạnh ưu tiên M10/M15
@@ -4648,9 +4654,6 @@
     if (changed) storage.set('t49_sig_hist_v48', state.sigHistory);
   }
 
-
-
-
   function getActiveKillzoneUtc7(ts = Date.now()) {
     const d = new Date(ts + 7 * 3600 * 1000);
     const hr = d.getUTCHours();
@@ -4712,8 +4715,6 @@
     state._lastKzRefreshMsg = `Đã quét lại: ${reason} (${fmtTimeUtc7(now).slice(-11)})`;
     return true;
   }
-
-
 
   function detectIctSmcSetups(arr, i, isLong, atr, nearFvg, nearOb) {
     if (!arr || i < 24 || !arr[i]) return null;
@@ -4952,7 +4953,6 @@
     };
   }
 
-
   function evaluateIctM15H4(sym) {
     const h4 = state.candles[keyOf(sym, '4h')] || [];
     const m15 = state.candles[keyOf(sym, '15m')] || [];
@@ -5049,7 +5049,6 @@
       </div>
     </div>`;
   }
-
 
   function scoreIntradayCandidate(c) {
     let sc = 0;
@@ -5527,37 +5526,33 @@
     return out;
   }
 
-
-
   // ==================== V4.7: KEY LEVEL ENGINE (CANVAS + PHẢN ỨNG + NẾN XÁC NHẬN M15/M5) ====================
   function getKeyLevelsForSym(sym) {
     const isXau = sym === 'PAXGUSDT';
     const cur = state.ticker[sym]?.price || ((state.candles[keyOf(sym, '15m')] || []).slice(-1)[0]?.c) || 0;
     if (isXau) {
       return [
-        { type: 'sell', name: 'BÁN · Đỉnh hôm trước & Cung gần', short: 'KL BÁN 1', lo: 3707, hi: 3710, sl: 3728, note: 'Chờ từ chối giảm (Rejection)' },
-        { type: 'sell', name: 'BÁN · FVG phía trên (sau Sweep)', short: 'KL BÁN 2 (FVG)', lo: 3752, hi: 3756, sl: 3768, note: 'Quét đỉnh + từ chối trong FVG' },
-        { type: 'sell', name: 'BÁN · Bearish Breaker Block', short: 'KL BÁN 3 (BRK)', lo: 3785, hi: 3790, sl: 3802, note: 'Khối phá xu hướng giảm' },
-        { type: 'buy',  name: 'MUA · Vùng cầu gần nhất', short: 'KL MUA 1', lo: 3625, hi: 3630, sl: 3610, note: 'Phản ứng tăng điều chỉnh' },
-        { type: 'liq',  name: 'THANH KHOẢN · Equal Lows (EQL)', short: 'EQL TK', lo: 3613, hi: 3615, sl: null, note: 'Đáy bằng nhau — mục tiêu quét' },
-        { type: 'buy',  name: 'MUA · Cầu sâu (sau Sweep EQL)', short: 'KL MUA 2 (SWP)', lo: 3584, hi: 3588, sl: 3575, note: 'Chờ quét EQL rồi đảo chiều' }
+        { type: 'sell',  name: 'BÁN 2 · Đỉnh cấu trúc gần', short: 'KL BÁN 2', lo: 3712, hi: 3715, sl: 3725, note: 'Từ chối giảm tại đỉnh 3715' },
+        { type: 'sell',  name: 'BÁN 1 · Kháng cự & FVG trên', short: 'KL BÁN 1', lo: 3691, hi: 3695, sl: 3704, note: 'Bearish rejection trong FVG' },
+        { type: 'pivot', name: 'XOAY CẤU TRÚC · Structural Pivot', short: 'PIVOT 3660', lo: 3659, hi: 3661, sl: null, note: 'Giữ trên→Tăng H1 · Gãy dưới→canh FVG sâu' },
+        { type: 'buy',   name: 'MUA 1 · FVG + Retest Trendline', short: 'KL MUA 1', lo: 3650, hi: 3653, sl: 3645, note: 'Phản ứng tăng sau phá trendline giảm' },
+        { type: 'buy',   name: 'MUA 2 · Hỗ trợ cấu trúc sâu (FVG)', short: 'KL MUA 2', lo: 3635, hi: 3638, sl: 3625, note: 'Đợi xác nhận đảo chiều tại FVG sâu' }
       ];
     }
-    const h4 = state.candles[keyOf(sym, '4h')] || [];
-    if (h4.length < 30 || !cur) return [];
-    const win = h4.slice(-40);
+    const h1 = state.candles[keyOf(sym, '1h')] || [];
+    const h4 = state.candles[keyOf(sym, '4h')] || h1;
+    if (h4.length < 25 || !cur) return [];
+    const win = h4.slice(-36);
     const hi = Math.max(...win.map(b => b.h));
     const lo = Math.min(...win.map(b => b.l));
-    const atr4 = calcATR(h4, 14).slice(-1)[0] || (cur * 0.015);
-    const r1 = hi * 0.992, r2 = hi, r3 = hi + atr4 * 0.8;
-    const s1 = lo * 1.008, s2 = lo, s3 = lo - atr4 * 0.8;
+    const piv = (hi + lo) / 2;
+    const atr = calcATR(h4, 14).slice(-1)[0] || (cur * 0.015);
     return [
-      { type: 'sell', name: 'BÁN · Cung H4 gần', short: 'KL BÁN 1', lo: r1 - atr4 * 0.15, hi: r1 + atr4 * 0.15, sl: r1 + atr4 * 0.7, note: 'Từ chối giảm' },
-      { type: 'sell', name: 'BÁN · FVG / Đỉnh H4 (Sweep)', short: 'KL BÁN 2', lo: r2 - atr4 * 0.15, hi: r2 + atr4 * 0.15, sl: r2 + atr4 * 0.7, note: 'Quét đỉnh + FVG' },
-      { type: 'sell', name: 'BÁN · Breaker Block trên', short: 'KL BÁN 3', lo: r3 - atr4 * 0.15, hi: r3 + atr4 * 0.15, sl: r3 + atr4 * 0.7, note: 'Từ chối tại Breaker' },
-      { type: 'buy',  name: 'MUA · Cầu H4 gần', short: 'KL MUA 1', lo: s1 - atr4 * 0.15, hi: s1 + atr4 * 0.15, sl: s1 - atr4 * 0.7, note: 'Phản ứng tăng' },
-      { type: 'liq',  name: 'THANH KHOẢN · Equal Lows', short: 'EQL TK', lo: s2 - atr4 * 0.1, hi: s2 + atr4 * 0.1, sl: null, note: 'Mục tiêu quét đáy' },
-      { type: 'buy',  name: 'MUA · Cầu sâu (sau Sweep)', short: 'KL MUA 2', lo: s3 - atr4 * 0.15, hi: s3 + atr4 * 0.15, sl: s3 - atr4 * 0.7, note: 'Đảo chiều sau Sweep' }
+      { type: 'sell',  name: 'BÁN 2 · Đỉnh cấu trúc H4', short: 'KL BÁN 2', lo: hi - atr * 0.15, hi: hi + atr * 0.15, sl: hi + atr * 0.65, note: 'Từ chối giảm tại đỉnh' },
+      { type: 'sell',  name: 'BÁN 1 · FVG / Kháng cự gần', short: 'KL BÁN 1', lo: piv + atr * 0.85, hi: piv + atr * 1.15, sl: piv + atr * 1.65, note: 'Bearish rejection' },
+      { type: 'pivot', name: 'XOAY CẤU TRÚC · Structural Pivot', short: 'PIVOT H1', lo: piv - atr * 0.1, hi: piv + atr * 0.1, sl: null, note: 'Giữ trên→Tăng · Gãy dưới→canh hỗ trợ sâu' },
+      { type: 'buy',   name: 'MUA 1 · FVG + Retest Trendline', short: 'KL MUA 1', lo: piv - atr * 1.15, hi: piv - atr * 0.85, sl: piv - atr * 1.65, note: 'Phản ứng tăng' },
+      { type: 'buy',   name: 'MUA 2 · Hỗ trợ cấu trúc sâu', short: 'KL MUA 2', lo: lo - atr * 0.15, hi: lo + atr * 0.15, sl: lo - atr * 0.65, note: 'Đảo chiều tại FVG sâu' }
     ];
   }
 
@@ -5612,6 +5607,74 @@
     return r15 || r5 || { kind: 'wait', tf: 'M15', candle: '', prob: 0, comment: 'Đang theo dõi phản ứng giá tại biên vùng.' };
   }
 
+
+  // V4.9: Đánh giá mức độ phản ứng (Mạnh/Trung bình/Yếu) + dự đoán hướng đi
+  function evalReactionStrength(sym, z) {
+    const arr = state.candles[keyOf(sym, '15m')] || state.candles[keyOf(sym, '1h')] || [];
+    if (arr.length < 18) return { lvl: 'Chờ dữ liệu', cls: 'mid', dir: '→ Theo dõi thêm' };
+    const bar = arr[arr.length - 1];
+    const atr = calcATR(arr.slice(-20), 14).slice(-1)[0] || Math.max(1e-6, bar.h - bar.l);
+    const rng = Math.max(1e-6, bar.h - bar.l);
+    const body = Math.abs(bar.c - bar.o);
+    const uw = (bar.h - Math.max(bar.o, bar.c)) / rng;
+    const lw = (Math.min(bar.o, bar.c) - bar.l) / rng;
+    const isStrong = (rng >= atr * 1.15 && (uw >= 0.45 || lw >= 0.45 || body / rng >= 0.62));
+    const isMed = (rng >= atr * 0.75);
+    const lvl = isStrong ? 'MẠNH' : (isMed ? 'TRUNG BÌNH' : 'YẾU');
+    const cls = isStrong ? 'high' : (isMed ? 'mid' : 'low');
+    let dir = '→ Giằng co / chờ xác nhận';
+    if (z.type === 'sell') {
+      if (bar.c > z.hi + atr * 0.2 && body / rng >= 0.6) dir = '↗ Breakout lên (bỏ qua bán)';
+      else if (uw >= 0.45 || bar.c < bar.o) dir = '↘ Dự đoán hồi giảm về Pivot/FVG dưới';
+    } else if (z.type === 'buy') {
+      if (bar.c < z.lo - atr * 0.2 && body / rng >= 0.6) dir = '↘ Breakout xuống (bỏ qua mua)';
+      else if (lw >= 0.45 || bar.c > bar.o) dir = '↗ Dự đoán bật tăng về Pivot/FVG trên';
+    } else {
+      const mid = (z.lo + z.hi) / 2;
+      dir = bar.c >= mid ? '↗ Giữ trên Pivot — ưu tiên hướng lên KL BÁN' : '↘ Thủng dưới Pivot — ưu tiên về FVG hỗ trợ sâu';
+    }
+    return { lvl, cls, dir };
+  }
+
+  function renderStructuralPivotCard() {
+    const box = $('#structPivotBody');
+    const badge = $('#spBadge');
+    if (!box) return;
+    const sym = state.sym || 'PAXGUSDT';
+    const zones = getKeyLevelsForSym(sym);
+    const piv = zones.find(z => z.type === 'pivot');
+    if (!piv) {
+      box.innerHTML = '<div style="font-size:10px;color:var(--text-3)">Đang tải dữ liệu H1/H4…</div>';
+      return;
+    }
+    const cur = state.ticker[sym]?.price || ((state.candles[keyOf(sym, '15m')] || []).slice(-1)[0]?.c) || 0;
+    const mid = (piv.lo + piv.hi) / 2;
+    const diff = cur ? (cur - mid) : 0;
+    const isXau = sym === 'PAXGUSDT';
+    const tol = isXau ? 2.5 : Math.max(10, cur * 0.0025);
+    const isTouch = Math.abs(diff) <= tol;
+    const st = evalReactionStrength(sym, piv);
+    const posTxt = isTouch ? 'ĐANG CHẠM' : (diff > 0 ? `TRÊN +${fmtP(diff, sym)}` : `DƯỚI ${fmtP(diff, sym)}`);
+    if (badge) {
+      badge.className = `acc-pill ${isTouch ? 'high' : (diff >= 0 ? 'high' : 'low')}`;
+      badge.textContent = isTouch ? `● Chạm Pivot · ${st.lvl}` : (diff >= 0 ? 'TRÊN PIVOT' : 'DƯỚI PIVOT');
+    }
+    const lastUpd = fmtTimeUtc7(Date.now());
+    box.innerHTML = `<div class="sp-box">
+      <div style="display:flex;justify-content:space-between;align-items:center">
+        <b>${piv.name}</b>
+        <b style="color:#38bdf8">${fmtP(piv.lo, sym)}–${fmtP(piv.hi, sym)}</b>
+      </div>
+      <div class="sp-grid">
+        <div class="sp-cell"><small>Vị trí giá</small><b class="${diff >= 0 ? 'up' : 'down'}">${posTxt}</b></div>
+        <div class="sp-cell"><small>Mức phản ứng</small><b style="color:${st.lvl === 'MẠNH' ? '#34d399' : (st.lvl === 'TRUNG BÌNH' ? 'var(--gold)' : 'var(--text-2)')}">${st.lvl}</b></div>
+        <div class="sp-cell"><small>Cập nhật</small><b>${lastUpd.slice(6, 11)}</b></div>
+      </div>
+      <div class="sp-pred">${st.dir}</div>
+      <div style="font-size:9px;color:var(--text-3);margin-top:3px">${piv.note}</div>
+    </div>`;
+  }
+
   function renderAeKeyLevelsCard() {
     const box = $('#aeKeyLevelsBody');
     const badge = $('#aeKlBadge');
@@ -5630,19 +5693,23 @@
       badge.className = `acc-pill ${touching ? 'high' : 'mid'}`;
       badge.textContent = touching ? '● Đang phản ứng' : 'Chờ giá về biên';
     }
-    box.innerHTML = zones.map(z => {
+    const klOnly = zones.filter(z => z.type !== 'pivot');
+    box.innerHTML = klOnly.map(z => {
       const isTouch = cur >= z.lo - tol && cur <= z.hi + tol;
       const mid = (z.lo + z.hi) / 2;
       const dist = cur ? (mid - cur) : 0;
       const dTxt = cur ? `${dist >= 0 ? '+' : ''}${fmtP(dist, sym)} giá` : '';
       let reactHtml = '';
-      if (isTouch && (z.type === 'sell' || z.type === 'buy')) {
+      if (isTouch && z.type === 'pivot') {
+        const above = cur >= (z.lo + z.hi) / 2;
+        reactHtml = `<div class="ae-kl-react"><span class="ae-kl-rev-pill">${above ? 'TRÊN PIVOT' : 'DƯỚI PIVOT'}</span>${above ? 'Cấu trúc tăng H1 còn giữ — canh phản ứng mua FVG gần, chưa vội đuổi bán.' : 'Đã xuyên dưới Pivot — ưu tiên chờ tín hiệu xác nhận tại hỗ trợ FVG sâu hơn.'}</div>`;
+      } else if (isTouch && (z.type === 'sell' || z.type === 'buy')) {
         const rx = analyzeKeyLevelReaction(sym, z);
         const pillCls = rx.kind === 'breakout' ? 'warn' : '';
         const pillTxt = rx.candle
           ? `<span class="ae-kl-rev-pill ${pillCls}">${rx.tf} · ${rx.candle}${rx.prob ? ' · XS ' + rx.prob + '%' : ''}</span>`
           : '';
-        reactHtml = `<div class="ae-kl-react">${pillTxt}${rx.comment}</div>`;
+        const _rs = evalReactionStrength(sym, z); reactHtml = `<div class="ae-kl-react">${pillTxt}<b>Phản ứng: ${_rs.lvl}</b> · ${rx.comment}<br><span style="color:var(--gold)"><b>${_rs.dir}</b></span></div>`;
       }
       return `<div class="ae-kl-row ${z.type} ${isTouch ? 'touch' : ''}" style="display:block">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
@@ -5658,7 +5725,7 @@
         ${reactHtml}
       </div>`;
     }).join('') + `<div class="ae-kl-note">
-      <b>Chỉ báo Key Level</b> đã vẽ trực tiếp trên Canvas. Xác nhận đảo chiều áp dụng cho <b>M15</b>; riêng <b>M5</b> bắt buộc có <b>lực đẩy mạnh (≥0.9 ATR &amp; thân ≥60%)</b> kèm theo.
+      <b>Cấu trúc H1 CHoCH + Structural Pivot</b> · Tránh đuổi đà bán giữa range. Xác nhận đảo chiều áp dụng cho <b>M15</b>; riêng <b>M5</b> bắt buộc có <b>lực đẩy mạnh (≥0.9 ATR &amp; thân ≥60%)</b> kèm theo.
     </div>`;
   }
 
@@ -6341,7 +6408,6 @@
     `;
   }
 
-
   function hitTestDrawing(x, y) {
     if (state.hideDraw) return null;
     const arr = getActiveCandles();
@@ -7010,7 +7076,6 @@
   // Resize observer
   new ResizeObserver(() => renderChart()).observe($('#mainArea'));
 
-
   // Mobile bottom navigation
   $$('.mnav-btn').forEach(btn => {
     btn.addEventListener('click', () => {
@@ -7025,7 +7090,6 @@
       }
     });
   });
-
 
   // v2.5 Pivot config inputs & quick indicator button
   if ($('#btnIndDisableAll')) {
@@ -7063,7 +7127,6 @@
       toast('Đã cập nhật thông số Pivot');
     });
   });
-
 
   // ==================== LIVE WEBSOCKET STREAM (AUTO-UPDATE CANVAS) ====================
   let liveWs = null;
@@ -7159,7 +7222,6 @@
   setInterval(() => {
     if (state.chartMode === 'canvas' && !state.replay.active) renderChart();
   }, 1000);
-
 
   // v2.7 Draw bar toggle (hidden by default) & delete selected drawing
   if ($('#btnQuickDraw')) {
