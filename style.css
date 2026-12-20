@@ -2139,3 +2139,10 @@ table.atr-tbl tr.atr-active td { background: var(--gold-soft); font-weight: 700;
 .cont-pill{display:inline-flex;align-items:center;gap:4px;font-size:9.5px;font-weight:700;padding:2px 7px;border-radius:999px;margin-top:4px;background:rgba(14,165,233,.10);color:#0369a1;border:1px solid rgba(14,165,233,.28)}
 .cont-pill.up{background:rgba(22,163,74,.10);color:#15803d;border-color:rgba(22,163,74,.28)}
 .cont-pill.dn{background:rgba(220,38,38,.10);color:#b91c1c;border-color:rgba(220,38,38,.28)}
+
+.sh-tp-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px;margin-top:3px;font-size:9.8px}
+.sh-tp-cell{background:rgba(15,23,42,.035);border:1px solid rgba(15,23,42,.08);border-radius:6px;padding:2px 5px;display:flex;justify-content:space-between;align-items:center;gap:3px;font-variant-numeric:tabular-nums}
+.sh-tp-cell span{color:var(--text-3);font-weight:700;font-size:8.9px}
+.sh-tp-cell b{color:#0f172a;font-size:9.6px}
+.sh-tp-cell.hit{background:rgba(22,163,74,.10);border-color:rgba(22,163,74,.30)}
+.sh-tp-cell.hit b{color:#15803d}

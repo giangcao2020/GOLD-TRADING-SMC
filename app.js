@@ -96,7 +96,7 @@
       PAXGUSDT: { enabled: true, setup: 'h4', balance: 10000, riskPct: 1, open: null, hist: [], lastBarT: 0 },
       BTCUSDT:  { enabled: true, setup: 'h4', balance: 10000, riskPct: 1, open: null, hist: [], lastBarT: 0 }
     }),
-    sigHistory: storage.get('t49_sig_hist_v41', []),
+    sigHistory: storage.get('t49_sig_hist_v42', []),
     shFilter: 'all',
     revFilter: 'all',
     sigTf: null,
@@ -3987,6 +3987,39 @@
       out.push(it);
       if (out.length >= limit) break;
     }
+    // Khử trùng lệnh ĐANG MỞ: cùng mã + cùng chiều mà trùng/gần giống Entry hoặc mở gần nhau -> giữ 1 lệnh tốt nhất, huỷ lệnh kia
+    const rankOrder = (o) => {
+      const gScore = o.grade === 'A+' ? 3 : (o.grade === 'A' ? 2 : 1);
+      const srcBonus = o.source === 'live' ? 2 : 0;
+      return gScore * 10 + srcBonus;
+    };
+    const isNearOpenDup = (a, b) => {
+      if (a.sym !== b.sym || a.side !== b.side) return false;
+      const slDistA = Math.abs((a.entry || 0) - (a.sl || 0));
+      const priceDiff = Math.abs((a.entry || 0) - (b.entry || 0));
+      const timeDiff = Math.abs((a.time || 0) - (b.time || 0));
+      const nearPrice = priceDiff <= Math.max(slDistA * 0.55, (a.entry || 0) * 0.0035);
+      const nearTime = timeDiff <= 4 * 3600 * 1000;
+      return nearPrice || nearTime;
+    };
+    const keptOpen = [];
+    for (const item of out) {
+      if (item.status !== 'open') continue;
+      const dupIdx = keptOpen.findIndex(k => isNearOpenDup(k, item));
+      if (dupIdx === -1) {
+        keptOpen.push(item);
+      } else {
+        const prev = keptOpen[dupIdx];
+        if (rankOrder(item) > rankOrder(prev) || (rankOrder(item) === rankOrder(prev) && (item.time || 0) > (prev.time || 0))) {
+          prev.status = 'expired';
+          prev.cancelReason = 'Trùng / gần giống lệnh đang mở';
+          keptOpen[dupIdx] = item;
+        } else {
+          item.status = 'expired';
+          item.cancelReason = 'Trùng / gần giống lệnh đang mở';
+        }
+      }
+    }
     return out;
   }
 
@@ -3997,18 +4030,20 @@
     const id = `live_${sig.sym}_${sig.tf}_${lastT}`;
     if (!state.sigHistory) state.sigHistory = [];
     if (state.sigHistory.some(x => x.id === id)) return;
-    if (state.sigHistory.some(x => x.status === 'open' && x.sym === sig.sym && x.tf === sig.tf)) return;
+    if (state.sigHistory.some(x => x.status === 'open' && x.sym === sig.sym && x.side === sig.side && (x.tf === sig.tf || Math.abs((x.entry || 0) - sig.entry) <= sig.entry * 0.0035))) return;
     state.sigHistory.unshift({
       id, sym: sig.sym, tf: sig.tf, side: sig.side,
-      entry: sig.entry, sl: sig.sl, tp1: sig.tp1,
+      entry: sig.entry, sl: sig.sl, tp1: sig.tp1, tp2: sig.tp2, tp3: sig.tp3,
+      rr1: sig.rr1, rr2: sig.rr2, rr3: sig.rr3,
       tpLabel: sig.tp1Label || (sig.side === 'long' ? 'BSL' : 'SSL'),
       rr: sig.rr1,
+      grade: sig.grade,
       status: 'open',
       time: Date.now(),
       source: 'live'
     });
     if (state.sigHistory.length > 100) state.sigHistory.length = 100;
-    storage.set('t49_sig_hist_v41', state.sigHistory);
+    storage.set('t49_sig_hist_v42', state.sigHistory);
   }
 
   function updateLiveSignalHistoryOutcomes() {
@@ -4027,7 +4062,7 @@
         else if (cur >= activeSl) { s.status = s.hitTp1 ? 'win' : 'loss'; changed = true; }
       }
     }
-    if (changed) storage.set('t49_sig_hist_v41', state.sigHistory);
+    if (changed) storage.set('t49_sig_hist_v42', state.sigHistory);
   }
 
 
@@ -4138,7 +4173,7 @@
       return;
     }
     listBox.innerHTML = flt.map(s => {
-      const resLbl = s.status === 'win' ? `WIN +${(s.rr || 1.3).toFixed(1)}R` : (s.status === 'loss' ? 'LOSS -1.0R' : (s.status === 'be' ? 'HOÀ VỐN (BE)' : (s.status === 'expired' ? 'ĐÃ HUỶ (VÔ HIỆU)' : 'ĐANG MỞ')));
+      const resLbl = s.status === 'win' ? `WIN +${(s.rr || 1.3).toFixed(1)}R` : (s.status === 'loss' ? 'LOSS -1.0R' : (s.status === 'be' ? 'HOÀ VỐN (BE)' : (s.status === 'expired' ? (s.cancelReason ? 'ĐÃ HUỶ (TRÙNG)' : 'ĐÃ HUỶ (VÔ HIỆU)') : 'ĐANG MỞ')));
       const tp1H = Boolean(s.hitTp1 || s.status === 'win');
       const tp2H = Boolean(s.hitTp2);
       const tp3H = Boolean(s.hitTp3);
@@ -4156,15 +4191,20 @@
           <span class="sh-res ${s.status}">${resLbl}</span>
         </div>
         <div class="sh-meta">
-          <span>E ${fmtP(s.entry, s.sym)} · SL ${fmtP(s.sl, s.sym)}</span>
-          <span>TP1 ${fmtP(s.tp1, s.sym)}</span>
+          <span>E <b>${fmtP(s.entry, s.sym)}</b></span>
+          <span>SL <b class="down">${fmtP(s.sl, s.sym)}</b></span>
+        </div>
+        <div class="sh-tp-grid">
+          <div class="sh-tp-cell ${tp1H ? 'hit' : ''}"><span>TP1</span><b>${s.tp1 != null ? fmtP(s.tp1, s.sym) : '—'}</b></div>
+          <div class="sh-tp-cell ${tp2H ? 'hit' : ''}"><span>TP2</span><b>${s.tp2 != null ? fmtP(s.tp2, s.sym) : '—'}</b></div>
+          <div class="sh-tp-cell ${tp3H ? 'hit' : ''}"><span>TP3</span><b>${s.tp3 != null ? fmtP(s.tp3, s.sym) : '—'}</b></div>
         </div>
         ${tpBadges}
         <div class="sh-meta" style="margin-top:2px;color:var(--text-3);font-size:9.8px">
           <span>🕒 Vào lệnh: ${fmtTimeUtc7(s.time)}</span>
           <span>${s.atrTf ? 'ATR ' + TF_LBL[s.atrTf] : (s.source === 'live' ? 'Live' : 'Lịch sử')}${s.tightRange ? ' · Biên hẹp' : ''}</span>
         </div>
-        ${s.status === 'open' ? `<div class="sh-cancel-hint">⚠ Huỷ lệnh chờ khi: ${s.cancelCond || (s.side === 'long' ? `phá SL ${fmtP(s.sl, s.sym)} · chạm TP1 trước Entry · CHoCH Giảm` : `phá SL ${fmtP(s.sl, s.sym)} · chạm TP1 trước Entry · CHoCH Tăng`)}</div>` : ''}
+        ${s.status === 'open' ? `<div class="sh-cancel-hint">⚠ Huỷ lệnh chờ khi: ${s.cancelCond || (s.side === 'long' ? `phá SL ${fmtP(s.sl, s.sym)} · chạm TP1 trước Entry · CHoCH Giảm` : `phá SL ${fmtP(s.sl, s.sym)} · chạm TP1 trước Entry · CHoCH Tăng`)}</div>` : (s.cancelReason ? `<div class="sh-cancel-hint">ℹ Lý do huỷ: ${s.cancelReason}</div>` : '')}
       </div>`;
     }).join('');
   }
