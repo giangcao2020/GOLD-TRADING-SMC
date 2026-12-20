@@ -652,14 +652,14 @@
     setTimeout(async () => {
       if (_symLoad !== state.sym) return;
       await Promise.all([
-        fetchKlines(_symLoad, '5m', 600),
-        fetchKlines(_symLoad, '15m', 1500),
-        fetchKlines(_symLoad, '1h', 4320),
-        fetchKlines(_symLoad, '2h', 1100),
-        fetchKlines(_symLoad, '4h', 1100),
-        fetchKlines(_symLoad, '30m', 600),
-        fetchKlines(_symLoad, '1d', 220),
-        fetchKlines(_symLoad, '1w', 180)
+        fetchKlines(_symLoad, '5m', 500),
+        fetchKlines(_symLoad, '15m', 1000),
+        fetchKlines(_symLoad, '1h', 1440),
+        fetchKlines(_symLoad, '2h', 720),
+        fetchKlines(_symLoad, '4h', 360),
+        fetchKlines(_symLoad, '30m', 400),
+        fetchKlines(_symLoad, '1d', 90),
+        fetchKlines(_symLoad, '1w', 60)
       ]);
       if (_symLoad === state.sym) refreshUI();
     }, 150);
@@ -4459,7 +4459,7 @@
     return storage.get('t49_bot_weekly_archive_v1', []);
   }
   function saveBotWeeklyArchive(list) {
-    storage.set('t49_bot_weekly_archive_v1', (list || []).slice(0, 12));
+    storage.set('t49_bot_weekly_archive_v1', (list || []).slice(0, 8));
   }
   function archiveWeekIfChanged(curWk) {
     const lastWk = storage.get('t49_active_week_utc_v1', '');
@@ -4568,26 +4568,18 @@
     const stillActive = list
       .filter(x => x.status === 'pending' || x.status === 'open')
       .sort((a, b) => (b.time || 0) - (a.time || 0)); // Mới nhất trước
-    // Rule 1 (V4.4): Trên CÙNG 1 cặp tiền KHÔNG bao giờ mở song song cả BUY & SELL (ưu tiên M15 > H1 > M5, cùng khung giữ lệnh mới nhất)
-    const _tfPrio = () => 1; // V4.6: Trả ưu tiên M5/M15 về ban đầu — lệnh ngược hướng giữ lệnh MỚI NHẤT
+    // Rule 1 (V4.3): Trong cùng khung giờ (<= 90 phút) không tồn tại cả BUY & SELL -> giữ setup MỚI NHẤT, còn lại chuyển Huỷ
     for (let i = 0; i < stillActive.length; i++) {
       const a = stillActive[i];
       if (a.status !== 'pending' && a.status !== 'open') continue;
       for (let j = i + 1; j < stillActive.length; j++) {
         const b = stillActive[j];
         if (b.status !== 'pending' && b.status !== 'open') continue;
-        if (a.sym !== b.sym || a.side === b.side || Math.abs((a.time || 0) - (b.time || 0)) > 6 * 3600 * 1000) continue;
-        const pa = _tfPrio(a.tf), pb = _tfPrio(b.tf);
-        if (pb > pa) {
-          a.status = 'expired';
-          a.cancelReason = `Ngược hướng ${TF_LBL[b.tf] || b.tf} (ưu tiên ${TF_LBL[b.tf] || b.tf})`;
-          changed = true;
-          break;
-        } else {
+        if (a.sym !== b.sym) continue;
+        const dt = Math.abs((a.time || 0) - (b.time || 0));
+        if (dt <= 90 * 60 * 1000 && a.side !== b.side) {
           b.status = 'expired';
-          b.cancelReason = pa > pb
-            ? `Ngược hướng ${TF_LBL[a.tf] || a.tf} (ưu tiên ${TF_LBL[a.tf] || a.tf})`
-            : 'Ngược hướng (giữ lệnh mới nhất)';
+          b.cancelReason = 'Cùng khung giờ ngược hướng (giữ lệnh mới nhất)';
           changed = true;
         }
       }
@@ -4615,7 +4607,7 @@
         if (m5.tf !== '5m') continue;
         if (m5.sym !== m15.sym || m5.side === m15.side) continue;
         const dt = Math.abs((m15.time || 0) - (m5.time || 0));
-        if (m5.status === 'pending' || m5.status === 'open') {
+        if (dt <= 4 * 3600 * 1000 && (m5.status === 'pending' || m5.status === 'open')) {
           m5.status = 'expired';
           m5.cancelReason = 'Ngược hướng M15 (ưu tiên M15)';
           changed = true;
@@ -5545,8 +5537,10 @@
         });
       }
     }
-    out.sort((a, b) => (b.time || 0) - (a.time || 0));
-    return out;
+    const _cutoff2m = Date.now() - 60 * 86400000;
+    const _out2m = out.filter(x => (x.time || 0) >= _cutoff2m);
+    _out2m.sort((a, b) => (b.time || 0) - (a.time || 0));
+    return _out2m;
   }
 
   // ==================== V4.7: KEY LEVEL ENGINE (CANVAS + PHẢN ỨNG + NẾN XÁC NHẬN M15/M5) ====================
@@ -5935,7 +5929,7 @@
           else buckets[pk][sId].l++;
         }
       }
-      return Object.values(buckets).sort((a, b) => b.key.localeCompare(a.key));
+      return Object.values(buckets).sort((a, b) => b.key.localeCompare(a.key)).slice(0, mode === 'month' ? 2 : 8);
     };
     const _rows = _buildPeriodStats(_repMode);
     const _tot = { xw: 0, xl: 0, xp: 0, bw: 0, bl: 0, bp: 0 };
@@ -5954,7 +5948,7 @@
     const _monthsEst = _h1Len ? (_h1Len / 720).toFixed(1) : '—';
     const archHtml = `<div class="bot-week-archive">
       <div class="bot-week-hd" style="flex-wrap:wrap;gap:4px">
-        <span>📊 Báo cáo Bot (0.01 lot · ~${_monthsEst} tháng)</span>
+        <span>📊 Báo cáo Bot (0.01 lot · 2 tháng / 8 tuần)</span>
         <span style="font-size:9.5px;color:var(--text-3)">${_curWk}</span>
       </div>
       <div class="rep-mode-tabs">
@@ -6006,7 +6000,7 @@
           grp[gKey].trades.push({ ...t, pnl });
         }
       }
-      const gArr = Object.values(grp).sort((a, b) => b.wk.localeCompare(a.wk) || a.sym.localeCompare(b.sym));
+      const gArr = Object.values(grp).sort((a, b) => b.wk.localeCompare(a.wk) || a.sym.localeCompare(b.sym)).slice(0, 16);
       if (ptHistCnt) ptHistCnt.textContent = `${gArr.length} mục · ${totTrades} lệnh`;
       ptHistEl.innerHTML = gArr.map((g, idx) => {
         const n = g.w + g.l;
