@@ -96,7 +96,7 @@
       PAXGUSDT: { enabled: true, setup: 'h4', balance: 10000, riskPct: 1, open: null, hist: [], lastBarT: 0 },
       BTCUSDT:  { enabled: true, setup: 'h4', balance: 10000, riskPct: 1, open: null, hist: [], lastBarT: 0 }
     }),
-    sigHistory: storage.get('t49_sig_hist_v40', []),
+    sigHistory: storage.get('t49_sig_hist_v41', []),
     shFilter: 'all',
     revFilter: 'all',
     sigTf: null,
@@ -2007,9 +2007,16 @@
     const _atrTf = opts.atrTf || tf;
     const _atrInfo = getAtrForTf(_symForAtr, _atrTf, 14);
     const _effAtr = Math.max(safeAtr, _atrInfo.atr || 0);
-    const minDist = Math.max(_effAtr * 2.2, _atrInfo.minSl || entry * (TF_MIN_SL_PCT[_atrTf] || 0.003));
+    const _slMult = Number.isFinite(opts.slAtrMult) ? opts.slAtrMult : (opts.allowTightRange ? 1.25 : 1.5);
+    const _baseFloor = _atrInfo.minSl || entry * (TF_MIN_SL_PCT[_atrTf] || 0.0025);
+    const minDist = opts.allowTightRange
+      ? Math.max(_effAtr * _slMult, _baseFloor * 0.65)
+      : Math.max(_effAtr * _slMult, _baseFloor);
     const rawDist = isLong ? (entry - rawSl) : (rawSl - entry);
-    const slDist = Math.max(minDist, rawDist > 0 ? rawDist : minDist);
+    const tightRange = rawDist > 0 && rawDist < minDist;
+    const slDist = opts.allowTightRange
+      ? Math.max(_effAtr * 0.9, rawDist > 0 ? Math.max(rawDist, minDist * 0.75) : minDist)
+      : Math.max(minDist, rawDist > 0 ? rawDist : minDist);
     const sl = isLong ? entry - slDist : entry + slDist;
 
     // Helper: sắp xếp ứng viên FVG đối nghịch gần nhất phía trên/dưới Entry
@@ -2046,17 +2053,18 @@
       return cands[0] || null;
     };
 
-    // 2. TP1: tối thiểu 1.5R (ưu tiên FVG/BSL-SSL đủ xa, tránh TP1 quá ngắn)
-    const tp1MinGap = slDist * 1.5;
+    // 2. TP1: ưu tiên FVG/BSL-SSL có lãi (từ 1.0R trở lên khi biên độ hẹp, mặc định 1.25R)
+    const _minRr1 = Number.isFinite(opts.minRr1) ? opts.minRr1 : 1.05;
+    const tp1MinGap = slDist * _minRr1;
     const fvgTp1 = pickNearestFvg(opts.allFvgs, tp1MinGap, TF_LBL[tf] || tf)
                 || pickNearestFvg(opts.htfFvgs, tp1MinGap, TF_LBL[htfKey] || htfKey);
     const sortedPools = (pools || [])
       .filter(p => isLong ? (p.dir === 'up' && p.price > entry) : (p.dir === 'dn' && p.price < entry))
       .sort((a, b) => isLong ? (a.price - b.price) : (b.price - a.price));
-    const fallbackPool1 = sortedPools.find(p => Math.abs(p.price - entry) >= slDist * 1.5) || null;
+    const fallbackPool1 = sortedPools.find(p => Math.abs(p.price - entry) >= slDist * _minRr1) || null;
     const tp1 = fvgTp1
       ? fvgTp1.price
-      : (fallbackPool1 ? fallbackPool1.price : (isLong ? entry + slDist * 1.6 : entry - slDist * 1.6));
+      : (fallbackPool1 ? fallbackPool1.price : (isLong ? entry + slDist * 1.25 : entry - slDist * 1.25));
 
     // 3. TP2: vùng 0.5 Fibonacci / Pool kế tiếp, tối thiểu 2.5R và cách TP1 >= 0.8R
     const curFib05 = (Number.isFinite(opts.swingHigh) && Number.isFinite(opts.swingLow))
@@ -2066,7 +2074,7 @@
       ? (htfHigh + htfLow) / 2
       : null;
     const minStep = slDist * 0.8;
-    const tp2Floor = isLong ? Math.max(tp1 + minStep, entry + slDist * 2.5) : Math.min(tp1 - minStep, entry - slDist * 2.5);
+    const tp2Floor = isLong ? Math.max(tp1 + minStep * 0.75, entry + slDist * 2.0) : Math.min(tp1 - minStep * 0.75, entry - slDist * 2.0);
     let tp2 = null;
     let tp2Src = '';
     if (curFib05 != null && (isLong ? curFib05 >= tp2Floor : curFib05 <= tp2Floor)) {
@@ -2087,7 +2095,7 @@
     }
 
     // 4. TP3: OB đối nghịch phía trên/dưới, tối thiểu 3.8R và cách TP2 >= 1.0R
-    const tp3Floor = isLong ? Math.max(tp2 + slDist * 1.0, entry + slDist * 3.8) : Math.min(tp2 - slDist * 1.0, entry - slDist * 3.8);
+    const tp3Floor = isLong ? Math.max(tp2 + slDist * 0.85, entry + slDist * 3.0) : Math.min(tp2 - slDist * 0.85, entry - slDist * 3.0);
     const obTp3 = pickNearestOb(opts.allObs, tp2, slDist * 1.0, TF_LBL[tf] || tf)
                || pickNearestOb(opts.htfObs, tp2, slDist * 1.0, TF_LBL[htfKey] || htfKey);
     const tp3 = (obTp3 && (isLong ? obTp3.price >= tp3Floor : obTp3.price <= tp3Floor))
@@ -2106,7 +2114,7 @@
       ? `OB đối nghịch (${obTp3.srcLbl} · ${rr3.toFixed(1)}R)`
       : `OB ${isLong ? 'trên' : 'dưới'} (${rr3.toFixed(1)}R)`;
 
-    return { sl, slDist, tp1, tp2, tp3, rr1, rr2, rr3, tp1Label, tp2Label, tp3Label, sideLiq, fib05: htfFib05 ?? curFib05 };
+    return { sl, slDist, tp1, tp2, tp3, rr1, rr2, rr3, tp1Label, tp2Label, tp3Label, sideLiq, fib05: htfFib05 ?? curFib05, tightRange };
   }
 
   function evaluateSignal(sym, tf) {
@@ -2234,7 +2242,7 @@
       }
     );
 
-    const rrOk7 = rr2 >= 1.5 || rr3 >= 2.0;
+    const rrOk7 = (rr1 >= 1.0 && rr2 >= 1.5) || (htfOk && rr1 >= 0.85);
     const checks = [
       { label: '1. Thuận xu hướng MTF (4H/D)', ok: htfOk, detail: `4H ${mtf['4h'].toUpperCase()} · 1H ${mtf['1h'].toUpperCase()}` },
       { label: '2. Cấu trúc BOS / CHoCH / MSS', ok: structOk, detail: structInfo.lastEvent ? `${structInfo.lastEvent.tag} ${structInfo.lastEvent.dir === 'up' ? 'Tăng ↑' : 'Giảm ↓'}` : (isLong ? (bosBull ? 'BOS Tăng' : 'Chưa phá đỉnh') : (bosBear ? 'BOS Giảm' : 'Chưa phá đáy')) },
@@ -3659,6 +3667,7 @@
           <span>Trạng thái <b>${TF_LBL[activeSigTf]}</b>: ${tfBiasTxt}</span>
           <span>Giá hiện tại: <b class="mono">${fmtP(curPriceNow)}</b></span>
         </div>
+      ${(() => { const cf = calcTrendContinuationFromHistory(state.sym, activeSigTf); return `<div class="cont-pill ${cf.dir}">🔮 Dự đoán lịch sử: ${cf.label} (${cf.prob}%) · ${cf.basis}</div>`; })()}
         <div class="v-levels">
           <div class="v-lv"><span>Entry đề xuất</span><b>${fmtP(sig.entry)}</b></div>
           <div class="v-lv"><span>SL (${sig.matchOb ? (sig.side === 'long' ? 'dưới OB' : 'trên OB') : 'theo vùng'})</span><b class="down">${fmtP(sig.sl)}</b></div>
@@ -3833,17 +3842,7 @@
       if (s.sym === sym && (!s.setup || s.setup === setup)) items.push({ ...s });
     }
 
-    // 2. Backfill from loaded historical candles for this specific symbol & setup
-    const mtfNow = {
-      '15m': getBias(state.candles[keyOf(sym, '15m')]),
-      '1h':  getBias(state.candles[keyOf(sym, '1h')]),
-      '4h':  getBias(state.candles[keyOf(sym, '4h')]),
-      '1d':  getBias(state.candles[keyOf(sym, '1d')])
-    };
-    const mtfUp = Object.values(mtfNow).filter(x => x === 'up').length;
-    const mtfDn = Object.values(mtfNow).filter(x => x === 'dn').length;
-    const mtfLockSide = mtfDn >= 3 ? 'short' : (mtfUp >= 3 ? 'long' : null);
-
+    // 2. Backfill lịch sử không dùng bias tương lai (chỉ dựa vào quá khứ tại đúng nến i)
     for (const tf of tfs) {
         const arr = state.candles[keyOf(sym, tf)] || [];
         if (arr.length < 65) continue;
@@ -3851,37 +3850,39 @@
         const ema50 = calcEMA(arr, 50);
         const ema20 = calcEMA(arr, 20);
         const rsiArr = calcRSI(arr, 14);
-        const todayKey = utc7DayKey(Date.now());
         let lastEntryIdx = -99;
         let tfHasOpen = false;
-        for (let i = 52; i < arr.length - 2; i += 2) {
-          if (i - lastEntryIdx < 8) continue;
+        for (let i = 52; i < arr.length - 2; i += 1) {
+          if (i - lastEntryIdx < 5) continue;
           const c = arr[i], p = arr[i - 1];
           const atr = atrArr[i] || (c.c * 0.004);
           const e50 = ema50[i] || c.c;
-          const e50Prev = ema50[i - 6] || e50;
+          const e50Prev = ema50[i - 8] || e50;
           const e20 = ema20[i] || c.c;
           const rsi = rsiArr[i] || 50;
           const body = Math.abs(c.c - c.o);
           const rng = Math.max(1e-6, c.h - c.l);
+          // Xác định xu hướng thuần quá khứ (EMA20/EMA50 + cấu trúc đỉnh/đáy 20 nến trước)
           const isLong = e20 >= e50;
-          if (mtfLockSide && (isLong ? 'long' : 'short') !== mtfLockSide) continue;
-          // Higher-winrate filters: EMA50 slope + trend + RSI safe zone + value-zone pullback (no chasing)
+          const pastWin = arr.slice(Math.max(0, i - 20), i - 2);
+          const prevHigh20 = pastWin.length ? Math.max(...pastWin.map(b => b.h)) : c.h;
+          const prevLow20 = pastWin.length ? Math.min(...pastWin.map(b => b.l)) : c.l;
+          const mid20 = (prevHigh20 + prevLow20) / 2;
           const slopeOk = isLong ? (e50 >= e50Prev) : (e50 <= e50Prev);
-          const trendOk = slopeOk && (isLong ? (c.c > e50 && p.c >= e50 * 0.998) : (c.c < e50 && p.c <= e50 * 1.002));
-          const rsiOk = isLong ? (rsi >= 38 && rsi <= 63) : (rsi <= 62 && rsi >= 37);
-          const pullbackOk = Math.abs(c.c - e20) <= atr * 1.55;
+          const trendOk = slopeOk && (isLong ? (c.c >= e50 && c.c >= mid20 * 0.996) : (c.c <= e50 && c.c <= mid20 * 1.004));
+          const rsiOk = isLong ? (rsi >= 36 && rsi <= 68) : (rsi <= 64 && rsi >= 32);
+          const pullbackOk = Math.abs(c.c - e20) <= atr * 2.0;
           const prevHighs = Math.max(arr[i - 2].h, arr[i - 3].h, arr[i - 4].h, p.h);
           const prevLows = Math.min(arr[i - 2].l, arr[i - 3].l, arr[i - 4].l, p.l);
           const sweepLike = isLong
             ? (c.l < prevLows && c.c > p.l)
             : (c.h > prevHighs && c.c < p.h);
-          const dispLike = isLong ? (c.c > c.o && body >= atr * 0.85) : (c.c < c.o && body >= atr * 0.85);
+          const dispLike = isLong ? (c.c > c.o && body >= atr * 0.7) : (c.c < c.o && body >= atr * 0.7);
           const lw = (Math.min(c.o, c.c) - c.l) / rng;
           const uw = (c.h - Math.max(c.o, c.c)) / rng;
           const confirmCandle = isLong
-            ? ((c.c > c.o && p.c < p.o && c.c >= p.o) || (lw >= 0.45 && c.c >= c.o) || (c.c > c.o && body / rng >= 0.58))
-            : ((c.c < c.o && p.c > p.o && c.c <= p.o) || (uw >= 0.45 && c.c <= c.o) || (c.c < c.o && body / rng >= 0.58));
+            ? ((c.c > c.o && p.c < p.o && c.c >= p.o) || (lw >= 0.4 && c.c >= c.o) || (c.c > c.o && body / rng >= 0.52))
+            : ((c.c < c.o && p.c > p.o && c.c <= p.o) || (uw >= 0.4 && c.c <= c.o) || (c.c < c.o && body / rng >= 0.52));
           if (!(trendOk && rsiOk && pullbackOk && confirmCandle && (sweepLike || dispLike))) continue;
 
           const entry = c.c;
@@ -3909,7 +3910,7 @@
           const hSwH = hLook.length ? Math.max(...hLook.map(b => b.h)) : entry;
           const hSwL = hLook.length ? Math.min(...hLook.map(b => b.l)) : entry;
           const atrForSetup = getAtrForTf(sym, setupAtrTf, 14).atr || atr;
-          const smartH = computeSmartSlTp(isLong, entry, atrForSetup, nearFvg, nearOb, histPools, tf, setupAtrTf, hSwH, hSwL, { sym, atrTf: setupAtrTf, allFvgs: detectFVGs(arr.slice(Math.max(0, i - 60), i + 1)), allObs: detectOBs(arr.slice(Math.max(0, i - 60), i + 1), 1.05, 6), swingHigh: hSwH, swingLow: hSwL });
+          const smartH = computeSmartSlTp(isLong, entry, atrForSetup, nearFvg, nearOb, histPools, tf, setupAtrTf, hSwH, hSwL, { sym, atrTf: setupAtrTf, allowTightRange: true, slAtrMult: setup === 'h1' ? 1.25 : 1.45, minRr1: 1.0, allFvgs: detectFVGs(arr.slice(Math.max(0, i - 60), i + 1)), allObs: detectOBs(arr.slice(Math.max(0, i - 60), i + 1), 1.05, 6), swingHigh: hSwH, swingLow: hSwL });
           const sl = smartH.sl;
           const slDist = smartH.slDist;
           const tp1 = smartH.tp1;
@@ -3920,15 +3921,11 @@
           let beMoved = false;
           let hitTp1 = false, hitTp2 = false, hitTp3 = false;
 
-          const entryDay = utc7DayKey(c.t);
-          const enforceSameDay = (tf !== '1d' && tf !== '1w' && tf !== '1M');
+          // Không huỷ lệnh quá khứ theo ngày: theo dõi tới khi chạm TP/SL hoặc giữ ĐANG MỞ
           let status = 'open';
-          const endScan = Math.min(arr.length - 1, i + 96);
+          const maxBars = setup === 'h1' ? 288 : 576;
+          const endScan = Math.min(arr.length - 1, i + maxBars);
           for (let j = i + 1; j <= endScan; j++) {
-            if (enforceSameDay && !hitTp1 && utc7DayKey(arr[j].t) !== entryDay) {
-              status = 'expired'; // Qua ngày chưa đạt TP1 -> tự động huỷ
-              break;
-            }
             if (isLong) {
               if (!hitTp1 && arr[j].h >= tp1) { hitTp1 = true; beMoved = true; activeSl = entry; }
               if (hitTp1 && !hitTp2 && arr[j].h >= tp2) { hitTp2 = true; }
@@ -3948,9 +3945,9 @@
             }
           }
           if (status === 'open' && hitTp1) status = 'win';
-          if (status === 'open' && enforceSameDay && entryDay !== todayKey) {
-            status = 'expired';
-          }
+          const cancelCond = isLong
+            ? `Đóng nến < SL ${fmtP(sl, sym)} · chạm TP1 ${fmtP(tp1, sym)} trước Entry · CHoCH Giảm (${TF_LBL[setupAtrTf]})`
+            : `Đóng nến > SL ${fmtP(sl, sym)} · chạm TP1 ${fmtP(tp1, sym)} trước Entry · CHoCH Tăng (${TF_LBL[setupAtrTf]})`;
           if (status === 'open') {
             if (tfHasOpen) continue; // Only allow 1 active OPEN signal per (sym, tf)
             tfHasOpen = true;
@@ -3973,6 +3970,8 @@
             session: sess,
             grade,
             time: c.t,
+            cancelCond,
+            tightRange: Boolean(smartH.tightRange),
             source: 'auto'
           });
         }
@@ -4009,27 +4008,60 @@
       source: 'live'
     });
     if (state.sigHistory.length > 100) state.sigHistory.length = 100;
-    storage.set('t49_sig_hist_v40', state.sigHistory);
+    storage.set('t49_sig_hist_v41', state.sigHistory);
   }
 
   function updateLiveSignalHistoryOutcomes() {
     if (!state.sigHistory || !state.sigHistory.length) return;
     let changed = false;
-    const todayKey = utc7DayKey(Date.now());
     for (const s of state.sigHistory) {
       if (s.status !== 'open') continue;
-      if (utc7DayKey(s.time) !== todayKey) { s.status = 'expired'; changed = true; continue; }
       const cur = state.ticker[s.sym]?.price;
       if (!cur) continue;
+      const activeSl = s.beMoved ? s.entry : s.sl;
       if (s.side === 'long') {
-        if (cur <= s.sl) { s.status = 'loss'; changed = true; }
-        else if (cur >= s.tp1) { s.status = 'win'; changed = true; }
+        if (s.tp1 && cur >= s.tp1) { s.hitTp1 = true; s.beMoved = true; s.status = 'win'; changed = true; }
+        else if (cur <= activeSl) { s.status = s.hitTp1 ? 'win' : 'loss'; changed = true; }
       } else {
-        if (cur >= s.sl) { s.status = 'loss'; changed = true; }
-        else if (cur <= s.tp1) { s.status = 'win'; changed = true; }
+        if (s.tp1 && cur <= s.tp1) { s.hitTp1 = true; s.beMoved = true; s.status = 'win'; changed = true; }
+        else if (cur >= activeSl) { s.status = s.hitTp1 ? 'win' : 'loss'; changed = true; }
       }
     }
-    if (changed) storage.set('t49_sig_hist_v40', state.sigHistory);
+    if (changed) storage.set('t49_sig_hist_v41', state.sigHistory);
+  }
+
+
+  function calcTrendContinuationFromHistory(sym, tf = '1h') {
+    const arr = state.candles[keyOf(sym, tf)] || [];
+    if (arr.length < 30) return { dir: 'flat', prob: 50, label: 'Chưa đủ dữ liệu', basis: '' };
+    const e20 = calcEMA(arr, 20);
+    const e50 = calcEMA(arr, 50);
+    const last = arr.length - 1;
+    const isUpNow = (e20[last] || arr[last].c) >= (e50[last] || arr[last].c);
+    // Đếm độ bền xu hướng qua 20 nến gần nhất
+    let sameTrendBars = 0, hhhl = 0, lhlh = 0;
+    const start = Math.max(2, last - 20);
+    for (let i = start; i <= last; i++) {
+      const up = (e20[i] || arr[i].c) >= (e50[i] || arr[i].c);
+      if (up === isUpNow) sameTrendBars++;
+      if (arr[i].h >= arr[i - 1].h && arr[i].l >= arr[i - 1].l) hhhl++;
+      if (arr[i].h <= arr[i - 1].h && arr[i].l <= arr[i - 1].l) lhlh++;
+    }
+    const barPersist = sameTrendBars / (last - start + 1);
+    const structScore = isUpNow ? (hhhl / Math.max(1, hhhl + lhlh)) : (lhlh / Math.max(1, hhhl + lhlh));
+    // Kết hợp tỷ lệ thắng lịch sử thuận xu hướng từ buildRecentSignalHistoryForSym
+    const h2 = buildRecentSignalHistoryForSym(sym, 60, 'h1');
+    const wantSide = isUpNow ? 'long' : 'short';
+    const closedSame = h2.filter(x => x.side === wantSide && (x.status === 'win' || x.status === 'loss'));
+    const wrSame = closedSame.length >= 3
+      ? (closedSame.filter(x => x.status === 'win').length / closedSame.length)
+      : 0.55;
+    const prob = Math.round(Math.min(92, Math.max(35, (barPersist * 0.4 + structScore * 0.3 + wrSame * 0.3) * 100)));
+    const label = prob >= 58 ? (isUpNow ? 'Tiếp diễn Tăng' : 'Tiếp diễn Giảm') : 'Đi ngang / Giằng co';
+    const basis = closedSame.length >= 3
+      ? `Quá khứ ${Math.round(wrSame * 100)}% WR (${closedSame.filter(x => x.status === 'win').length}/${closedSame.length}) · ${sameTrendBars}/${last - start + 1} nến giữ xu hướng`
+      : `${sameTrendBars}/${last - start + 1} nến giữ xu hướng · cấu trúc ${isUpNow ? 'HH/HL' : 'LH/LL'}`;
+    return { dir: prob >= 58 ? (isUpNow ? 'up' : 'dn') : 'flat', prob, label, basis };
   }
 
   function calcTpRates(list) {
@@ -4106,7 +4138,7 @@
       return;
     }
     listBox.innerHTML = flt.map(s => {
-      const resLbl = s.status === 'win' ? `WIN +${(s.rr || 1.3).toFixed(1)}R` : (s.status === 'loss' ? 'LOSS -1.0R' : (s.status === 'be' ? 'HOÀ VỐN (BE)' : (s.status === 'expired' ? 'HUỶ QUA NGÀY' : 'ĐANG MỞ')));
+      const resLbl = s.status === 'win' ? `WIN +${(s.rr || 1.3).toFixed(1)}R` : (s.status === 'loss' ? 'LOSS -1.0R' : (s.status === 'be' ? 'HOÀ VỐN (BE)' : (s.status === 'expired' ? 'ĐÃ HUỶ (VÔ HIỆU)' : 'ĐANG MỞ')));
       const tp1H = Boolean(s.hitTp1 || s.status === 'win');
       const tp2H = Boolean(s.hitTp2);
       const tp3H = Boolean(s.hitTp3);
@@ -4130,8 +4162,9 @@
         ${tpBadges}
         <div class="sh-meta" style="margin-top:2px;color:var(--text-3);font-size:9.8px">
           <span>🕒 Vào lệnh: ${fmtTimeUtc7(s.time)}</span>
-          <span>${s.atrTf ? 'ATR ' + TF_LBL[s.atrTf] : (s.source === 'live' ? 'Live' : 'Lịch sử')}</span>
+          <span>${s.atrTf ? 'ATR ' + TF_LBL[s.atrTf] : (s.source === 'live' ? 'Live' : 'Lịch sử')}${s.tightRange ? ' · Biên hẹp' : ''}</span>
         </div>
+        ${s.status === 'open' ? `<div class="sh-cancel-hint">⚠ Huỷ lệnh chờ khi: ${s.cancelCond || (s.side === 'long' ? `phá SL ${fmtP(s.sl, s.sym)} · chạm TP1 trước Entry · CHoCH Giảm` : `phá SL ${fmtP(s.sl, s.sym)} · chạm TP1 trước Entry · CHoCH Tăng`)}</div>` : ''}
       </div>`;
     }).join('');
   }
@@ -4494,15 +4527,9 @@
       let beMoved = false;
       let hitTp1 = false, hitTp2 = false, hitTp3 = false;
 
-      const entryDay = utc7DayKey(c.t);
-      const enforceSameDay = (tf !== '1d' && tf !== '1w' && tf !== '1M');
+      const maxBotBars = botObj.setup === 'h1' ? 288 : 576;
       let closeP = null, reason = '', closeIdx = i + 8;
-      for (let j = i + 1; j <= Math.min(arr.length - 1, i + 96); j++) {
-        if (enforceSameDay && !hitTp1 && utc7DayKey(arr[j].t) !== entryDay) {
-          closeIdx = j;
-          closeP = null;
-          break;
-        }
+      for (let j = i + 1; j <= Math.min(arr.length - 1, i + maxBotBars); j++) {
         if (isLong) {
           if (!hitTp1 && arr[j].h >= tp1) { hitTp1 = true; beMoved = true; activeSl = entry; }
           if (hitTp1 && !hitTp2 && arr[j].h >= tp2) { hitTp2 = true; }
