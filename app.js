@@ -342,30 +342,84 @@
     '1d': 'D', '3d': 'D', '1w': 'W', '1M': 'M'
   };
 
+  const _tdCache = {};
   async function fetchTwelveDataXau(tf, limit = 500) {
     const key = (state.xauFeed?.apiKey || '').trim();
-    if (!key) return null;
+    if (!key) { state.xauFeedLastErr = 'Chưa nhập API Key'; return null; }
     const interval = TD_TF[tf] || '1h';
+    const ttlMs = (tf === '1m' || tf === '3m' || tf === '5m' || tf === '15m') ? 60000 : 300000;
+    const cached = _tdCache[interval];
+    if (cached && (Date.now() - cached.ts) < ttlMs && cached.data?.length >= 30) {
+      state.xauFeedLastErr = '';
+      return cached.data;
+    }
     const outSize = Math.min(1000, Math.max(50, limit));
     const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 7000);
+    const timer = setTimeout(() => ctrl.abort(), 8000);
     try {
-      const url = `https://api.twelvedata.com/time_series?symbol=XAU/USD&interval=${encodeURIComponent(interval)}&outputsize=${outSize}&apikey=${encodeURIComponent(key)}`;
+      const url = `https://api.twelvedata.com/time_series?symbol=XAU/USD&interval=${encodeURIComponent(interval)}&outputsize=${outSize}&timezone=UTC&apikey=${encodeURIComponent(key)}`;
       const res = await fetch(url, { signal: ctrl.signal });
       clearTimeout(timer);
       if (!res.ok) throw new Error('HTTP ' + res.status);
       const data = await res.json();
       if (!data || data.status === 'error' || !Array.isArray(data.values) || data.values.length < 30) {
-        throw new Error(data?.message || 'Bad TD data');
+        throw new Error(data?.message || 'Dữ liệu Twelve Data không hợp lệ');
       }
-      const arr = data.values.slice().reverse().map(r => ({
-        t: new Date(String(r.datetime).replace(' ', 'T') + (String(r.datetime).includes('T') || String(r.datetime).length <= 10 ? '' : 'Z')).getTime(),
-        o: +r.open, h: +r.high, l: +r.low, c: +r.close, v: +(r.volume || 1)
-      })).filter(b => Number.isFinite(b.t) && Number.isFinite(b.c));
-      return arr.length >= 30 ? arr : null;
-    } catch {
+      const arr = data.values.slice().reverse().map(r => {
+        const dt = String(r.datetime || '').replace(' ', 'T');
+        const ts = new Date(dt.endsWith('Z') ? dt : (dt.length <= 10 ? dt + 'T00:00:00Z' : dt + 'Z')).getTime();
+        return { t: ts, o: +r.open, h: +r.high, l: +r.low, c: +r.close, v: +(r.volume || 1) };
+      }).filter(b => Number.isFinite(b.t) && Number.isFinite(b.c));
+      if (arr.length >= 30) {
+        _tdCache[interval] = { ts: Date.now(), data: arr };
+        state.xauFeedLastErr = '';
+        return arr;
+      }
+      throw new Error('Không đủ nến (< 30)');
+    } catch (err) {
       clearTimeout(timer);
+      state.xauFeedLastErr = err?.message || 'Lỗi kết nối Twelve Data';
       return null;
+    }
+  }
+
+  async function testXauFeedConnection() {
+    const msgEl = $('#xauFeedTestMsg');
+    const prov = $('#xauFeedProvider')?.value || state.xauFeed?.provider || 'paxg';
+    const key = ($('#xauApiKey')?.value || state.xauFeed?.apiKey || '').trim();
+    if (!msgEl) return;
+    if (prov === 'paxg') {
+      msgEl.innerHTML = '<span class="up">✓ Đang dùng mặc định Binance PAXGUSDT + XAU Spot (không cần API key).</span>';
+      return;
+    }
+    if (!key) {
+      msgEl.innerHTML = '<span class="down">⚠ Vui lòng dán API Key / Token trước khi kiểm tra.</span>';
+      return;
+    }
+    msgEl.innerHTML = '⏳ Đang kiểm tra kết nối API XAU/USD...';
+    try {
+      if (prov === 'twelvedata') {
+        const res = await fetch(`https://api.twelvedata.com/price?symbol=XAU/USD&apikey=${encodeURIComponent(key)}`);
+        const d = await res.json();
+        if (d && d.price) {
+          msgEl.innerHTML = `<span class="up">✓ Kết nối Twelve Data OK · <b>XAU/USD = ${(+d.price).toFixed(2)}</b> (bấm Lưu &amp; Tải lại để vẽ biểu đồ).</span>`;
+        } else {
+          msgEl.innerHTML = `<span class="down">✕ Lỗi Twelve Data: ${d?.message || 'Không lấy được giá'}</span>`;
+        }
+      } else {
+        const env = $('#oandaEnv')?.value || state.xauFeed?.oandaEnv || 'practice';
+        const host = env === 'live' ? 'https://api-fxtrade.oanda.com' : 'https://api-fxpractice.oanda.com';
+        const res = await fetch(`${host}/v3/instruments/XAU_USD/candles?granularity=H1&count=2&price=M`, { headers: { Authorization: `Bearer ${key}` } });
+        const d = await res.json();
+        if (Array.isArray(d?.candles) && d.candles.length) {
+          const p = +d.candles[d.candles.length - 1].mid.c;
+          msgEl.innerHTML = `<span class="up">✓ Kết nối OANDA OK · <b>XAU_USD = ${p.toFixed(2)}</b></span>`;
+        } else {
+          msgEl.innerHTML = `<span class="down">✕ Lỗi OANDA: ${d?.errorMessage || ('HTTP ' + res.status)}</span>`;
+        }
+      }
+    } catch (e) {
+      msgEl.innerHTML = `<span class="down">✕ Không thể kết nối: ${e?.message || 'Lỗi mạng/CORS'}</span>`;
     }
   }
 
@@ -4246,7 +4300,7 @@
     const hr = d.getUTCHours();
     if (hr >= 7 && hr < 10) return { id: 'asia', label: 'Á KZ (07–10h)' };
     if (hr >= 14 && hr < 17) return { id: 'london', label: 'London KZ (14–17h)' };
-    if (hr >= 19 && hr < 22) return { id: 'ny', label: 'NY KZ (19–22h)' };
+    if (hr >= 19 && hr < 23) return { id: 'ny', label: 'NY KZ (19–23h)' };
     return { id: 'off', label: 'Ngoài KZ' };
   }
 
@@ -4630,9 +4684,9 @@
         <div class="ict-m15h4-kv"><span>SL (ATR H4)</span><b class="down">${fmtP(d.sl, d.sym)}</b></div>
       </div>
       <div class="ict-m15h4-tp">
-        <div class="ict-m15h4-kv"><span>TP1 (${d.rr1.toFixed(1)}R · ${Math.abs(d.tp1 - d.entry).toFixed(2)} giá)</span><b class="up">${fmtP(d.tp1, d.sym)}</b></div>
-        <div class="ict-m15h4-kv"><span>TP2 (${d.rr2.toFixed(1)}R · ${Math.abs(d.tp2 - d.entry).toFixed(2)} giá)</span><b class="up">${fmtP(d.tp2, d.sym)}</b></div>
-        <div class="ict-m15h4-kv"><span>TP3 (${d.rr3.toFixed(1)}R · ${Math.abs(d.tp3 - d.entry).toFixed(2)} giá)</span><b class="up">${fmtP(d.tp3, d.sym)}</b></div>
+        <div class="ict-m15h4-kv"><span>TP1 (${d.rr1.toFixed(1)}R · ${fmtP(Math.abs(d.tp1 - d.entry), d.sym)} giá)</span><b class="up">${fmtP(d.tp1, d.sym)}</b></div>
+        <div class="ict-m15h4-kv"><span>TP2 (${d.rr2.toFixed(1)}R · ${fmtP(Math.abs(d.tp2 - d.entry), d.sym)} giá)</span><b class="up">${fmtP(d.tp2, d.sym)}</b></div>
+        <div class="ict-m15h4-kv"><span>TP3 (${d.rr3.toFixed(1)}R · ${fmtP(Math.abs(d.tp3 - d.entry), d.sym)} giá)</span><b class="up">${fmtP(d.tp3, d.sym)}</b></div>
       </div>
       <div class="ict-m15h4-why">
         <b>Phiên:</b> ${d.kzLbl} · <b>EMA:</b> ${d.emaLbl} · <b>Khớp vùng P/D:</b> ${d.zoneAligned ? '✓ Đúng vùng' : '× Chưa đúng vùng (tránh đuổi giá)'}
@@ -4762,9 +4816,9 @@
           <span>SL <b class="down">${fmtP(s.sl, s.sym)}</b></span>
         </div>
         <div class="sh-tp-grid">
-          <div class="sh-tp-cell ${tp1H ? 'hit' : ''}"><span>TP1</span><b>${s.tp1 != null ? fmtP(s.tp1, s.sym) : '—'}</b><small>${s.tp1 != null ? (Math.abs(s.tp1 - s.entry)).toFixed(2) + ' giá' : ''}</small></div>
-          <div class="sh-tp-cell ${tp2H ? 'hit' : ''}"><span>TP2</span><b>${s.tp2 != null ? fmtP(s.tp2, s.sym) : '—'}</b><small>${s.tp2 != null ? (Math.abs(s.tp2 - s.entry)).toFixed(2) + ' giá' : ''}</small></div>
-          <div class="sh-tp-cell ${tp3H ? 'hit' : ''}"><span>TP3</span><b>${s.tp3 != null ? fmtP(s.tp3, s.sym) : '—'}</b><small>${s.tp3 != null ? (Math.abs(s.tp3 - s.entry)).toFixed(2) + ' giá' : ''}</small></div>
+          <div class="sh-tp-cell ${tp1H ? 'hit' : ''}"><span>TP1</span><b>${s.tp1 != null ? fmtP(s.tp1, s.sym) : '—'}</b><small>${s.tp1 != null ? fmtP(Math.abs(s.tp1 - s.entry), s.sym) + ' giá' : ''}</small></div>
+          <div class="sh-tp-cell ${tp2H ? 'hit' : ''}"><span>TP2</span><b>${s.tp2 != null ? fmtP(s.tp2, s.sym) : '—'}</b><small>${s.tp2 != null ? fmtP(Math.abs(s.tp2 - s.entry), s.sym) + ' giá' : ''}</small></div>
+          <div class="sh-tp-cell ${tp3H ? 'hit' : ''}"><span>TP3</span><b>${s.tp3 != null ? fmtP(s.tp3, s.sym) : '—'}</b><small>${s.tp3 != null ? fmtP(Math.abs(s.tp3 - s.entry), s.sym) + ' giá' : ''}</small></div>
         </div>
         ${tpBadges}
         <div class="sh-meta" style="margin-top:2px;color:var(--text-3);font-size:9.8px">
@@ -4899,7 +4953,7 @@
       const openHtml = bot.open ? `<div class="bot-open">
         <div style="display:flex;justify-content:space-between;align-items:center">
           <b><span class="bot-open-badge">ĐANG MỞ</span><span class="${bot.open.side === 'long' ? 'up' : 'down'}">${bot.open.side.toUpperCase()}</span> ${TF_LBL[bot.open.tf] || bot.open.tf} <small style="color:var(--text-3)">(${bot.open.lot.toFixed(2)} lot)</small></b>
-          <b class="${unreal >= 0 ? 'up' : 'down'} mono">${unreal >= 0 ? '+' : ''}$${unreal.toFixed(2)}</b>
+          <b class="${unreal >= 0 ? 'up' : 'down'} mono">${unreal >= 0 ? '+$' : '-$'}${Math.abs(unreal).toFixed(2)}</b>
         </div>
         <div style="font-size:9.8px;color:var(--text-2);margin:2px 0">Entry <b>${fmtP(bot.open.entry, sym)}</b> · SL <b class="down">${fmtP(bot.open.sl, sym)}</b> · TP <b class="up">${fmtP(bot.open.tp1, sym)}</b></div>
         <div style="font-size:9.4px;color:var(--text-3);margin-bottom:3px">🕒 Vào lệnh: ${fmtTimeUtc7(bot.open.openTime || bot.open.barT)}</div>
@@ -4908,9 +4962,9 @@
 
       const bSt = calcPerfStats(bot.hist || []);
       const totalPnl = +bSt.totalPnl.toFixed(2);
-      const pnlRowHtml = `<div class="bot-pnl-row"><div class="bot-pnl-box"><span>Tổng lệnh: ${tot} · PnL</span><b class="${totalPnl >= 0 ? 'up' : 'down'}">${totalPnl >= 0 ? '+' : ''}$${totalPnl.toFixed(2)}</b></div><div class="bot-pnl-box"><span>PF / DD</span><b>${bSt.pf} / ${bSt.maxDd}%</b></div></div>`;
+      const pnlRowHtml = `<div class="bot-pnl-row"><div class="bot-pnl-box"><span>Tổng lệnh: ${tot} · PnL</span><b class="${totalPnl >= 0 ? 'up' : 'down'}">${totalPnl >= 0 ? '+$' : '-$'}${Math.abs(totalPnl).toFixed(2)}</b></div><div class="bot-pnl-box"><span>PF / DD</span><b>${bSt.pf} / ${bSt.maxDd}%</b></div></div>`;
       const histOpenRow = bot.open ? `<div class="bot-hist-item expanded" data-bhist-toggle>
-        <div class="bot-hist-row"><span><span class="bot-open-badge">MỞ</span>${bot.open.side.toUpperCase()} ${TF_LBL[bot.open.tf] || bot.open.tf}<br><small style="color:var(--text-3);font-size:9px">🕒 ${fmtTimeUtc7(bot.open.openTime || bot.open.barT)}</small></span><b class="${unreal >= 0 ? 'up' : 'down'} mono">${unreal >= 0 ? '+' : ''}$${unreal.toFixed(2)}</b></div>
+        <div class="bot-hist-row"><span><span class="bot-open-badge">MỞ</span>${bot.open.side.toUpperCase()} ${TF_LBL[bot.open.tf] || bot.open.tf}<br><small style="color:var(--text-3);font-size:9px">🕒 ${fmtTimeUtc7(bot.open.openTime || bot.open.barT)}</small></span><b class="${unreal >= 0 ? 'up' : 'down'} mono">${unreal >= 0 ? '+$' : '-$'}${Math.abs(unreal).toFixed(2)}</b></div>
         <div class="bot-hist-detail">
           <span>Vào: <b>${fmtTimeUtc7(bot.open.openTime || bot.open.barT)}</b></span>
           <span>Entry: <b>${fmtP(bot.open.entry, sym)}</b></span>
@@ -4920,7 +4974,7 @@
       </div>` : '';
       const histHtml = histOpenRow + bot.hist.map(h =>
         `<div class="bot-hist-item" data-bhist-toggle>
-          <div class="bot-hist-row"><span>${h.side.toUpperCase()} ${TF_LBL[h.tf] || h.tf} · ${h.reason} <small style="color:var(--text-3)">▾</small><br><small style="color:var(--text-3);font-size:9px">🕒 ${fmtTimeUtc7(h.openTime || h.closeTime)}</small></span><b class="${h.pnl >= 0 ? 'up' : 'down'} mono">${h.pnl >= 0 ? '+' : ''}$${h.pnl.toFixed(2)}</b></div>
+          <div class="bot-hist-row"><span>${h.side.toUpperCase()} ${TF_LBL[h.tf] || h.tf} · ${h.reason} <small style="color:var(--text-3)">▾</small><br><small style="color:var(--text-3);font-size:9px">🕒 ${fmtTimeUtc7(h.openTime || h.closeTime)}</small></span><b class="${h.pnl >= 0 ? 'up' : 'down'} mono">${h.pnl >= 0 ? '+$' : '-$'}${Math.abs(h.pnl).toFixed(2)}</b></div>
           <div class="bot-hist-detail">
             <span>Vào: <b>${fmtTimeUtc7(h.openTime || h.closeTime)}</b></span>
             <span>Đóng: <b>${fmtTimeUtc7(h.closeTime)}</b></span>
@@ -4943,7 +4997,7 @@
           </div>
         </div>
         <div class="bot-stats">
-          <div class="bot-stat"><span>Số dư</span><b>$${bot.balance.toFixed(0)}</b></div>
+          <div class="bot-stat"><span>Số dư</span><b>$${Math.round(bot.balance).toLocaleString('en-US')}</b></div>
           <div class="bot-stat"><span>PnL mở</span><b class="${unreal >= 0 ? 'up' : 'down'}">${unreal >= 0 ? '+' : ''}$${unreal.toFixed(1)}</b></div>
           <div class="bot-stat"><span>Winrate</span><b class="gold">${wr}% (${wins}/${tot})</b></div>
         </div>
@@ -4975,7 +5029,7 @@
             <div class="bot-stat"><span>Số lệnh</span><b>${tot}</b></div>
             <div class="bot-stat"><span>Winrate</span><b class="gold">${wr}% (${wins}/${tot})</b></div>
           </div>
-          ${(cb.hist && cb.hist.length) ? `<div class="bot-hist">${cb.hist.map(h => `<div class="bot-hist-item" data-bhist-toggle><div class="bot-hist-row"><span>${h.side.toUpperCase()} ${TF_LBL[h.tf] || h.tf} · ${h.reason} <small style="color:var(--text-3)">▾</small><br><small style="color:var(--text-3);font-size:9px">🕒 ${fmtTimeUtc7(h.openTime || h.closeTime)}</small></span><b class="${h.pnl >= 0 ? 'up' : 'down'} mono">${h.pnl >= 0 ? '+' : ''}$${h.pnl.toFixed(2)}</b></div><div class="bot-hist-detail"><span>Vào: <b>${fmtTimeUtc7(h.openTime || h.closeTime)}</b></span><span>Entry: <b>${fmtP(h.entry, h.sym || cb.sym)}</b></span><span>SL: <b class="down">${fmtP(h.sl, h.sym || cb.sym)}</b></span><span>TP: <b class="up">${fmtP(h.tp1, h.sym || cb.sym)}</b></span></div></div>`).join('')}</div>` : ''}
+          ${(cb.hist && cb.hist.length) ? `<div class="bot-hist">${cb.hist.map(h => `<div class="bot-hist-item" data-bhist-toggle><div class="bot-hist-row"><span>${h.side.toUpperCase()} ${TF_LBL[h.tf] || h.tf} · ${h.reason} <small style="color:var(--text-3)">▾</small><br><small style="color:var(--text-3);font-size:9px">🕒 ${fmtTimeUtc7(h.openTime || h.closeTime)}</small></span><b class="${h.pnl >= 0 ? 'up' : 'down'} mono">${h.pnl >= 0 ? '+$' : '-$'}${Math.abs(h.pnl).toFixed(2)}</b></div><div class="bot-hist-detail"><span>Vào: <b>${fmtTimeUtc7(h.openTime || h.closeTime)}</b></span><span>Entry: <b>${fmtP(h.entry, h.sym || cb.sym)}</b></span><span>SL: <b class="down">${fmtP(h.sl, h.sym || cb.sym)}</b></span><span>TP: <b class="up">${fmtP(h.tp1, h.sym || cb.sym)}</b></span></div></div>`).join('')}</div>` : ''}
         </div>`;
       }).join('');
     }
@@ -5321,7 +5375,7 @@
 
     $('#ptBalance').textContent = `$${state.paper.balance.toFixed(2)}`;
     const uEl = $('#ptUnrealized');
-    uEl.textContent = `${unreal >= 0 ? '+' : ''}$${unreal.toFixed(2)}`;
+    uEl.textContent = `${unreal >= 0 ? '+$' : '-$'}${Math.abs(unreal).toFixed(2)}`;
     uEl.className = `mono ${unreal >= 0 ? 'up' : 'down'}`;
 
     const wins = state.paper.hist.filter(h => h.pnl > 0).length;
@@ -5330,7 +5384,7 @@
     $('#ptHistCnt').textContent = tot;
     $('#ptHistList').classList.add('pt-hist-scroll');
     $('#ptHistList').innerHTML = state.paper.hist.map(h =>
-      `<div class="kv-row"><span>${h.side.toUpperCase()} ${symMeta(h.sym).label}<br><small style="color:var(--text-3);font-size:9.5px">🕒 ${fmtTimeUtc7(h.time || h.closeTime)}</small></span><b class="${h.pnl >= 0 ? 'up' : 'down'}">${h.pnl >= 0 ? '+' : ''}$${h.pnl.toFixed(2)}</b></div>`
+      `<div class="kv-row"><span>${h.side.toUpperCase()} ${symMeta(h.sym).label}<br><small style="color:var(--text-3);font-size:9.5px">🕒 ${fmtTimeUtc7(h.time || h.closeTime)}</small></span><b class="${h.pnl >= 0 ? 'up' : 'down'}">${h.pnl >= 0 ? '+$' : '-$'}${Math.abs(h.pnl).toFixed(2)}</b></div>`
     ).join('') || '<div style="font-size:11.5px;color:var(--text-3)">Chưa có lịch sử.</div>';
   }
 
@@ -6322,7 +6376,8 @@
     if ($('#oandaEnv')) $('#oandaEnv').value = state.xauFeed?.oandaEnv || 'practice';
     updateXauFeedStatus();
     $('#xauFeedProvider').addEventListener('change', () => updateXauFeedStatus());
-    $('#btnSaveXauFeed')?.addEventListener('click', async () => {
+    $('#btnTestXauFeed')?.addEventListener('click', () => testXauFeedConnection());
+  $('#btnSaveXauFeed')?.addEventListener('click', async () => {
       state.xauFeed = {
         provider: $('#xauFeedProvider').value || 'paxg',
         apiKey: ($('#xauApiKey')?.value || '').trim(),

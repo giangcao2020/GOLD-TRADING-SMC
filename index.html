@@ -3,8 +3,8 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-<title>XAUUSD SMC PRO V3.3 — Tổng hợp TP1/2/3 · ATR H2/H4</title>
-<link rel="stylesheet" href="style.css?v=61" />
+<title>XAUUSD SMC PRO V3.5 — Tổng hợp TP1/2/3 · ATR H2/H4</title>
+<link rel="stylesheet" href="style.css?v=63" />
 </head>
 <body>
 <div id="app" class="hide-draw-bar">
@@ -12,7 +12,7 @@
   <header class="topbar">
     <div class="brand">
       <div class="brand-badge">49</div>
-      <span>XAUUSD SMC PRO</span><span style="font-size:9.5px;font-weight:700;color:var(--gold);background:var(--gold-soft);padding:1px 5px;border-radius:4px">V3.3</span>
+      <span>XAUUSD SMC PRO</span><span style="font-size:9.5px;font-weight:700;color:var(--gold);background:var(--gold-soft);padding:1px 5px;border-radius:4px">V3.5</span>
     </div>
     <div class="sep"></div>
 
@@ -386,7 +386,11 @@
             <label>API Key / OANDA Token (chỉ lưu local trên máy bạn)</label>
             <input id="xauApiKey" type="password" placeholder="Dán API Key Twelve Data hoặc OANDA Token..." />
           </div>
-          <button class="btn-primary" id="btnSaveXauFeed" style="width:100%;height:28px;font-size:11.5px">Lưu &amp; Tải lại XAUUSD</button>
+          <div style="display:flex;gap:6px">
+            <button class="btn-primary" id="btnSaveXauFeed" style="flex:1;height:28px;font-size:11px">Lưu &amp; Tải lại XAUUSD</button>
+            <button class="btn-sec" id="btnTestXauFeed" style="height:28px;font-size:11px;padding:0 10px">Kiểm tra API</button>
+          </div>
+          <div id="xauFeedTestMsg" style="font-size:10px;margin-top:5px;line-height:1.4;color:var(--text-2)"></div>
           <div style="font-size:10.5px;color:var(--text-3);line-height:1.45;margin-top:6px">
             Khi để trống key hoặc API lỗi/hết lượt, Canvas tự động quay về <code>PAXGUSDT + XAU Spot</code>. Chế độ <b>TV Live</b> luôn dùng trực tiếp <b>OANDA:XAUUSD</b>.
           </div>
@@ -684,6 +688,6 @@
 
 <div id="toast"></div>
 
-<script src="app.js?v=61"></script>
+<script src="app.js?v=63"></script>
 </body>
 </html>
