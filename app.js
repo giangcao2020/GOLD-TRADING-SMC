@@ -3707,6 +3707,7 @@
       } else { fallbackCopy(txt); }
     });
     $$('[data-sigtf]').forEach(b => b.addEventListener('click', () => selectSignalTf(b.dataset.sigtf)));
+    renderIctM15H4Card();
     $('#btnSendSigPaper').addEventListener('click', () => {
       prefillPaperFromSignal(true);
       switchSideTab('paper');
@@ -4307,11 +4308,12 @@
     const win12 = arr.slice(Math.max(0, i - 12), i);
     const hi12 = win12.length ? Math.max(...win12.map(b => b.h)) : c.h;
     const lo12 = win12.length ? Math.min(...win12.map(b => b.l)) : c.l;
+    const p2 = arr[i - 2] || p;
     const sweptLiq12 = isLong
-      ? (c.l < lo12 || p.l < lo12) && c.c > lo12
-      : (c.h > hi12 || p.h > hi12) && c.c < hi12;
-    const dispOk = isLong ? (c.c > c.o && body >= safeAtr * 0.72) : (c.c < c.o && body >= safeAtr * 0.72);
-    if (inSbWindow && sweptLiq12 && dispOk && nearFvg) {
+      ? (c.l < lo12 || p.l < lo12 || p2.l < lo12) && c.c > lo12
+      : (c.h > hi12 || p.h > hi12 || p2.h > hi12) && c.c < hi12;
+    const dispOk = isLong ? (c.c > c.o && body >= safeAtr * 0.60) : (c.c < c.o && body >= safeAtr * 0.60);
+    if (inSbWindow && sweptLiq12 && dispOk && (nearFvg || nearOb)) {
       return { id: 'SB', tag: 'ICT SB', name: 'ICT Silver Bullet (Sweep + FVG)', grade: 'A+' };
     }
 
@@ -4529,6 +4531,104 @@
       p2: n ? Math.round((t2 / n) * 100) : 0,
       p3: n ? Math.round((t3 / n) * 100) : 0
     };
+  }
+
+
+  function evaluateIctM15H4(sym) {
+    const h4 = state.candles[keyOf(sym, '4h')] || [];
+    const m15 = state.candles[keyOf(sym, '15m')] || [];
+    if (h4.length < 30 || m15.length < 30) return null;
+    const h4Last = h4.length - 1;
+    const m15Last = m15.length - 1;
+    const h4Bias = getHtfBiasAtTime(h4, h4[h4Last].t);
+    const h4Sw = detectSidewayTargetDir(h4, h4Last);
+    const dir = h4Bias !== 'flat' ? h4Bias : (h4Sw.dir !== 'flat' ? h4Sw.dir : (h4[h4Last].c >= h4[h4Last - 10].c ? 'up' : 'dn'));
+    const isLong = dir === 'up';
+
+    // Vùng Premium / Discount & Draw on Liquidity (DOL) trên H4
+    const h4Win = h4.slice(-30);
+    const h4High = Math.max(...h4Win.map(b => b.h));
+    const h4Low = Math.min(...h4Win.map(b => b.l));
+    const h4Eq = (h4High + h4Low) / 2;
+    const curP = m15[m15Last].c;
+    const zoneLbl = curP >= h4Eq ? 'Premium (Vùng bán)' : 'Discount (Vùng mua)';
+    const zoneAligned = isLong ? (curP <= h4Eq * 1.002) : (curP >= h4Eq * 0.998);
+    const dolPrice = isLong ? h4High : h4Low;
+    const dolName = isLong ? 'BSL H4 (Đỉnh gần)' : 'SSL H4 (Đáy gần)';
+
+    // Tìm cò vào lệnh M15 (FVG / OB / ICT SB / Judas / OTE 0.705)
+    const m15Atr = getAtrForTf(sym, '15m', 14).atr || curP * 0.003;
+    const h4Atr = getAtrForTf(sym, '4h', 14).atr || m15Atr * 2.5;
+    const m15Fvgs = detectFVGs(m15.slice(-60));
+    const m15Obs = detectOBs(m15.slice(-60), 1.05, 6);
+    const nearFvg = m15Fvgs.slice().reverse().find(f => (isLong ? f.type === 'bull' : f.type === 'bear') && Math.abs(curP - f.ce) <= m15Atr * 2.5) || null;
+    const nearOb = m15Obs.slice().reverse().find(o => (isLong ? o.type === 'bull' : o.type === 'bear') && Math.abs(curP - o.mid) <= m15Atr * 3.0) || null;
+    const ictHit = detectIctSmcSetups(m15, m15Last, isLong, m15Atr, Boolean(nearFvg), Boolean(nearOb));
+    const emaChk = checkEmaPullbackZone(m15, m15Last, isLong, m15Atr);
+    const kz = getActiveKillzoneUtc7(m15[m15Last].t);
+    const hr7 = new Date(Date.now() + 7 * 3600 * 1000).getUTCHours();
+    const inDeadHr = hr7 >= 23 || hr7 < 7;
+
+    const entry = nearOb ? nearOb.mid : (nearFvg ? nearFvg.ce : curP);
+    const smart = computeSmartSlTp(isLong, entry, h4Atr, nearFvg, nearOb, [{ dir: isLong ? 'up' : 'dn', price: dolPrice, shortLbl: dolName, kind: 'DOL' }], '15m', '4h', h4High, h4Low, { sym, atrTf: '4h', allowTightRange: true, slAtrMult: 1.35, minRr1: 1.0 });
+
+    let status = 'wait', statusLbl = 'CHỜ HỒI M15';
+    if (inDeadHr) {
+      status = 'skip'; statusLbl = 'NGOÀI GIỜ (23–07h)';
+    } else if (emaChk.blockEntry) {
+      status = 'wait'; statusLbl = 'CHỜ QUA HỒI EMA';
+    } else if (ictHit && zoneAligned) {
+      status = 'go'; statusLbl = `VÀO ĐƯỢC · ${ictHit.grade}`;
+    } else if ((nearOb || nearFvg) && zoneAligned && kz.id !== 'off') {
+      status = 'go'; statusLbl = 'VÀO ĐƯỢC · A';
+    } else if ((nearOb || nearFvg) && zoneAligned) {
+      status = 'wait'; statusLbl = 'CHỜ KILLZONE';
+    }
+
+    const triggerLbl = ictHit ? ictHit.name : (nearOb ? 'Order Block M15' : (nearFvg ? 'FVG M15' : 'Chờ OB / FVG / Sweep M15'));
+    return {
+      sym, isLong, sideLbl: isLong ? 'BUY (Long)' : 'SELL (Short)',
+      h4BiasLbl: isLong ? '↑ TĂNG' : '↓ GIẢM',
+      zoneLbl, zoneAligned, h4Eq, dolName, dolPrice,
+      triggerLbl, kzLbl: kz.label, emaLbl: emaChk.label,
+      status, statusLbl,
+      entry, sl: smart.sl, tp1: smart.tp1, tp2: smart.tp2, tp3: smart.tp3,
+      rr1: smart.rr1, rr2: smart.rr2, rr3: smart.rr3
+    };
+  }
+
+  function renderIctM15H4Card() {
+    const el = $('#ictM15H4Card');
+    if (!el) return;
+    const d = evaluateIctM15H4(state.sym);
+    if (!d) {
+      el.innerHTML = `<div class="ict-m15h4-box"><div class="ict-m15h4-hd"><b>⚡ GỢI Ý SMC/ICT · H4 → M15</b><span class="ict-status-pill skip">Đang tải</span></div><div style="font-size:10.5px;color:var(--text-3)">Chờ dữ liệu H4 và M15…</div></div>`;
+      return;
+    }
+    el.innerHTML = `<div class="ict-m15h4-box">
+      <div class="ict-m15h4-hd">
+        <b>⚡ SMC/ICT ĐỊNH HƯỚNG H4 → M15</b>
+        <span class="ict-status-pill ${d.status}">${d.statusLbl}</span>
+      </div>
+      <div class="ict-m15h4-grid">
+        <div class="ict-m15h4-kv"><span>Định hướng H4</span><b class="${d.isLong ? 'up' : 'down'}">${d.h4BiasLbl} · ${d.sideLbl}</b></div>
+        <div class="ict-m15h4-kv"><span>Vùng H4 (EQ ${fmtP(d.h4Eq, d.sym)})</span><b>${d.zoneLbl}</b></div>
+        <div class="ict-m15h4-kv"><span>DOL Mục tiêu H4</span><b>${d.dolName}: ${fmtP(d.dolPrice, d.sym)}</b></div>
+        <div class="ict-m15h4-kv"><span>Cò vào lệnh M15</span><b>${d.triggerLbl}</b></div>
+      </div>
+      <div class="ict-m15h4-grid">
+        <div class="ict-m15h4-kv"><span>Entry gợi ý (M15)</span><b>${fmtP(d.entry, d.sym)}</b></div>
+        <div class="ict-m15h4-kv"><span>SL (ATR H4)</span><b class="down">${fmtP(d.sl, d.sym)}</b></div>
+      </div>
+      <div class="ict-m15h4-tp">
+        <div class="ict-m15h4-kv"><span>TP1 (${d.rr1.toFixed(1)}R)</span><b class="up">${fmtP(d.tp1, d.sym)}</b></div>
+        <div class="ict-m15h4-kv"><span>TP2 (${d.rr2.toFixed(1)}R)</span><b class="up">${fmtP(d.tp2, d.sym)}</b></div>
+        <div class="ict-m15h4-kv"><span>TP3 (${d.rr3.toFixed(1)}R)</span><b class="up">${fmtP(d.tp3, d.sym)}</b></div>
+      </div>
+      <div class="ict-m15h4-why">
+        <b>Phiên:</b> ${d.kzLbl} · <b>EMA:</b> ${d.emaLbl} · <b>Khớp vùng P/D:</b> ${d.zoneAligned ? '✓ Đúng vùng' : '× Chưa đúng vùng (tránh đuổi giá)'}
+      </div>
+    </div>`;
   }
 
   function renderSignalHistoryCard() {
