@@ -1565,7 +1565,7 @@
   /* v3.0 Separate 100 Signals per Symbol */
   .sh-sym-tabs {
     display: grid;
-    grid-template-columns: repeat(3, 1fr);
+    grid-template-columns: repeat(2, 1fr);
     gap: 4px;
     margin-bottom: 6px;
   }
@@ -2155,3 +2155,6 @@ table.atr-tbl tr.atr-active td { background: var(--gold-soft); font-weight: 700;
 .kz-refresh-pill{display:inline-flex;align-items:center;gap:4px;font-size:9.1px;font-weight:700;padding:2px 7px;border-radius:999px;margin-top:3px;background:rgba(99,102,241,.10);color:#4338ca;border:1px solid rgba(99,102,241,.28)}
 .sh-exit-tag{font-size:9px;font-weight:700;padding:1px 5px;border-radius:4px;background:rgba(245,158,11,.15);color:#b45309;margin-left:4px}
 .sh-exit-tag.ok{background:rgba(22,163,74,.14);color:#15803d}
+
+.ema-pill{display:inline-flex;align-items:center;gap:4px;font-size:9.3px;font-weight:700;padding:2px 7px;border-radius:999px;margin-top:3px;background:rgba(16,185,129,.11);color:#047857;border:1px solid rgba(16,185,129,.28)}
+.ema-pill.warn{background:rgba(239,68,68,.11);color:#b91c1c;border-color:rgba(239,68,68,.30)}

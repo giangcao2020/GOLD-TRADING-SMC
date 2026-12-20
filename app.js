@@ -4,8 +4,7 @@
   // ==================== CONFIG & STATE ====================
   const SYMBOLS = [
     { id: 'PAXGUSDT', label: 'XAUUSD', name: 'Vàng (OANDA / TVC)', dec: 2, base: 3657, vol: 14, unit: 'oz', contract: 100, tvPrimary: 'OANDA:XAUUSD', tvAlt: 'TVC:GOLD' },
-    { id: 'BTCUSDT',  label: 'BTCUSDT', name: 'Bitcoin (Binance / Coinbase)', dec: 2, base: 46740, vol: 340, unit: 'BTC', contract: 1, tvPrimary: 'BINANCE:BTCUSDT', tvAlt: 'COINBASE:BTCUSD' },
-    { id: 'ETHUSDT',  label: 'ETHUSDT', name: 'Ethereum (Binance / Coinbase)', dec: 2, base: 1540, vol: 22, unit: 'ETH', contract: 1, tvPrimary: 'BINANCE:ETHUSDT', tvAlt: 'COINBASE:ETHUSD' }
+    { id: 'BTCUSDT',  label: 'BTCUSDT', name: 'Bitcoin (Binance / Coinbase)', dec: 2, base: 46740, vol: 340, unit: 'BTC', contract: 1, tvPrimary: 'BINANCE:BTCUSDT', tvAlt: 'COINBASE:BTCUSD' }
   ];
   const TFS = ['1m', '3m', '5m', '15m', '30m', '1h', '2h', '4h', '6h', '8h', '12h', '1d', '3d', '1w', '1M'];
   const TF_MS = {
@@ -96,7 +95,7 @@
       PAXGUSDT: { enabled: true, setup: 'h4', balance: 10000, riskPct: 1, open: null, hist: [], lastBarT: 0 },
       BTCUSDT:  { enabled: true, setup: 'h4', balance: 10000, riskPct: 1, open: null, hist: [], lastBarT: 0 }
     }),
-    sigHistory: storage.get('t49_sig_hist_v45', []),
+    sigHistory: storage.get('t49_sig_hist_v46', []),
     shFilter: 'all',
     revFilter: 'all',
     sigTf: null,
@@ -3342,7 +3341,6 @@
     // Active symbol button highlight
     $('#btnSymXau').classList.toggle('active', state.sym === 'PAXGUSDT');
     $('#btnSymBtc').classList.toggle('active', state.sym === 'BTCUSDT');
-    $('#btnSymEth').classList.toggle('active', state.sym === 'ETHUSDT');
     $$('.tf-btn').forEach(b => b.classList.toggle('active', b.dataset.tf === state.tf));
     if ($('#topTfSelect')) $('#topTfSelect').value = state.tf;
     if ($('#canvasTfSelect')) $('#canvasTfSelect').value = state.tf;
@@ -3673,7 +3671,7 @@
         const cf = calcTrendContinuationFromHistory(state.sym, activeSigTf);
         const sw = detectSidewayTargetDir(state.candles[keyOf(state.sym, activeSigTf)] || []);
         return `<div class="cont-pill ${cf.dir}">🔮 Dự đoán lịch sử: ${cf.label} (${cf.prob}%) · ${cf.basis}</div>` +
-          (sw.isSideway ? `<div class="sw-pill">↔ Đang biên hẹp/Sideway · ${sw.label} (${sw.conf}%) · RSI ${sw.rsi}${sw.atrExpanding ? ' · ATR mở rộng' : ''}</div>` : '') + (checkNewDayOrKillzoneRefresh(false) || state._lastKzRefreshMsg ? `<div class="kz-refresh-pill">🔄 ${state._lastKzRefreshMsg || getActiveKillzoneUtc7().label}</div>` : '');
+          (sw.isSideway ? `<div class="sw-pill">↔ Đang biên hẹp/Sideway · ${sw.label} (${sw.conf}%) · RSI ${sw.rsi}${sw.atrExpanding ? ' · ATR mở rộng' : ''}</div>` : '') + (checkNewDayOrKillzoneRefresh(false) || state._lastKzRefreshMsg ? `<div class="kz-refresh-pill">🔄 ${state._lastKzRefreshMsg || getActiveKillzoneUtc7().label}</div>` : '') + (() => { const ez = checkEmaPullbackZone(state.candles[keyOf(state.sym, activeSigTf)] || [], (state.candles[keyOf(state.sym, activeSigTf)] || []).length - 1, sig.side === 'long', getAtrForTf(state.sym, activeSigTf, 14).atr); return ez.nearZone ? `<div class="ema-pill ${ez.strongRetrace ? 'warn' : ''}">EMA: ${ez.label}</div>` : ''; })();
       })()}
         <div class="v-levels">
           <div class="v-lv"><span>Entry đề xuất</span><b>${fmtP(sig.entry)}</b></div>
@@ -3860,8 +3858,11 @@
         let lastEntryIdx = -99;
         let tfHasOpen = false;
         for (let i = 52; i < arr.length - 2; i += 1) {
-          if (i - lastEntryIdx < 5) continue;
+          if (i - lastEntryIdx < 6) continue;
           const c = arr[i], p = arr[i - 1];
+          // Chặn giờ chết 23:00–06:59 UTC+7 (chiếm 38.3% tổng lệnh SL trong phân tích thực tế)
+          const hrUtc7 = new Date(c.t + 7 * 3600 * 1000).getUTCHours();
+          if (hrUtc7 >= 23 || hrUtc7 < 7) continue;
           const atr = atrArr[i] || (c.c * 0.004);
           const e50 = ema50[i] || c.c;
           const e50Prev = ema50[i - 8] || e50;
@@ -3880,6 +3881,9 @@
           // Chặn lệnh đi ngược rõ rệt xu hướng khung Setup (H2 cho Setup H2, H4 cho Setup H4)
           if (htfBiasAtT === 'up' && !isLong) continue;
           if (htfBiasAtT === 'dn' && isLong) continue;
+          // Tránh vào ngược nhịp hồi mạnh tại cụm EMA 20/34/50/89/200
+          const emaZoneI = checkEmaPullbackZone(arr, i, isLong, atr);
+          if (emaZoneI.blockEntry) continue;
           const pastWin = arr.slice(Math.max(0, i - 20), i - 2);
           const prevHigh20 = pastWin.length ? Math.max(...pastWin.map(b => b.h)) : c.h;
           const prevLow20 = pastWin.length ? Math.min(...pastWin.map(b => b.l)) : c.l;
@@ -4040,6 +4044,8 @@
         let bestI = -1, bestScore = -1, bestIsLong = true;
         for (const i of idxs) {
           const c = arrFill[i];
+          const hrF7 = new Date(c.t + 7 * 3600 * 1000).getUTCHours();
+          if (hrF7 >= 23 || hrF7 < 7) continue;
           const kz = getActiveKillzoneUtc7(c.t);
           const sw = detectSidewayTargetDir(arrFill, i);
           const htfB = getHtfBiasAtTime(htfArrF, c.t);
@@ -4130,6 +4136,24 @@
       return nearPrice || nearTime;
     };
     const keptOpen = [];
+    // Khử trùng cả cụm lệnh đã đóng cùng vùng Entry/SL (tránh 1 cú quét ghi thành 2–4 lệnh SL)
+    const keptCluster = [];
+    for (const item of out) {
+      const dupIdx = keptCluster.findIndex(k => isNearOpenDup(k, item));
+      if (dupIdx === -1) {
+        keptCluster.push(item);
+      } else {
+        const prev = keptCluster[dupIdx];
+        if (rankOrder(item) > rankOrder(prev) || (rankOrder(item) === rankOrder(prev) && (item.time || 0) > (prev.time || 0))) {
+          prev.status = 'expired';
+          prev.cancelReason = 'Trùng cụm Entry / SL cùng sóng';
+          keptCluster[dupIdx] = item;
+        } else {
+          item.status = 'expired';
+          item.cancelReason = 'Trùng cụm Entry / SL cùng sóng';
+        }
+      }
+    }
     for (const item of out) {
       if (item.status !== 'open') continue;
       const dupIdx = keptOpen.findIndex(k => isNearOpenDup(k, item));
@@ -4170,7 +4194,7 @@
       source: 'live'
     });
     if (state.sigHistory.length > 100) state.sigHistory.length = 100;
-    storage.set('t49_sig_hist_v45', state.sigHistory);
+    storage.set('t49_sig_hist_v46', state.sigHistory);
   }
 
   function updateLiveSignalHistoryOutcomes() {
@@ -4189,7 +4213,7 @@
         else if (cur >= activeSl) { s.status = s.hitTp1 ? 'win' : 'loss'; s.closeTime = Date.now(); s.closePrice = activeSl; s.priceDelta = s.entry - activeSl; changed = true; }
       }
     }
-    if (changed) storage.set('t49_sig_hist_v45', state.sigHistory);
+    if (changed) storage.set('t49_sig_hist_v46', state.sigHistory);
   }
 
 
@@ -4255,6 +4279,58 @@
     const reason = isNewDay ? `Ngày mới · ${kz.label}` : `Mở ${kz.label}`;
     state._lastKzRefreshMsg = `Đã quét lại: ${reason} (${fmtTimeUtc7(now).slice(-11)})`;
     return true;
+  }
+
+
+  function checkEmaPullbackZone(arr, idx, isLong, atrNow) {
+    if (!arr || idx < 60) return { blockEntry: false, nearZone: null, strongRetrace: false, label: 'Chưa đủ dữ liệu EMA' };
+    const sub = arr.slice(Math.max(0, idx - 240), idx + 1);
+    const n = sub.length - 1;
+    const c = sub[n], p = sub[n - 1] || c;
+    const atr = Math.max(1e-6, atrNow || c.c * 0.003);
+    const emas = [
+      { k: 'EMA20',  v: calcEMA(sub, 20)[n]  },
+      { k: 'EMA34',  v: calcEMA(sub, 34)[n]  },
+      { k: 'EMA50',  v: calcEMA(sub, 50)[n]  },
+      { k: 'EMA89',  v: calcEMA(sub, 89)[n]  },
+      { k: 'EMA200', v: calcEMA(sub, Math.min(200, sub.length))[n] },
+    ].filter(x => Number.isFinite(x.v));
+
+    // Tìm các đường EMA đang nằm sát giá (<= 0.85 ATR)
+    const touched = emas.filter(x => Math.abs(c.c - x.v) <= atr * 0.85);
+    const bigBody = Math.abs(c.c - c.o) >= atr * 0.85;
+    const isBullBar = c.c > c.o;
+    const isBearBar = c.c < c.o;
+    const prevBull = p.c > p.o;
+    const prevBear = p.c < p.o;
+
+    // 1. Tránh vào ngược vùng giá đang hồi MẠNH chạm cụm EMA (20/34/50/89/200)
+    //    Ví dụ: Muốn SELL nhưng giá vừa đạp mạnh chạm hỗ trợ EMA34/50/89/200 có râu bật tăng
+    //    Hoặc muốn BUY nhưng giá vừa sập mạnh xuyên xuống / hồi mạnh đâm vào kháng cự EMA
+    const lowerWick = (Math.min(c.o, c.c) - c.l) / Math.max(1e-6, c.h - c.l);
+    const upperWick = (c.h - Math.max(c.o, c.c)) / Math.max(1e-6, c.h - c.l);
+    const bounceUpAtEma = touched.some(x => x.v <= c.c + atr * 0.25) && ((isBullBar && bigBody) || (lowerWick >= 0.45 && c.c >= p.c));
+    const rejectDnAtEma = touched.some(x => x.v >= c.c - atr * 0.25) && ((isBearBar && bigBody) || (upperWick >= 0.45 && c.c <= p.c));
+    const emaStackUp = emas.length >= 4 && emas[0].v >= emas[1].v && emas[1].v >= emas[2].v;
+    const emaStackDn = emas.length >= 4 && emas[0].v <= emas[1].v && emas[1].v <= emas[2].v;
+
+    // Nếu định SELL mà cụm EMA lớn (34/50/89/200) xếp tăng & giá đang bật mạnh ở EMA -> CHẶN
+    if (!isLong && touched.length >= 1 && (bounceUpAtEma || (emaStackUp && prevBull && isBullBar))) {
+      const names = touched.map(x => x.k).join('/');
+      return { blockEntry: true, strongRetrace: true, nearZone: names, label: `Tránh SELL: giá hồi bật mạnh tại ${names}` };
+    }
+    // Nếu định BUY mà cụm EMA lớn (34/50/89/200) xếp giảm & giá đang bị đạp mạnh ở EMA -> CHẶN
+    if (isLong && touched.length >= 1 && (rejectDnAtEma || (emaStackDn && prevBear && isBearBar))) {
+      const names = touched.map(x => x.k).join('/');
+      return { blockEntry: true, strongRetrace: true, nearZone: names, label: `Tránh BUY: giá bị từ chối mạnh tại ${names}` };
+    }
+
+    // 2. Xác nhận vùng hồi đẹp thuận xu hướng (giá test nhẹ EMA20/34/50/89/200)
+    if (touched.length >= 1) {
+      const names = touched.map(x => x.k).join('/');
+      return { blockEntry: false, strongRetrace: false, nearZone: names, label: `Vùng hồi đẹp tại ${names}` };
+    }
+    return { blockEntry: false, strongRetrace: false, nearZone: null, label: 'Ngoài cụm EMA (20/34/50/89/200)' };
   }
 
   function detectSidewayTargetDir(arr, idx = null) {
@@ -4405,13 +4481,11 @@
     };
     const rXau = calcWr('PAXGUSDT');
     const rBtc = calcWr('BTCUSDT');
-    const rEth = calcWr('ETHUSDT');
     if ($('#wrSymXau')) $('#wrSymXau').textContent = rXau.cl > 0 ? `${rXau.wr}% (${rXau.w}/${rXau.cl})` : '--%';
     if ($('#wrSymBtc')) $('#wrSymBtc').textContent = rBtc.cl > 0 ? `${rBtc.wr}% (${rBtc.w}/${rBtc.cl})` : '--%';
-    if ($('#wrSymEth')) $('#wrSymEth').textContent = rEth.cl > 0 ? `${rEth.wr}% (${rEth.w}/${rEth.cl})` : '--%';
     $$('.sh-sym-btn').forEach(b => b.classList.toggle('active', b.dataset.shsym === state.shSym));
 
-    const cur = state.shSym === 'BTCUSDT' ? rBtc : (state.shSym === 'ETHUSDT' ? rEth : rXau);
+    const cur = state.shSym === 'BTCUSDT' ? rBtc : rXau;
     const all = cur.list;
     const wins = cur.w;
     const losses = cur.l;
@@ -4788,8 +4862,11 @@
       const swB = detectSidewayTargetDir(arr, i);
       let isLong = e20 >= e50;
       if (swB.isSideway && swB.dir !== 'flat') isLong = swB.dir === 'up';
+      const hrBot7 = new Date(c.t + 7 * 3600 * 1000).getUTCHours();
+      if (hrBot7 >= 23 || hrBot7 < 7) continue;
       if (htfBiasB === 'up' && !isLong) continue;
       if (htfBiasB === 'dn' && isLong) continue;
+      if (checkEmaPullbackZone(arr, i, isLong, atr).blockEntry) continue;
       const bMtf = {
         '15m': getBias(state.candles[keyOf(sym, '15m')]),
         '1h':  getBias(state.candles[keyOf(sym, '1h')]),
@@ -5515,7 +5592,6 @@
   if ($('#btnFeedAlt')) $('#btnFeedAlt').addEventListener('click', () => renderTradingView());
   $('#btnSymXau').addEventListener('click', () => switchSymbol('PAXGUSDT'));
   $('#btnSymBtc').addEventListener('click', () => switchSymbol('BTCUSDT'));
-  $('#btnSymEth').addEventListener('click', () => switchSymbol('ETHUSDT'));
   $$('.tf-btn').forEach(b => b.addEventListener('click', () => switchTf(b.dataset.tf)));
   $$('.flt-side-btn').forEach(b => b.addEventListener('click', () => {
     state.entryFilterSide = b.dataset.fside;
