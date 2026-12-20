@@ -91,7 +91,7 @@
     drag: null,
     replay: { active: false, idx: 0, playing: false, timer: null },
     paper: storage.get('t49_paper', { balance: 10000, open: [], hist: [] }),
-    autoPaper: storage.get('t49_autopaper_v38', {
+    autoPaper: storage.get('t49_autopaper_v39', {
       PAXGUSDT: { enabled: true, setup: 'h4', balance: 10000, riskPct: 1, open: null, hist: [], lastBarT: 0 },
       BTCUSDT:  { enabled: true, setup: 'h4', balance: 10000, riskPct: 1, open: null, hist: [], lastBarT: 0 }
     }),
@@ -4735,11 +4735,11 @@
     if (!state.autoPaper) state.autoPaper = {};
     for (const sym of ['PAXGUSDT', 'BTCUSDT']) {
       if (!state.autoPaper[sym]) {
-        state.autoPaper[sym] = { enabled: true, setup: state.autoPaper[sym]?.setup || 'h4', balance: 10000, riskPct: 1, open: null, hist: [], lastBarT: 0 };
+        state.autoPaper[sym] = { enabled: true, setup: 'unified', balance: 10000, riskPct: 1, open: null, hist: [], lastBarT: 0 };
       }
     }
   }
-  function saveAutoBots() { storage.set('t49_autopaper_v38', state.autoPaper); }
+  function saveAutoBots() { storage.set('t49_autopaper_v39', state.autoPaper); }
 
   function closeAutoBotOrder(sym, closePrice, reasonTag) {
     ensureAutoBots();
@@ -4884,12 +4884,9 @@
         <div class="bot-hd">
           <div class="bot-title">${title}</div>
           <div class="bot-actions">
-            <select class="bot-setup-sel" data-bot-setup="${sym}" title="Chọn Setup cho Bot">
-              <option value="h4" ${(bot.setup || 'h4') === 'h4' ? 'selected' : ''}>D1/H4/M15</option>
-              <option value="h1" ${bot.setup === 'h1' ? 'selected' : ''}>H2/M45/M15</option>
-            </select>
+            <span class="bot-unified-tag" title="Hợp nhất: H4 định hướng + ATR H2 cân đối + M15 vào lệnh">SMC/ICT Hợp nhất</span>
             <button class="bot-toggle ${bot.enabled ? 'on' : ''}" data-bot-toggle="${sym}">${bot.enabled ? '● BẬT' : 'TẮT'}</button>
-            <button class="btn-sec" style="height:21px;font-size:9.5px;padding:0 6px" data-bot-scan="${sym}" data-bottf="${bot.setup === 'h1' ? '45m' : '4h'}" title="Quét tín hiệu quá khứ">Quét</button>
+            <button class="btn-sec" style="height:21px;font-size:9.5px;padding:0 6px" data-bot-scan="${sym}" data-bottf="15m" title="Quét tín hiệu quá khứ">Quét</button>
             <button class="btn-sec" style="height:21px;font-size:9.5px;padding:0 6px" data-bot-reset="${sym}" title="Đặt lại $10k">↺</button>
           </div>
         </div>
@@ -4950,7 +4947,7 @@
     }));
     $$('[data-bot-reset]').forEach(b => b.addEventListener('click', () => {
       const sym = b.dataset.botReset;
-      state.autoPaper[sym] = { enabled: true, setup: state.autoPaper[sym]?.setup || 'h4', balance: 10000, riskPct: 1, open: null, hist: [], lastBarT: 0 };
+      state.autoPaper[sym] = { enabled: true, setup: 'unified', balance: 10000, riskPct: 1, open: null, hist: [], lastBarT: 0 };
       saveAutoBots();
       renderAutoBots();
       toast(`Đã đặt lại Bot ${symMeta(sym).label} về $10,000`);
@@ -5025,7 +5022,7 @@
       const rsi = rsiArr[i] || 50;
       const body = Math.abs(c.c - c.o);
       const rng = Math.max(1e-6, c.h - c.l);
-      const htfArrB = state.candles[keyOf(sym, botObj.setup === 'h1' ? '2h' : '4h')] || [];
+      const htfArrB = state.candles[keyOf(sym, '4h')] || [];
       const htfBiasB = getHtfBiasAtTime(htfArrB, c.t);
       const swB = detectSidewayTargetDir(arr, i);
       let isLong = e20 >= e50;
@@ -5035,6 +5032,16 @@
       if (htfBiasB === 'up' && !isLong) continue;
       if (htfBiasB === 'dn' && isLong) continue;
       if (checkEmaPullbackZone(arr, i, isLong, atr).blockEntry) continue;
+      // Chặn đuổi giá quá xa vùng cân bằng Equilibrium 4H (giảm SL BTC H4)
+      const h4WinB = htfArrB.slice(-30);
+      if (h4WinB.length >= 10) {
+        const h4HiB = Math.max(...h4WinB.map(b => b.h));
+        const h4LoB = Math.min(...h4WinB.map(b => b.l));
+        const h4EqB = (h4HiB + h4LoB) / 2;
+        const h4SpanB = Math.max(1e-6, h4HiB - h4LoB);
+        if (isLong && c.c > h4EqB + h4SpanB * 0.35) continue;
+        if (!isLong && c.c < h4EqB - h4SpanB * 0.35) continue;
+      }
       const bMtf = {
         '15m': getBias(state.candles[keyOf(sym, '15m')]),
         '1h':  getBias(state.candles[keyOf(sym, '1h')]),
