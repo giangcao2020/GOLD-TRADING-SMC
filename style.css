@@ -1875,3 +1875,76 @@
 .bias-pill.up { background: var(--up-soft); color: var(--up-t); }
 .bias-pill.dn { background: var(--down-soft); color: var(--down-t); }
 .bias-pill.flat { background: var(--gold-soft); color: var(--gold); }
+
+/* v1.7 Multi-TF Reversal Candles list */
+.rev-flt-row {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 3px;
+  margin-bottom: 6px;
+}
+.rev-flt-btn {
+  height: 22px;
+  font-size: 10px;
+  font-weight: 700;
+  border-radius: 4px;
+  background: var(--bg-2);
+  border: 1px solid var(--line);
+  color: var(--text-2);
+}
+.rev-flt-btn.active {
+  background: var(--gold);
+  color: #fff;
+  border-color: var(--gold);
+}
+.rev-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 250px;
+  overflow-y: auto;
+}
+.rev-row {
+  background: var(--bg-2);
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  padding: 5px 7px;
+  font-size: 10.6px;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  transition: border-color 0.12s;
+}
+.rev-row:hover { border-color: var(--gold); }
+.rev-row.bull { border-left: 3px solid var(--up); }
+.rev-row.bear { border-left: 3px solid var(--down); }
+.rev-row.flat { border-left: 3px solid #7c3aed; }
+.rev-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+}
+.rev-tf {
+  display: inline-block;
+  font-size: 9.5px;
+  font-weight: 800;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--bg-3);
+  color: var(--text);
+  margin-right: 4px;
+}
+.rev-tf.htf {
+  background: var(--gold-soft);
+  color: var(--gold);
+  border: 1px solid rgba(183,134,28,0.35);
+}
+.rev-meta {
+  display: flex;
+  justify-content: space-between;
+  font-size: 9.8px;
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+}

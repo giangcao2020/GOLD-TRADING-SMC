@@ -13,6 +13,8 @@
     '1h': 3600000, '2h': 7200000, '4h': 14400000, '6h': 21600000, '8h': 28800000, '12h': 43200000,
     '1d': 86400000, '3d': 259200000, '1w': 604800000, '1M': 2592000000
   };
+  const MIN_SIGNAL_TF_SET = new Set(['15m', '30m', '45m', '1h', '2h', '4h', '6h', '8h', '12h', '1d', '3d', '1w', '1M']);
+  const isSignalTfAllowed = (tf) => MIN_SIGNAL_TF_SET.has(tf);
   const TF_LBL = {
     '1m': '1m', '3m': '3m', '5m': '5m', '15m': '15m', '30m': '30m', '45m': '45m',
     '1h': '1H', '2h': '2H', '4h': '4H', '6h': '6H', '8h': '8H', '12h': '12H',
@@ -31,7 +33,7 @@
     { id: 'fibauto', name: 'Auto Fib Retracement', desc: 'Tự kẻ Fib từ Pivot 5 (0.5 · 0.618 · 0.705 · 0.786 OTE)', color: '#d19c22' },
     { id: 'fibmtf', name: 'Target TP1/TP2/TP3 (FVG · Fib 0.5 · OB)', desc: 'TP1: FVG gần nhất · TP2: Fib 0.5 · TP3: OB phía trên/dưới', color: '#10b981' },
     { id: 'liq', name: 'Thanh khoản (4 nhóm)', desc: 'EQH/EQL, PDH/PDL, Swing H/L, Asia H/L', color: '#f97316' },
-    { id: 'candlepat', name: 'Mô hình nến (SMC PA)', desc: 'Engulfing, Morning/Evening Star, Inside Bar, Tweezer, 3WS/3BC', color: '#06b6d4' },
+    { id: 'chartpat', name: 'Mô hình giá (VĐV · Cốc · 2 Đỉnh/Đáy)', desc: 'Vai-Đầu-Vai, Cốc & Tay Cầm, 2/3 Đỉnh Đáy, Tam giác, Cái nêm', color: '#06b6d4' },
     { id: 'reversal', name: 'Nến đảo chiều (Rejection)', desc: 'Pin Bar, Hammer, Shooting Star, Doji, Dragonfly/Gravestone', color: '#e11d48' },
     { id: 'dailybias', name: 'Bias Daily (Xu hướng ngày)', desc: 'Xác định hướng D1, đường Daily Open, PDH/PDL & nhãn Bias', color: '#7c3aed' },
     { id: 'ema20', name: 'EMA 20', desc: 'Trung bình luỹ thừa nhanh', color: '#2563eb' },
@@ -63,7 +65,7 @@
     scalePct: false,
     scaleLog: false,
     scaleAuto: true,
-    indicators: storage.get('t49_inds_v29', { swing: true, bos: true, sweep: true, fvg: true, ifvg: true, ob: true, iob: true, fibauto: true, fibmtf: false, liq: true, candlepat: true, reversal: true, dailybias: true, ema50: true, vol: true, rsi: true }),
+    indicators: storage.get('t49_inds_v30', { swing: true, bos: true, sweep: true, fvg: true, ifvg: true, ob: true, iob: true, fibauto: true, fibmtf: false, liq: true, chartpat: true, reversal: true, dailybias: true, ema50: true, vol: true, rsi: true }),
     cfg: storage.get('t49_cfg_v25', { swingLen: 5, fibLen: 5, iobLen: 3 }),
     candles: {},      // key: `${sym}_${tf}` -> [{t,o,h,l,c,v}]
     rawCandles: {},   // unshifted PAXGUSDT candles to prevent offset drift
@@ -95,6 +97,7 @@
     }),
     sigHistory: storage.get('t49_sig_hist_v38', []),
     shFilter: 'all',
+    revFilter: 'all',
     shSym: 'PAXGUSDT',
     customBots: storage.get('t49_custom_bots_v30', []),
     sigFilter: 'all',
@@ -690,65 +693,196 @@
 
 
   // ==================== NEW SMC INDICATORS (MÔ HÌNH NẾN, NẾN ĐẢO CHIỀU, BIAS DAILY) ====================
-  function detectCandlePatterns(arr) {
+  // Classical Chart Patterns: Vai-Đầu-Vai (H&S / IH&S), Cốc & Tay Cầm, 2/3 Đỉnh Đáy, Tam giác, Cái nêm
+  function detectChartPatterns(arr, swingLen = 4) {
     const out = [];
-    if (!arr || arr.length < 4) return out;
-    for (let i = 2; i < arr.length; i++) {
-      const c = arr[i], p = arr[i - 1], p2 = arr[i - 2];
-      const rngC = Math.max(1e-6, c.h - c.l);
-      const rngP = Math.max(1e-6, p.h - p.l);
-      const rng2 = Math.max(1e-6, p2.h - p2.l);
-      const bC = Math.abs(c.c - c.o);
-      const bP = Math.abs(p.c - p.o);
-      const b2 = Math.abs(p2.c - p2.o);
-      const bullC = c.c > c.o, bearC = c.c < c.o;
-      const bullP = p.c > p.o, bearP = p.c < p.o;
-      const bull2 = p2.c > p2.o, bear2 = p2.c < p2.o;
+    if (!arr || arr.length < 35) return out;
+    const L = Math.max(3, Math.min(8, swingLen | 0));
+    const pv = detectPivots(arr, L);
+    const atrArr = calcATR(arr, 14);
+    const atr = atrArr[atrArr.length - 1] || (arr[arr.length - 1].c * 0.004);
+    const tolEq = (a, b, mult = 0.75) => Math.abs(a - b) <= Math.max(atr * mult, Math.max(a, b) * 0.0022);
 
-      // 1. Bullish / Bearish Engulfing
-      if (bullC && bearP && c.c >= p.o && c.o <= p.c && bC > bP * 1.08 && bC >= rngC * 0.45) {
-        out.push({ idx: i, dir: 'bull', tag: 'BE+', name: 'Bullish Engulfing', price: c.l });
-        continue;
-      }
-      if (bearC && bullP && c.c <= p.o && c.o >= p.c && bC > bP * 1.08 && bC >= rngC * 0.45) {
-        out.push({ idx: i, dir: 'bear', tag: 'BE-', name: 'Bearish Engulfing', price: c.h });
-        continue;
-      }
-      // 2. Morning Star / Evening Star (3-candle reversal)
-      const smallMid = bP <= rngP * 0.35 && bP < b2 * 0.55;
-      if (bear2 && b2 >= rng2 * 0.5 && smallMid && bullC && bC >= rngC * 0.5 && c.c >= (p2.o + p2.c) / 2) {
-        out.push({ idx: i, dir: 'bull', tag: 'MS★', name: 'Morning Star', price: Math.min(c.l, p.l) });
-        continue;
-      }
-      if (bull2 && b2 >= rng2 * 0.5 && smallMid && bearC && bC >= rngC * 0.5 && c.c <= (p2.o + p2.c) / 2) {
-        out.push({ idx: i, dir: 'bear', tag: 'ES★', name: 'Evening Star', price: Math.max(c.h, p.h) });
-        continue;
-      }
-      // 3. Three White Soldiers / Three Black Crows
-      if (bull2 && bullP && bullC && b2 >= rng2 * 0.55 && bP >= rngP * 0.55 && bC >= rngC * 0.55 && c.c > p.c && p.c > p2.c) {
-        out.push({ idx: i, dir: 'bull', tag: '3WS', name: 'Three White Soldiers', price: c.l });
-        continue;
-      }
-      if (bear2 && bearP && bearC && b2 >= rng2 * 0.55 && bP >= rngP * 0.55 && bC >= rngC * 0.55 && c.c < p.c && p.c < p2.c) {
-        out.push({ idx: i, dir: 'bear', tag: '3BC', name: 'Three Black Crows', price: c.h });
-        continue;
-      }
-      // 4. Tweezer Top / Bottom
-      const tol = Math.max(rngC, rngP) * 0.08;
-      if (bearP && bullC && Math.abs(c.l - p.l) <= tol && bC >= rngC * 0.4) {
-        out.push({ idx: i, dir: 'bull', tag: 'TwB', name: 'Tweezer Bottom', price: Math.min(c.l, p.l) });
-        continue;
-      }
-      if (bullP && bearC && Math.abs(c.h - p.h) <= tol && bC >= rngC * 0.4) {
-        out.push({ idx: i, dir: 'bear', tag: 'TwT', name: 'Tweezer Top', price: Math.max(c.h, p.h) });
-        continue;
-      }
-      // 5. Inside Bar (nén biên độ chờ phá vỡ)
-      if (c.h < p.h && c.l > p.l && rngP >= rngC * 1.45) {
-        out.push({ idx: i, dir: 'flat', tag: 'IB', name: 'Inside Bar', price: c.h });
+    const highs = pv.highs;
+    const lows = pv.lows;
+    const findLowBetween = (i1, i2) => lows.filter(p => p.idx > i1 && p.idx < i2).sort((a, b) => a.price - b.price)[0] || null;
+    const findHighBetween = (i1, i2) => highs.filter(p => p.idx > i1 && p.idx < i2).sort((a, b) => b.price - a.price)[0] || null;
+
+    // 1. Head & Shoulders (Vai-Đầu-Vai Giảm)
+    for (let i = highs.length - 1; i >= 2; i--) {
+      const h1 = highs[i - 2], h2 = highs[i - 1], h3 = highs[i];
+      if (h2.price > h1.price + atr * 0.25 && h2.price > h3.price + atr * 0.25 && tolEq(h1.price, h3.price, 1.35)) {
+        const nl1 = findLowBetween(h1.idx, h2.idx);
+        const nl2 = findLowBetween(h2.idx, h3.idx);
+        if (nl1 && nl2) {
+          out.push({
+            kind: 'hs', name: 'Vai-Đầu-Vai', tag: 'VĐV ↓', dir: 'bear', priority: 100,
+            startIdx: h1.idx, endIdx: h3.idx,
+            pts: [ { idx: h1.idx, price: h1.price }, { idx: nl1.idx, price: nl1.price }, { idx: h2.idx, price: h2.price }, { idx: nl2.idx, price: nl2.price }, { idx: h3.idx, price: h3.price } ],
+            neckline: { p1: { idx: nl1.idx, price: nl1.price }, p2: { idx: nl2.idx, price: nl2.price } },
+            labelPt: { idx: h2.idx, price: h2.price }
+          });
+          break;
+        }
       }
     }
-    return out;
+
+    // 2. Inverse Head & Shoulders (Vai-Đầu-Vai Ngược Tăng)
+    for (let i = lows.length - 1; i >= 2; i--) {
+      const l1 = lows[i - 2], l2 = lows[i - 1], l3 = lows[i];
+      if (l2.price < l1.price - atr * 0.25 && l2.price < l3.price - atr * 0.25 && tolEq(l1.price, l3.price, 1.35)) {
+        const nh1 = findHighBetween(l1.idx, l2.idx);
+        const nh2 = findHighBetween(l2.idx, l3.idx);
+        if (nh1 && nh2) {
+          out.push({
+            kind: 'ihs', name: 'Vai-Đầu-Vai Ngược', tag: 'VĐV Ngược ↑', dir: 'bull', priority: 100,
+            startIdx: l1.idx, endIdx: l3.idx,
+            pts: [ { idx: l1.idx, price: l1.price }, { idx: nh1.idx, price: nh1.price }, { idx: l2.idx, price: l2.price }, { idx: nh2.idx, price: nh2.price }, { idx: l3.idx, price: l3.price } ],
+            neckline: { p1: { idx: nh1.idx, price: nh1.price }, p2: { idx: nh2.idx, price: nh2.price } },
+            labelPt: { idx: l2.idx, price: l2.price }
+          });
+          break;
+        }
+      }
+    }
+
+    // 3. Cup & Handle (Cốc & Tay Cầm Tăng)
+    if (highs.length >= 2) {
+      for (let i = highs.length - 1; i >= 1; i--) {
+        const hR = highs[i], hL = highs[i - 1];
+        const span = hR.idx - hL.idx;
+        if (span < 10 || span > 120) continue;
+        if (!tolEq(hL.price, hR.price, 1.15)) continue;
+        const bot = findLowBetween(hL.idx, hR.idx);
+        if (!bot) continue;
+        const depth = Math.min(hL.price, hR.price) - bot.price;
+        if (depth < atr * 1.4) continue;
+        // Handle pullback after right rim
+        const after = arr.slice(hR.idx + 1, Math.min(arr.length, hR.idx + 22));
+        if (after.length >= 2) {
+          const hLow = Math.min(...after.map(b => b.l));
+          const handleIdx = hR.idx + 1 + after.findIndex(b => b.l === hLow);
+          const pull = hR.price - hLow;
+          if (pull >= depth * 0.12 && pull <= depth * 0.55) {
+            out.push({
+              kind: 'cup', name: 'Cốc & Tay Cầm', tag: 'Cốc & Tay Cầm ↑', dir: 'bull', priority: 95,
+              startIdx: hL.idx, endIdx: handleIdx,
+              pts: [ { idx: hL.idx, price: hL.price }, { idx: bot.idx, price: bot.price }, { idx: hR.idx, price: hR.price }, { idx: handleIdx, price: hLow } ],
+              neckline: { p1: { idx: hL.idx, price: hL.price }, p2: { idx: hR.idx, price: hR.price } },
+              labelPt: { idx: bot.idx, price: bot.price }
+            });
+            break;
+          }
+        }
+      }
+    }
+
+    // 4. Inverse Cup & Handle (Cốc & Tay Cầm Ngược Giảm)
+    if (lows.length >= 2) {
+      for (let i = lows.length - 1; i >= 1; i--) {
+        const lR = lows[i], lL = lows[i - 1];
+        const span = lR.idx - lL.idx;
+        if (span < 10 || span > 120) continue;
+        if (!tolEq(lL.price, lR.price, 1.15)) continue;
+        const top = findHighBetween(lL.idx, lR.idx);
+        if (!top) continue;
+        const depth = top.price - Math.max(lL.price, lR.price);
+        if (depth < atr * 1.4) continue;
+        const after = arr.slice(lR.idx + 1, Math.min(arr.length, lR.idx + 22));
+        if (after.length >= 2) {
+          const rHigh = Math.max(...after.map(b => b.h));
+          const handleIdx = lR.idx + 1 + after.findIndex(b => b.h === rHigh);
+          const pull = rHigh - lR.price;
+          if (pull >= depth * 0.12 && pull <= depth * 0.55) {
+            out.push({
+              kind: 'icup', name: 'Cốc Ngược', tag: 'Cốc Ngược ↓', dir: 'bear', priority: 95,
+              startIdx: lL.idx, endIdx: handleIdx,
+              pts: [ { idx: lL.idx, price: lL.price }, { idx: top.idx, price: top.price }, { idx: lR.idx, price: lR.price }, { idx: handleIdx, price: rHigh } ],
+              neckline: { p1: { idx: lL.idx, price: lL.price }, p2: { idx: lR.idx, price: lR.price } },
+              labelPt: { idx: top.idx, price: top.price }
+            });
+            break;
+          }
+        }
+      }
+    }
+
+    // 5. Double / Triple Top
+    if (highs.length >= 2) {
+      const h1 = highs[highs.length - 2], h2 = highs[highs.length - 1];
+      const h0 = highs.length >= 3 ? highs[highs.length - 3] : null;
+      if (h0 && tolEq(h0.price, h1.price, 0.85) && tolEq(h1.price, h2.price, 0.85) && (h2.idx - h0.idx) >= 8) {
+        const nl = findLowBetween(h0.idx, h2.idx);
+        out.push({
+          kind: 'ttop', name: '3 Đỉnh', tag: '3 Đỉnh ↓', dir: 'bear', priority: 88,
+          startIdx: h0.idx, endIdx: h2.idx,
+          pts: [ { idx: h0.idx, price: h0.price }, { idx: h1.idx, price: h1.price }, { idx: h2.idx, price: h2.price } ],
+          neckline: nl ? { p1: { idx: h0.idx, price: nl.price }, p2: { idx: h2.idx, price: nl.price } } : null,
+          labelPt: { idx: h1.idx, price: Math.max(h0.price, h1.price, h2.price) }
+        });
+      } else if (tolEq(h1.price, h2.price, 0.75) && (h2.idx - h1.idx) >= 5) {
+        const nl = findLowBetween(h1.idx, h2.idx);
+        out.push({
+          kind: 'dtop', name: '2 Đỉnh', tag: '2 Đỉnh ↓', dir: 'bear', priority: 82,
+          startIdx: h1.idx, endIdx: h2.idx,
+          pts: [ { idx: h1.idx, price: h1.price }, ...(nl ? [{ idx: nl.idx, price: nl.price }] : []), { idx: h2.idx, price: h2.price } ],
+          neckline: nl ? { p1: { idx: h1.idx, price: nl.price }, p2: { idx: h2.idx, price: nl.price } } : null,
+          labelPt: { idx: Math.round((h1.idx + h2.idx) / 2), price: Math.max(h1.price, h2.price) }
+        });
+      }
+    }
+
+    // 6. Double / Triple Bottom
+    if (lows.length >= 2) {
+      const l1 = lows[lows.length - 2], l2 = lows[lows.length - 1];
+      const l0 = lows.length >= 3 ? lows[lows.length - 3] : null;
+      if (l0 && tolEq(l0.price, l1.price, 0.85) && tolEq(l1.price, l2.price, 0.85) && (l2.idx - l0.idx) >= 8) {
+        const nh = findHighBetween(l0.idx, l2.idx);
+        out.push({
+          kind: 'tbot', name: '3 Đáy', tag: '3 Đáy ↑', dir: 'bull', priority: 88,
+          startIdx: l0.idx, endIdx: l2.idx,
+          pts: [ { idx: l0.idx, price: l0.price }, { idx: l1.idx, price: l1.price }, { idx: l2.idx, price: l2.price } ],
+          neckline: nh ? { p1: { idx: l0.idx, price: nh.price }, p2: { idx: l2.idx, price: nh.price } } : null,
+          labelPt: { idx: l1.idx, price: Math.min(l0.price, l1.price, l2.price) }
+        });
+      } else if (tolEq(l1.price, l2.price, 0.75) && (l2.idx - l1.idx) >= 5) {
+        const nh = findHighBetween(l1.idx, l2.idx);
+        out.push({
+          kind: 'dbot', name: '2 Đáy', tag: '2 Đáy ↑', dir: 'bull', priority: 82,
+          startIdx: l1.idx, endIdx: l2.idx,
+          pts: [ { idx: l1.idx, price: l1.price }, ...(nh ? [{ idx: nh.idx, price: nh.price }] : []), { idx: l2.idx, price: l2.price } ],
+          neckline: nh ? { p1: { idx: l1.idx, price: nh.price }, p2: { idx: l2.idx, price: nh.price } } : null,
+          labelPt: { idx: Math.round((l1.idx + l2.idx) / 2), price: Math.min(l1.price, l2.price) }
+        });
+      }
+    }
+
+    // 7. Triangle / Wedge (Tam giác & Cái nêm)
+    if (highs.length >= 2 && lows.length >= 2) {
+      const h1 = highs[highs.length - 2], h2 = highs[highs.length - 1];
+      const l1 = lows[lows.length - 2], l2 = lows[lows.length - 1];
+      const slopeH = (h2.price - h1.price) / Math.max(1, h2.idx - h1.idx);
+      const slopeL = (l2.price - l1.price) / Math.max(1, l2.idx - l1.idx);
+      const flatH = Math.abs(h2.price - h1.price) <= atr * 0.45;
+      const flatL = Math.abs(l2.price - l1.price) <= atr * 0.45;
+      let tag = null, name = null, dir = 'flat', prio = 70;
+      if (flatH && slopeL > 0) { tag = 'Tam giác Tăng ↑'; name = 'Tam giác Tăng'; dir = 'bull'; }
+      else if (flatL && slopeH < 0) { tag = 'Tam giác Giảm ↓'; name = 'Tam giác Giảm'; dir = 'bear'; }
+      else if (slopeH < 0 && slopeL > 0) { tag = 'Tam giác Cân'; name = 'Tam giác Cân'; dir = 'flat'; prio = 68; }
+      else if (slopeH > 0 && slopeL > 0 && slopeL > slopeH * 1.15) { tag = 'Nêm Tăng ↓'; name = 'Nêm Tăng'; dir = 'bear'; prio = 74; }
+      else if (slopeH < 0 && slopeL < 0 && slopeH < slopeL * 1.15) { tag = 'Nêm Giảm ↑'; name = 'Nêm Giảm'; dir = 'bull'; prio = 74; }
+      if (tag) {
+        out.push({
+          kind: 'tri', name, tag, dir, priority: prio,
+          startIdx: Math.min(h1.idx, l1.idx), endIdx: Math.max(h2.idx, l2.idx),
+          upper: { p1: h1, p2: h2 }, lower: { p1: l1, p2: l2 },
+          labelPt: { idx: Math.max(h2.idx, l2.idx), price: dir === 'bull' ? Math.min(l1.price, l2.price) : Math.max(h1.price, h2.price) }
+        });
+      }
+    }
+
+    // Prioritize highest-value & most recent patterns (max 2 on chart to stay clean)
+    return out.sort((a, b) => (b.endIdx - a.endIdx) * 0.6 + (b.priority - a.priority) * 0.4).slice(0, 2);
   }
 
   function detectReversalCandles(arr) {
@@ -2054,7 +2188,10 @@
 
     let status = 'skip', statusLbl = 'BỎ QUA';
     let reason = '';
-    if (rsiExt) {
+    if (!isSignalTfAllowed(tf)) {
+      status = 'skip'; statusLbl = 'KHÓA <M15';
+      reason = 'Chỉ lọc & vào lệnh từ khung M15 trở lên (không vào lệnh từ M5 / khung nhỏ hơn).';
+    } else if (rsiExt) {
       status = 'wait'; statusLbl = 'CHỜ HỒI';
       reason = isLong
         ? `RSI14 quá mua (${rsi.toFixed(1)}). KHÔNG mua đuổi đỉnh — chờ giá hồi về Limit ${fmtP(entry, sym)}.`
@@ -2659,57 +2796,104 @@
       ctx.fillRect(x - barW / 2, top, barW, bodyH);
     }
 
-    // Mô hình nến (Candlestick Patterns) & Nến đảo chiều (Reversal Candles)
-    if (state.indicators.candlepat || state.indicators.reversal) {
+    // Mô hình giá (Chart Patterns: VĐV, Cốc & Tay Cầm, 2/3 Đỉnh Đáy, Tam giác, Cái nêm)
+    if (state.indicators.chartpat) {
+      const pats = detectChartPatterns(arr, Math.min(5, state.cfg?.swingLen || 4));
+      for (const pt of pats) {
+        if (pt.endIdx < b.startIdx || pt.startIdx >= b.endIdx) continue;
+        const col = pt.dir === 'bull' ? '#0891b2' : (pt.dir === 'bear' ? '#d97706' : '#6366f1');
+        ctx.save();
+        // Upper/Lower lines for triangle/wedge
+        if (pt.upper && pt.lower) {
+          ctx.strokeStyle = col;
+          ctx.lineWidth = 1.6;
+          ctx.beginPath();
+          ctx.moveTo(xOf(pt.upper.p1.idx), yOf(pt.upper.p1.price));
+          ctx.lineTo(xOf(pt.upper.p2.idx), yOf(pt.upper.p2.price));
+          ctx.moveTo(xOf(pt.lower.p1.idx), yOf(pt.lower.p1.price));
+          ctx.lineTo(xOf(pt.lower.p2.idx), yOf(pt.lower.p2.price));
+          ctx.stroke();
+        }
+        // Polyline connecting pattern pivots
+        if (pt.pts && pt.pts.length >= 2) {
+          ctx.strokeStyle = col;
+          ctx.lineWidth = 1.8;
+          ctx.globalAlpha = 0.88;
+          ctx.beginPath();
+          pt.pts.forEach((p, k) => {
+            const x = xOf(p.idx), y = yOf(p.price);
+            if (k === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+          });
+          ctx.stroke();
+          ctx.globalAlpha = 1;
+          pt.pts.forEach(p => {
+            ctx.fillStyle = col;
+            ctx.beginPath(); ctx.arc(xOf(p.idx), yOf(p.price), 2.8, 0, Math.PI * 2); ctx.fill();
+          });
+        }
+        // Neckline dashed extension
+        if (pt.neckline) {
+          const x1 = xOf(pt.neckline.p1.idx), y1 = yOf(pt.neckline.p1.price);
+          const x2 = xOf(pt.neckline.p2.idx), y2 = yOf(pt.neckline.p2.price);
+          ctx.strokeStyle = col;
+          ctx.lineWidth = 1.25;
+          ctx.setLineDash([5, 3]);
+          ctx.beginPath();
+          ctx.moveTo(x1, y1);
+          const xExt = Math.min(PAD.left + layout.plotW, Math.max(x2, xOf(arr.length - 1)));
+          const slope = (y2 - y1) / Math.max(1, x2 - x1);
+          ctx.lineTo(xExt, y2 + slope * (xExt - x2));
+          ctx.stroke();
+          ctx.setLineDash([]);
+        }
+        // Pattern label badge
+        if (pt.labelPt) {
+          const lx = Math.max(PAD.left + 44, Math.min(PAD.left + layout.plotW - 44, xOf(pt.labelPt.idx)));
+          const ly = pt.dir === 'bull' ? Math.min(PAD.top + layout.plotH - 14, yOf(pt.labelPt.price) + 18) : Math.max(PAD.top + 18, yOf(pt.labelPt.price) - 18);
+          ctx.font = 'bold 9.5px sans-serif';
+          const tw = ctx.measureText(pt.tag).width;
+          ctx.fillStyle = col;
+          ctx.fillRect(lx - tw / 2 - 5, ly - 8, tw + 10, 16);
+          ctx.fillStyle = '#fff';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(pt.tag, lx, ly + 0.5);
+        }
+        ctx.restore();
+      }
+    }
+
+    // Nến đảo chiều (Reversal Candles)
+    if (state.indicators.reversal) {
       const usedSlots = new Map();
-      const placeTag = (idx, isHigh, tag, col, isFilled) => {
-        if (idx < b.startIdx || idx >= b.endIdx) return;
-        const x = xOf(idx);
-        const key = `${idx}_${isHigh ? 'H' : 'L'}`;
+      const revs = detectReversalCandles(arr);
+      for (const r of revs) {
+        if (r.idx < b.startIdx || r.idx >= b.endIdx) continue;
+        const isHigh = r.dir !== 'bull';
+        const col = r.dir === 'bull' ? '#059669' : (r.dir === 'bear' ? '#e11d48' : '#7c3aed');
+        const x = xOf(r.idx);
+        const key = `${r.idx}_${isHigh ? 'H' : 'L'}`;
         const stack = usedSlots.get(key) || 0;
         usedSlots.set(key, stack + 1);
-        const c = arr[idx];
+        const c = arr[r.idx];
         const yBase = isHigh ? yOf(c.h) - 14 - stack * 13 : yOf(c.l) + 14 + stack * 13;
-        if (yBase < PAD.top + 8 || yBase > PAD.top + layout.plotH - 6) return;
+        if (yBase < PAD.top + 8 || yBase > PAD.top + layout.plotH - 6) continue;
         ctx.save();
         ctx.font = 'bold 8.5px sans-serif';
-        const tw = ctx.measureText(tag).width;
+        const tw = ctx.measureText(r.tag).width;
         const bw = tw + 6, bh = 11;
-        if (isFilled) {
-          ctx.fillStyle = col;
-          ctx.fillRect(x - bw / 2, yBase - bh / 2, bw, bh);
-          ctx.fillStyle = '#fff';
-        } else {
-          ctx.fillStyle = cssVar('--bg-2');
-          ctx.globalAlpha = 0.92;
-          ctx.fillRect(x - bw / 2, yBase - bh / 2, bw, bh);
-          ctx.globalAlpha = 1;
-          ctx.strokeStyle = col;
-          ctx.lineWidth = 0.9;
-          ctx.strokeRect(x - bw / 2, yBase - bh / 2, bw, bh);
-          ctx.fillStyle = col;
-        }
+        ctx.fillStyle = cssVar('--bg-2');
+        ctx.globalAlpha = 0.92;
+        ctx.fillRect(x - bw / 2, yBase - bh / 2, bw, bh);
+        ctx.globalAlpha = 1;
+        ctx.strokeStyle = col;
+        ctx.lineWidth = 0.9;
+        ctx.strokeRect(x - bw / 2, yBase - bh / 2, bw, bh);
+        ctx.fillStyle = col;
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
-        ctx.fillText(tag, x, yBase + 0.5);
+        ctx.fillText(r.tag, x, yBase + 0.5);
         ctx.restore();
-      };
-
-      if (state.indicators.candlepat) {
-        const pats = detectCandlePatterns(arr);
-        for (const p of pats) {
-          const isHigh = p.dir !== 'bull';
-          const col = p.dir === 'bull' ? '#0891b2' : (p.dir === 'bear' ? '#d97706' : '#64748b');
-          placeTag(p.idx, isHigh, p.tag, col, true);
-        }
-      }
-      if (state.indicators.reversal) {
-        const revs = detectReversalCandles(arr);
-        for (const r of revs) {
-          const isHigh = r.dir !== 'bull';
-          const col = r.dir === 'bull' ? '#059669' : (r.dir === 'bear' ? '#e11d48' : '#7c3aed');
-          placeTag(r.idx, isHigh, r.tag, col, false);
-        }
       }
     }
 
@@ -3215,8 +3399,62 @@
       $$('[data-mrep]').forEach(b => b.addEventListener('click', () => {
         state.activeSetupReport = b.dataset.mrep;
         renderSmcEntryFilter();
+    renderReversalListCard();
       }));
     }
+  }
+
+
+  // ==================== DANH SÁCH NẾN ĐẢO CHIỀU (ƯU TIÊN HTF · ≥ M15) ====================
+  function renderReversalListCard() {
+    const body = $('#revListBody');
+    const cntEl = $('#revListCnt');
+    if (!body || !cntEl) return;
+    const tfOrder = ['1d', '4h', '2h', '1h', '45m', '15m'];
+    const rows = [];
+    for (const tf of tfOrder) {
+      const arr = state.candles[keyOf(state.sym, tf)] || [];
+      if (arr.length < 5) continue;
+      const revs = detectReversalCandles(arr);
+      const minIdx = Math.max(0, arr.length - 16);
+      const recent = revs.filter(r => r.idx >= minIdx).slice(-3).reverse();
+      for (const r of recent) {
+        const bar = arr[r.idx];
+        rows.push({
+          tf,
+          isHtf: tf === '1d' || tf === '4h' || tf === '2h',
+          dir: r.dir,
+          tag: r.tag,
+          name: r.name,
+          close: bar.c,
+          time: bar.t
+        });
+      }
+    }
+    $$('.rev-flt-btn').forEach(b => b.classList.toggle('active', b.dataset.revflt === state.revFilter));
+    const filtered = rows.filter(x => state.revFilter === 'all' ? true : x.dir === state.revFilter);
+    cntEl.textContent = String(filtered.length);
+    if (!filtered.length) {
+      body.innerHTML = '<div class="liq-tag" style="text-align:center;padding:8px">Chưa phát hiện nến đảo chiều mới (≥ M15).</div>';
+      return;
+    }
+    body.innerHTML = filtered.map(r => {
+      const dirTxt = r.dir === 'bull' ? 'TĂNG ▲' : (r.dir === 'bear' ? 'GIẢM ▼' : 'LƯỠNG LỰ');
+      const dirCls = r.dir === 'bull' ? 'up' : (r.dir === 'bear' ? 'down' : 'gold');
+      return `<div class="rev-row ${r.dir}" data-rev-tf="${r.tf}">
+        <div class="rev-top">
+          <span><span class="rev-tf ${r.isHtf ? 'htf' : ''}">${TF_LBL[r.tf]}</span><b>${r.name}</b> <small style="color:var(--text-3)">(${r.tag})</small></span>
+          <b class="${dirCls}">${dirTxt}</b>
+        </div>
+        <div class="rev-meta">
+          <span>🕒 ${fmtTimeUtc7(r.time)}</span>
+          <span>Đóng cửa: <b>${fmtP(r.close)}</b></span>
+        </div>
+      </div>`;
+    }).join('');
+    $$('#revListBody [data-rev-tf]').forEach(el => {
+      el.addEventListener('click', () => switchTf(el.dataset.revTf));
+    });
   }
 
   function renderSignalsPanel() {
@@ -3704,7 +3942,7 @@
 
       // 2. If enabled and no open order, scan signals and auto-open on VALID signal
       if (!bot.enabled) continue;
-      const tfs = [state.tf, '15m', '1h', '4h'].filter((v, i, a) => a.indexOf(v) === i);
+      const tfs = [state.tf, '15m', '1h', '4h'].filter((v, i, a) => a.indexOf(v) === i && isSignalTfAllowed(v));
       for (const tf of tfs) {
         const sig = evaluateSignal(sym, tf);
         if (!sig || sig.status !== 'valid') continue;
@@ -3912,6 +4150,7 @@
   }
 
   function runBotBacktestPast(botObj, sym, tf, days, startHr, endHr, riskPct = 1) {
+    if (!isSignalTfAllowed(tf)) { toast('Chỉ lọc & quét lệnh bot từ khung M15 trở lên'); return; }
     const arr = state.candles[keyOf(sym, tf)] || state.candles[keyOf(sym, '15m')] || state.candles[keyOf(sym, '1h')] || [];
     if (arr.length < 65) { toast('Chưa đủ nến lịch sử để quét cho ' + symMeta(sym).label); return; }
     const atrArr = calcATR(arr, 14);
@@ -4544,7 +4783,7 @@
       el.addEventListener('click', () => {
         const id = el.dataset.ind;
         state.indicators[id] = !state.indicators[id];
-        storage.set('t49_inds_v29', state.indicators);
+        storage.set('t49_inds_v30', state.indicators);
         renderIndModal();
         refreshUI();
       });
@@ -4610,6 +4849,7 @@
     state.entryFilterSide = b.dataset.fside;
     renderSmcEntryFilter();
   }));
+  $$('.rev-flt-btn').forEach(b => b.addEventListener('click', () => { state.revFilter = b.dataset.revflt; renderReversalListCard(); }));
   $$('.sh-flt-btn').forEach(b => b.addEventListener('click', () => {
     state.shFilter = b.dataset.shflt;
     renderSignalHistoryCard();
@@ -4653,6 +4893,7 @@
   if ($('#btnAddCustomBot')) $('#btnAddCustomBot').addEventListener('click', async () => {
     const sym = $('#nbSym').value;
     const tf = $('#nbTf').value;
+    if (!isSignalTfAllowed(tf)) { toast('Chỉ tạo bot từ khung M15 trở lên'); return; }
     const setup = ($('#nbSetup') && $('#nbSetup').value) || 'h4';
     const startHr = Math.max(0, Math.min(23, +$('#nbStartHr').value || 0));
     const endHr = Math.max(0, Math.min(23, +$('#nbEndHr').value || 23));
@@ -4750,10 +4991,10 @@
       state.indicators.bos = false;
       state.indicators.sweep = false;
       state.indicators.fibauto = false;
-      state.indicators.candlepat = false;
+      state.indicators.chartpat = false;
       state.indicators.reversal = false;
       state.indicators.dailybias = false;
-      storage.set('t49_inds_v29', state.indicators);
+      storage.set('t49_inds_v30', state.indicators);
     }
     saveDraws();
     refreshUI();
