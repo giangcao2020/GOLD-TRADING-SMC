@@ -5437,15 +5437,14 @@
         const conf = isLong
           ? (c.c > c.o && (body / rng >= 0.45 || c.c > p.h))
           : (c.c < c.o && (body / rng >= 0.45 || c.c < p.l));
-        const sideOk = isLong ? (c.c > e50 && p.c >= e50 * 0.998) : (c.c < e50 && p.c <= e50 * 1.002);
-        if (!(slopeOk && sideOk && rsiOk && conf && body / rng >= 0.42 && Math.abs(c.c - e20) <= a1 * 1.5)) continue;
+        if (!(slopeOk && rsiOk && conf && Math.abs(c.c - e20) <= a1 * 1.8)) continue;
         const entry = c.c;
         const slDist = Math.max(entry * 0.0025, Math.min(entry * (sym === 'PAXGUSDT' ? 0.04 : 0.08), a4 * 0.95));
         const sl = isLong ? entry - slDist : entry + slDist;
         const tp1 = isLong ? entry + slDist * 1.2 : entry - slDist * 1.2;
         const tp2 = isLong ? entry + slDist * 2.0 : entry - slDist * 2.0;
         const tp3 = isLong ? entry + slDist * 3.0 : entry - slDist * 3.0;
-        let hitTp1 = false, status = null, closeP = entry, closeT = c.t, closeR = '';
+        let hitTp1 = false, beShield = false, status = null, closeP = entry, closeT = c.t, closeR = '';
         const wk0 = utcWeekKey(c.t);
         for (let j = i + 1; j < Math.min(h1.length, i + 120); j++) {
           const b = h1[j];
@@ -5455,20 +5454,30 @@
             closeP = ep; closeT = b.t; status = (hitTp1 || d >= 0) ? 'win' : 'loss'; closeR = 'Cuối tuần';
             break;
           }
+          // V4.5: Thay vì siết entry, tối ưu quản lý lệnh:
+          //  - Đạt +0.85R tự kéo SL về Hoà vốn (BE) tránh bị đảo chiều dính -1R ở tuần sideway
+          //  - Đạt TP1 (1.2R) tự khoá lãi SL tại +0.35R khi gồng lên TP2 (2.0R)
+          const dynSl = isLong
+            ? (hitTp1 ? entry + slDist * 0.35 : (beShield ? entry : sl))
+            : (hitTp1 ? entry - slDist * 0.35 : (beShield ? entry : sl));
           if (isLong) {
-            if (!hitTp1 && b.h >= tp1) { hitTp1 = true; closeP = tp1; closeT = b.t; closeR = 'TP1 (BE)'; }
+            if (!beShield && b.h >= entry + slDist * 0.85) beShield = true;
+            if (!hitTp1 && b.h >= tp1) { hitTp1 = true; closeP = tp1; closeT = b.t; closeR = 'TP1 (+0.35R lock)'; }
             if (hitTp1 && b.h >= tp2) { closeP = tp2; closeT = b.t; closeR = 'TP2'; status = 'win'; break; }
-            if (b.l <= (hitTp1 ? entry : sl)) {
-              status = hitTp1 ? 'win' : 'loss';
-              if (!hitTp1) { closeP = sl; closeT = b.t; closeR = 'SL'; }
+            if (b.l <= dynSl) {
+              if (hitTp1) { closeP = dynSl; closeT = b.t; closeR = 'Khoá lãi +0.35R'; status = 'win'; }
+              else if (beShield) { closeP = entry; closeT = b.t; closeR = 'BE (0.85R)'; status = 'win'; }
+              else { closeP = sl; closeT = b.t; closeR = 'SL'; status = 'loss'; }
               break;
             }
           } else {
-            if (!hitTp1 && b.l <= tp1) { hitTp1 = true; closeP = tp1; closeT = b.t; closeR = 'TP1 (BE)'; }
+            if (!beShield && b.l <= entry - slDist * 0.85) beShield = true;
+            if (!hitTp1 && b.l <= tp1) { hitTp1 = true; closeP = tp1; closeT = b.t; closeR = 'TP1 (+0.35R lock)'; }
             if (hitTp1 && b.l <= tp2) { closeP = tp2; closeT = b.t; closeR = 'TP2'; status = 'win'; break; }
-            if (b.h >= (hitTp1 ? entry : sl)) {
-              status = hitTp1 ? 'win' : 'loss';
-              if (!hitTp1) { closeP = sl; closeT = b.t; closeR = 'SL'; }
+            if (b.h >= dynSl) {
+              if (hitTp1) { closeP = dynSl; closeT = b.t; closeR = 'Khoá lãi +0.35R'; status = 'win'; }
+              else if (beShield) { closeP = entry; closeT = b.t; closeR = 'BE (0.85R)'; status = 'win'; }
+              else { closeP = sl; closeT = b.t; closeR = 'SL'; status = 'loss'; }
               break;
             }
           }
