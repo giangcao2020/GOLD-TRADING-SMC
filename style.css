@@ -2223,3 +2223,13 @@ table.atr-tbl tr.atr-active td { background: var(--gold-soft); font-weight: 700;
 .wk-acc-tbl { width: 100%; border-collapse: collapse; font-size: 9px; }
 .wk-acc-tbl th { background: rgba(15,23,42,0.55); color: var(--text-2); padding: 4px 3px; text-align: center; white-space: nowrap; }
 .wk-acc-tbl td { padding: 3.5px 3px; text-align: center; border-top: 1px solid rgba(148,163,184,0.1); white-space: nowrap; }
+
+/* V4.3 polish: prevent bot header horizontal overflow */
+.bot-hd { flex-wrap: wrap; gap: 4px; }
+.bot-actions { flex-wrap: wrap; gap: 3px; }
+
+/* V4.4: Fix squished weekly accordion items + keep bot toggle pill on 1 line */
+#ptHistList { display: block !important; max-height: 420px; overflow-y: auto; }
+.wk-acc-item { display: block !important; flex-shrink: 0 !important; margin-bottom: 6px; width: 100%; }
+.wk-acc-hd { min-height: 32px; box-sizing: border-box; }
+.bot-toggle { white-space: nowrap !important; flex-shrink: 0 !important; }

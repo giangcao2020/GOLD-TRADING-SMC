@@ -4505,18 +4505,26 @@
     const stillActive = list
       .filter(x => x.status === 'pending' || x.status === 'open')
       .sort((a, b) => (b.time || 0) - (a.time || 0)); // Mới nhất trước
-    // Rule 1: Trong cùng khung giờ (<= 90 phút) không tồn tại cả BUY & SELL -> giữ setup MỚI NHẤT, còn lại chuyển Huỷ
+    // Rule 1 (V4.4): Trên CÙNG 1 cặp tiền KHÔNG bao giờ mở song song cả BUY & SELL (ưu tiên M15 > H1 > M5, cùng khung giữ lệnh mới nhất)
+    const _tfPrio = (t) => t === '15m' ? 3 : (t === '1h' ? 2 : (t === '5m' ? 1 : 0));
     for (let i = 0; i < stillActive.length; i++) {
       const a = stillActive[i];
       if (a.status !== 'pending' && a.status !== 'open') continue;
       for (let j = i + 1; j < stillActive.length; j++) {
         const b = stillActive[j];
         if (b.status !== 'pending' && b.status !== 'open') continue;
-        if (a.sym !== b.sym) continue;
-        const dt = Math.abs((a.time || 0) - (b.time || 0));
-        if (dt <= 90 * 60 * 1000 && a.side !== b.side) {
+        if (a.sym !== b.sym || a.side === b.side) continue;
+        const pa = _tfPrio(a.tf), pb = _tfPrio(b.tf);
+        if (pb > pa) {
+          a.status = 'expired';
+          a.cancelReason = `Ngược hướng ${TF_LBL[b.tf] || b.tf} (ưu tiên ${TF_LBL[b.tf] || b.tf})`;
+          changed = true;
+          break;
+        } else {
           b.status = 'expired';
-          b.cancelReason = 'Cùng khung giờ ngược hướng (giữ lệnh mới nhất)';
+          b.cancelReason = pa > pb
+            ? `Ngược hướng ${TF_LBL[a.tf] || a.tf} (ưu tiên ${TF_LBL[a.tf] || a.tf})`
+            : 'Ngược hướng (giữ lệnh mới nhất)';
           changed = true;
         }
       }
@@ -4544,7 +4552,7 @@
         if (m5.tf !== '5m') continue;
         if (m5.sym !== m15.sym || m5.side === m15.side) continue;
         const dt = Math.abs((m15.time || 0) - (m5.time || 0));
-        if (dt <= 4 * 3600 * 1000 && (m5.status === 'pending' || m5.status === 'open')) {
+        if (m5.status === 'pending' || m5.status === 'open') {
           m5.status = 'expired';
           m5.cancelReason = 'Ngược hướng M15 (ưu tiên M15)';
           changed = true;
@@ -5157,7 +5165,7 @@
           <span>🏁 Đóng: ${s.closeTime ? fmtTimeUtc7(s.closeTime) : '—'}${s.closePrice != null ? ' @ ' + fmtP(s.closePrice, s.sym) : ''}${s.closeReason ? `<span class="sh-exit-tag ${(s.priceDelta || 0) >= 0 ? 'ok' : ''}">${s.closeReason}</span>` : ''}</span>
           <b class="${(s.priceDelta || 0) >= 0 ? 'up' : 'down'}">${s.priceDelta != null ? ((s.priceDelta >= 0 ? '+' : '') + fmtP(s.priceDelta, s.sym) + ' giá') : ''}</b>
         </div>` : ''}
-        ${(s.status === 'open' || s.status === 'pending') ? `<div class="sh-cancel-hint">⚠ Huỷ lệnh chờ khi: ${s.cancelCond || (s.side === 'long' ? `phá SL ${fmtP(s.sl, s.sym)} · chạm TP1 trước Entry · CHoCH Giảm` : `phá SL ${fmtP(s.sl, s.sym)} · chạm TP1 trước Entry · CHoCH Tăng`)}</div>` : (s.cancelReason ? `<div class="sh-cancel-hint">ℹ Lý do huỷ: ${s.cancelReason}</div>` : '')}
+        ${(s.status === 'pending') ? `<div class="sh-cancel-hint">⚠ Huỷ lệnh chờ khi: ${s.cancelCond || (s.side === 'long' ? `phá SL ${fmtP(s.sl, s.sym)} · chạm TP1 trước Entry · CHoCH Giảm` : `phá SL ${fmtP(s.sl, s.sym)} · chạm TP1 trước Entry · CHoCH Tăng`)}</div>` : (s.cancelReason ? `<div class="sh-cancel-hint">ℹ Lý do huỷ: ${s.cancelReason}</div>` : '')}
       </div>`;
     }).join('');
   }
@@ -5186,7 +5194,7 @@
     if (bot.hist.length > 500) bot.hist.pop();
     bot.open = null;
     saveAutoBots();
-    toast(`🤖 Bot ${symMeta(sym).label} ${reasonTag}: ${pnl >= 0 ? '+' : ''}$${pnl.toFixed(2)}`);
+    toast(`🤖 Bot ${symMeta(sym).label} ${reasonTag}: ${pnl >= 0 ? '+$' : '-$'}${Math.abs(pnl).toFixed(2)}`);
   }
 
   function runAutoBots() {
@@ -5429,7 +5437,8 @@
         const conf = isLong
           ? (c.c > c.o && (body / rng >= 0.45 || c.c > p.h))
           : (c.c < c.o && (body / rng >= 0.45 || c.c < p.l));
-        if (!(slopeOk && rsiOk && conf && Math.abs(c.c - e20) <= a1 * 1.8)) continue;
+        const sideOk = isLong ? (c.c > e50 && p.c >= e50 * 0.998) : (c.c < e50 && p.c <= e50 * 1.002);
+        if (!(slopeOk && sideOk && rsiOk && conf && body / rng >= 0.42 && Math.abs(c.c - e20) <= a1 * 1.5)) continue;
         const entry = c.c;
         const slDist = Math.max(entry * 0.0025, Math.min(entry * (sym === 'PAXGUSDT' ? 0.04 : 0.08), a4 * 0.95));
         const sl = isLong ? entry - slDist : entry + slDist;
@@ -5981,7 +5990,7 @@
     if (state.paper.hist.length > 500) state.paper.hist.pop();
     storage.set('t49_paper', state.paper);
     renderPaper();
-    toast(`Đã đóng lệnh: ${pnl >= 0 ? '+' : ''}$${pnl.toFixed(2)}`);
+    toast(`Đã đóng lệnh: ${pnl >= 0 ? '+$' : '-$'}${Math.abs(pnl).toFixed(2)}`);
   }
 
   function renderPaperAllSummary() {
@@ -6042,7 +6051,7 @@
       return `<div class="pos-item">
         <div style="display:flex;justify-content:space-between;align-items:center">
           <b><span class="bot-open-badge">TAY</span><span class="${o.side === 'long' ? 'up' : 'down'}">${o.side.toUpperCase()}</span> ${symMeta(o.sym).label} ${o.lot ? `<small style="color:var(--gold)">(${o.lot.toFixed(2)} lot)</small>` : ''}</b>
-          <b class="${pnl >= 0 ? 'up' : 'down'} mono">${pnl >= 0 ? '+' : ''}$${pnl.toFixed(2)}</b>
+          <b class="${pnl >= 0 ? 'up' : 'down'} mono">${pnl >= 0 ? '+$' : '-$'}${Math.abs(pnl).toFixed(2)}</b>
         </div>
         <div style="color:var(--text-3);font-size:11px">Entry ${fmtP(o.entry, o.sym)} · SL ${fmtP(o.sl, o.sym)} ${o.tp ? `· TP ${fmtP(o.tp, o.sym)}` : ''}</div>
         <div style="color:var(--text-3);font-size:10px">🕒 Vào lệnh: ${fmtTimeUtc7(o.time)}</div>
@@ -6055,7 +6064,7 @@
       return `<div class="pos-item">
         <div style="display:flex;justify-content:space-between;align-items:center">
           <b><span class="bot-open-badge">BOT</span><span class="${o.side === 'long' ? 'up' : 'down'}">${o.side.toUpperCase()}</span> ${symMeta(o.sym).label} · ${TF_LBL[o.tf] || o.tf}</b>
-          <b class="${pnl >= 0 ? 'up' : 'down'} mono">${pnl >= 0 ? '+' : ''}$${pnl.toFixed(2)}</b>
+          <b class="${pnl >= 0 ? 'up' : 'down'} mono">${pnl >= 0 ? '+$' : '-$'}${Math.abs(pnl).toFixed(2)}</b>
         </div>
         <div style="color:var(--text-3);font-size:11px">Entry ${fmtP(o.entry, o.sym)} · SL ${fmtP(o.sl, o.sym)} · TP ${fmtP(o.tp1, o.sym)}</div>
         <div style="color:var(--text-3);font-size:10px">🕒 Vào lệnh: ${fmtTimeUtc7(o.openTime || o.barT)}</div>
