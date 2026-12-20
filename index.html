@@ -3,8 +3,8 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-<title>XAUUSD SMC PRO V2.0 — Khóa CHoCH ngược · ATR Đa khung</title>
-<link rel="stylesheet" href="style.css?v=48" />
+<title>XAUUSD SMC PRO V2.1 — Tổng hợp TP1/2/3 · ATR H2/H4</title>
+<link rel="stylesheet" href="style.css?v=49" />
 </head>
 <body>
 <div id="app" class="hide-draw-bar">
@@ -12,7 +12,7 @@
   <header class="topbar">
     <div class="brand">
       <div class="brand-badge">49</div>
-      <span>XAUUSD SMC PRO</span><span style="font-size:9.5px;font-weight:700;color:var(--gold);background:var(--gold-soft);padding:1px 5px;border-radius:4px">V2.0</span>
+      <span>XAUUSD SMC PRO</span><span style="font-size:9.5px;font-weight:700;color:var(--gold);background:var(--gold-soft);padding:1px 5px;border-radius:4px">V2.1</span>
     </div>
     <div class="sep"></div>
 
@@ -394,6 +394,19 @@
 
       <!-- TAB 4: PAPER TRADING -->
       <section class="side-pane" id="pane-paper">
+        <div class="card" id="paperAllSummaryCard">
+          <div class="card-hd">
+            <span>📊 Tổng hợp Giả lập (Toàn bộ danh sách)</span>
+            <span id="ptAllWrBadge" class="acc-pill">--%</span>
+          </div>
+          <div class="setup-report-tabs" style="margin-bottom:6px">
+            <button class="pt-all-setup-btn active" data-ptsetup="all">Tất cả (H2+H4)</button>
+            <button class="pt-all-setup-btn" data-ptsetup="h1">H2 (ATR H2)</button>
+            <button class="pt-all-setup-btn" data-ptsetup="h4">H4 (ATR H4)</button>
+          </div>
+          <div id="paperAllSummaryBody"></div>
+          <div style="font-size:9.8px;color:var(--text-3);margin-top:5px">Cơ chế: <b>Chạm TP1 tự động kéo SL về Entry (BE)</b> để gồng TP2/TP3 không rủi ro.</div>
+        </div>
         <div id="autoBotsWrap" style="display:flex;flex-direction:column;gap:8px"></div>
 
         <div class="card" id="botScheduleCard">
@@ -671,6 +684,6 @@
 
 <div id="toast"></div>
 
-<script src="app.js?v=48"></script>
+<script src="app.js?v=49"></script>
 </body>
 </html>

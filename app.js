@@ -100,6 +100,7 @@
     shFilter: 'all',
     revFilter: 'all',
     sigTf: null,
+    ptAllSetup: 'all',
     shSym: 'PAXGUSDT',
     customBots: storage.get('t49_custom_bots_v30', []),
     sigFilter: 'all',
@@ -2003,9 +2004,10 @@
 
     // Áp dụng ATR thực tế theo từng khung + sàn % giá + sàn điểm tối thiểu cho XAUUSD
     const _symForAtr = opts.sym || state.sym;
-    const _atrInfo = getAtrForTf(_symForAtr, tf, 14);
+    const _atrTf = opts.atrTf || tf;
+    const _atrInfo = getAtrForTf(_symForAtr, _atrTf, 14);
     const _effAtr = Math.max(safeAtr, _atrInfo.atr || 0);
-    const minDist = Math.max(_effAtr * 2.2, _atrInfo.minSl || entry * (TF_MIN_SL_PCT[tf] || 0.003));
+    const minDist = Math.max(_effAtr * 2.2, _atrInfo.minSl || entry * (TF_MIN_SL_PCT[_atrTf] || 0.003));
     const rawDist = isLong ? (entry - rawSl) : (rawSl - entry);
     const slDist = Math.max(minDist, rawDist > 0 ? rawDist : minDist);
     const sl = isLong ? entry - slDist : entry + slDist;
@@ -2278,8 +2280,11 @@
       reason = `Chưa đủ hội tụ SMC (${score}/7) — tiếp tục quan sát.`;
     }
 
+    const sigGrade = (score >= 6 && htfOk && confirmOk && !oppositeChoch && rr2 >= 2.5) ? 'A+'
+                   : ((score >= 5 && htfOk && !oppositeChoch) ? 'A'
+                   : ((score >= 4 && !oppositeChoch) ? 'B' : 'C'));
     return {
-      sym, tf, htfKey, side, status, statusLbl, score, totalChecks: 7, checks, reason, entryType,
+      sym, tf, htfKey, side, status, statusLbl, grade: sigGrade, score, totalChecks: 7, checks, reason, entryType,
       entry, sl, tp1, tp2, tp3, tp1Label, tp2Label, tp3Label, sideLiq, htfLow, htfHigh, fib05, rr1, rr2, rr3, atr, rsi, e20, e50,
       mtf, mtfSummary, liq, structInfo, sweepInfo, ltfObRx, matchOb,
       accuracyPct: Math.min(96, Math.max(12, Math.round((score / 7) * 72 + (htfOk ? 10 : 0) + (zoneOk ? 8 : 0) + (ltfObRx.ok ? 6 : 0)))),
@@ -3318,6 +3323,7 @@
     renderWatchlist();
     renderSignalsPanel();
     runAutoBots();
+    renderPaperAllSummary();
     renderPaper();
     renderAutoBots();
     renderSignalHistoryCard();
@@ -3646,7 +3652,7 @@
             <div style="font-weight:800;font-size:13.5px">${symMeta().label} · ${TF_LBL[activeSigTf]}</div>
             <div style="font-size:11px;color:var(--text-2)">${sig.side === 'long' ? 'Ưu tiên MUA (Long)' : 'Ưu tiên BÁN (Short)'} · ${sig.mtfSummary}</div>
           </div>
-          <span class="v-badge ${badgeCls}">${sig.statusLbl} ${sig.score}/7</span>
+          <span class="v-badge ${badgeCls}">${sig.statusLbl} ${sig.score}/7 · ${sig.grade || 'B'}</span>
         </div>
         ${sigTfBarHtml}
         <div class="sig-tf-status">
@@ -3820,7 +3826,8 @@
   // ==================== SIGNAL HISTORY (100 GẦN NHẤT) ====================
   function buildRecentSignalHistoryForSym(sym, limit = 100, setup = 'h4') {
     const items = [];
-    const tfs = setup === 'h1' ? ['15m', '45m', '2h'] : ['15m', '4h', '1d'];
+    const tfs = setup === 'h1' ? ['15m'] : ['15m']; // Setup H2 & H4 đều vào lệnh từ M15
+    const setupAtrTf = setup === 'h1' ? '2h' : '4h'; // Setup H2 dùng ATR H2, Setup H4 dùng ATR H4
     // 1. Live logged signals for this specific symbol & setup
     for (const s of (state.sigHistory || [])) {
       if (s.sym === sym && (!s.setup || s.setup === setup)) items.push({ ...s });
@@ -3901,34 +3908,46 @@
           const hLook = arr.slice(Math.max(0, i - 36), i + 1);
           const hSwH = hLook.length ? Math.max(...hLook.map(b => b.h)) : entry;
           const hSwL = hLook.length ? Math.min(...hLook.map(b => b.l)) : entry;
-          const smartH = computeSmartSlTp(isLong, entry, atr, nearFvg, nearOb, histPools, tf, tf, hSwH, hSwL, { sym, allFvgs: detectFVGs(arr.slice(Math.max(0, i - 60), i + 1)), allObs: detectOBs(arr.slice(Math.max(0, i - 60), i + 1), 1.05, 6), swingHigh: hSwH, swingLow: hSwL });
+          const atrForSetup = getAtrForTf(sym, setupAtrTf, 14).atr || atr;
+          const smartH = computeSmartSlTp(isLong, entry, atrForSetup, nearFvg, nearOb, histPools, tf, setupAtrTf, hSwH, hSwL, { sym, atrTf: setupAtrTf, allFvgs: detectFVGs(arr.slice(Math.max(0, i - 60), i + 1)), allObs: detectOBs(arr.slice(Math.max(0, i - 60), i + 1), 1.05, 6), swingHigh: hSwH, swingLow: hSwL });
           const sl = smartH.sl;
           const slDist = smartH.slDist;
           const tp1 = smartH.tp1;
+          const tp2 = smartH.tp2;
+          const tp3 = smartH.tp3;
           const rr = smartH.rr1;
-          const beTrigger = isLong ? entry + slDist * 0.85 : entry - slDist * 0.85;
           let activeSl = sl;
           let beMoved = false;
+          let hitTp1 = false, hitTp2 = false, hitTp3 = false;
 
           const entryDay = utc7DayKey(c.t);
           const enforceSameDay = (tf !== '1d' && tf !== '1w' && tf !== '1M');
           let status = 'open';
-          const endScan = Math.min(arr.length - 1, i + 64);
+          const endScan = Math.min(arr.length - 1, i + 96);
           for (let j = i + 1; j <= endScan; j++) {
-            if (enforceSameDay && utc7DayKey(arr[j].t) !== entryDay) {
-              status = 'expired'; // Qua ngày UTC+7 -> tự động huỷ setup
+            if (enforceSameDay && !hitTp1 && utc7DayKey(arr[j].t) !== entryDay) {
+              status = 'expired'; // Qua ngày chưa đạt TP1 -> tự động huỷ
               break;
             }
             if (isLong) {
-              if (arr[j].l <= activeSl) { status = beMoved ? 'be' : 'loss'; break; }
-              if (arr[j].h >= tp1) { status = 'win'; break; }
-              if (!beMoved && arr[j].h >= beTrigger) { beMoved = true; activeSl = entry; }
+              if (!hitTp1 && arr[j].h >= tp1) { hitTp1 = true; beMoved = true; activeSl = entry; }
+              if (hitTp1 && !hitTp2 && arr[j].h >= tp2) { hitTp2 = true; }
+              if (hitTp2 && !hitTp3 && arr[j].h >= tp3) { hitTp3 = true; status = 'win'; break; }
+              if (arr[j].l <= activeSl) {
+                status = hitTp1 ? 'win' : 'loss';
+                break;
+              }
             } else {
-              if (arr[j].h >= activeSl) { status = beMoved ? 'be' : 'loss'; break; }
-              if (arr[j].l <= tp1) { status = 'win'; break; }
-              if (!beMoved && arr[j].l <= beTrigger) { beMoved = true; activeSl = entry; }
+              if (!hitTp1 && arr[j].l <= tp1) { hitTp1 = true; beMoved = true; activeSl = entry; }
+              if (hitTp1 && !hitTp2 && arr[j].l <= tp2) { hitTp2 = true; }
+              if (hitTp2 && !hitTp3 && arr[j].l <= tp3) { hitTp3 = true; status = 'win'; break; }
+              if (arr[j].h >= activeSl) {
+                status = hitTp1 ? 'win' : 'loss';
+                break;
+              }
             }
           }
+          if (status === 'open' && hitTp1) status = 'win';
           if (status === 'open' && enforceSameDay && entryDay !== todayKey) {
             status = 'expired';
           }
@@ -3937,15 +3956,19 @@
             tfHasOpen = true;
           }
           lastEntryIdx = i;
+          const tpReachedPct = hitTp3 ? 100 : (hitTp2 ? 67 : (hitTp1 ? 33 : 0));
+          const achievedR = hitTp3 ? smartH.rr3 : (hitTp2 ? smartH.rr2 : (hitTp1 ? smartH.rr1 : (status === 'loss' ? -1.0 : 0)));
           const sess = getSessionNameUtc7(c.t);
           const grade = (nearFvg && nearOb && sweepLike && rr >= 1.5) ? 'A+' : ((nearFvg || nearOb) && rr >= 1.5 ? 'A' : 'B');
           items.push({
-            id: `bt_${sym}_${tf}_${c.t}`,
-            sym, tf, setup,
+            id: `bt_${sym}_${setup}_${tf}_${c.t}`,
+            sym, tf, setup, atrTf: setupAtrTf,
             side: isLong ? 'long' : 'short',
-            entry, sl, tp1,
-            tpLabel: `${isLong ? 'BSL' : 'SSL'} (${TF_LBL[tf]})`,
-            rr,
+            entry, sl, tp1, tp2, tp3,
+            hitTp1, hitTp2, hitTp3, beMoved, tpReachedPct,
+            tpLabel: `${isLong ? 'BSL' : 'SSL'} (ATR ${TF_LBL[setupAtrTf]})`,
+            rr: achievedR || rr,
+            rr1: smartH.rr1, rr2: smartH.rr2, rr3: smartH.rr3,
             status,
             session: sess,
             grade,
@@ -4009,6 +4032,21 @@
     if (changed) storage.set('t49_sig_hist_v40', state.sigHistory);
   }
 
+  function calcTpRates(list) {
+    const resolved = (list || []).filter(x => x.status === 'win' || x.status === 'loss');
+    const n = resolved.length;
+    const t1 = resolved.filter(x => x.hitTp1 || x.status === 'win').length;
+    const t2 = resolved.filter(x => x.hitTp2).length;
+    const t3 = resolved.filter(x => x.hitTp3).length;
+    const be = resolved.filter(x => x.hitTp1 && x.beMoved && !x.hitTp2).length;
+    return {
+      n, t1, t2, t3, be,
+      p1: n ? Math.round((t1 / n) * 100) : 0,
+      p2: n ? Math.round((t2 / n) * 100) : 0,
+      p3: n ? Math.round((t3 / n) * 100) : 0
+    };
+  }
+
   function renderSignalHistoryCard() {
     const listBox = $('#shList');
     const sumBox = $('#shSummary');
@@ -4043,6 +4081,8 @@
     badge.className = `acc-pill ${wr >= 60 ? 'high' : (wr >= 45 ? 'mid' : 'low')}`;
     badge.textContent = closed > 0 ? `${symMeta(state.shSym).label} ${wr}% WR` : '--% WR';
 
+    const tpr = calcTpRates(all);
+    const atrUseLbl = state.shSetup === 'h1' ? 'ATR H2' : 'ATR H4';
     sumBox.innerHTML = `
       <div class="sh-stats">
         <div class="sh-stat"><span>Tổng</span><b>${all.length}</b></div>
@@ -4050,6 +4090,12 @@
         <div class="sh-stat"><span>LOSS</span><b class="down">${losses}</b></div>
         <div class="sh-stat"><span>Winrate</span><b class="gold">${closed > 0 ? wr + '%' : '—'}</b></div>
       </div>
+      <div class="tp-rates-row">
+        <div class="tp-rate-box"><span>Đạt TP1 (SL→BE)</span><b class="up">${tpr.p1}%</b><small>${tpr.t1}/${tpr.n}</small></div>
+        <div class="tp-rate-box"><span>Đạt TP2</span><b class="gold">${tpr.p2}%</b><small>${tpr.t2}/${tpr.n}</small></div>
+        <div class="tp-rate-box"><span>Đạt TP3</span><b style="color:#0ea5e9">${tpr.p3}%</b><small>${tpr.t3}/${tpr.n}</small></div>
+      </div>
+      <div style="font-size:9.3px;color:var(--text-3);margin-bottom:4px">Vào lệnh: <b>M15</b> · Biên độ SL/TP theo <b>${atrUseLbl}</b></div>
       <div class="acc-meter"><i style="width:${wr}%;background:${wr >= 55 ? 'var(--up)' : (wr >= 45 ? 'var(--gold)' : 'var(--down)')}"></i></div>
     `;
 
@@ -4061,6 +4107,17 @@
     }
     listBox.innerHTML = flt.map(s => {
       const resLbl = s.status === 'win' ? `WIN +${(s.rr || 1.3).toFixed(1)}R` : (s.status === 'loss' ? 'LOSS -1.0R' : (s.status === 'be' ? 'HOÀ VỐN (BE)' : (s.status === 'expired' ? 'HUỶ QUA NGÀY' : 'ĐANG MỞ')));
+      const tp1H = Boolean(s.hitTp1 || s.status === 'win');
+      const tp2H = Boolean(s.hitTp2);
+      const tp3H = Boolean(s.hitTp3);
+      const tpPct = s.tpReachedPct != null ? s.tpReachedPct : (tp3H ? 100 : (tp2H ? 67 : (tp1H ? 33 : 0)));
+      const tpBadges = `<div class="tp-badges">
+        <span class="tp-b ${tp1H ? 'hit' : ''}">TP1 ${tp1H ? '✓' : '×'}</span>
+        <span class="tp-b ${tp2H ? 'hit' : ''}">TP2 ${tp2H ? '✓' : '×'}</span>
+        <span class="tp-b ${tp3H ? 'hit' : ''}">TP3 ${tp3H ? '✓' : '×'}</span>
+        ${tp1H && !tp3H ? '<span class="tp-b be">SL→BE</span>' : ''}
+        <span class="tp-b ${tpPct > 0 ? 'hit' : ''}">${tpPct}% mục tiêu</span>
+      </div>`;
       return `<div class="sh-row ${s.status}">
         <div class="sh-top">
           <b>${symMeta(s.sym).label} · ${TF_LBL[s.tf]} <span class="${s.side === 'long' ? 'up' : 'down'}">${s.side === 'long' ? 'BUY' : 'SELL'}</span>${s.grade ? `<span class="grade-badge ${s.grade === 'A+' ? 'ap' : (s.grade === 'A' ? 'a' : 'b')}">${s.grade}</span>` : ''}${s.session ? `<span class="sess-tag">${s.session}</span>` : ''}</b>
@@ -4068,11 +4125,12 @@
         </div>
         <div class="sh-meta">
           <span>E ${fmtP(s.entry, s.sym)} · SL ${fmtP(s.sl, s.sym)}</span>
-          <span>TP ${fmtP(s.tp1, s.sym)}</span>
+          <span>TP1 ${fmtP(s.tp1, s.sym)}</span>
         </div>
+        ${tpBadges}
         <div class="sh-meta" style="margin-top:2px;color:var(--text-3);font-size:9.8px">
           <span>🕒 Vào lệnh: ${fmtTimeUtc7(s.time)}</span>
-          <span>${s.source === 'live' ? 'Live' : 'Lịch sử'}</span>
+          <span>${s.atrTf ? 'ATR ' + TF_LBL[s.atrTf] : (s.source === 'live' ? 'Live' : 'Lịch sử')}</span>
         </div>
       </div>`;
     }).join('');
@@ -4423,32 +4481,48 @@
       const bLook = arr.slice(Math.max(0, i - 36), i + 1);
       const bSwH = bLook.length ? Math.max(...bLook.map(b => b.h)) : entry;
       const bSwL = bLook.length ? Math.min(...bLook.map(b => b.l)) : entry;
-      const smartB = computeSmartSlTp(isLong, entry, atr, nearFvg, nearOb, botPools, tf, tf, bSwH, bSwL, { sym, allFvgs: detectFVGs(arr.slice(Math.max(0, i - 60), i + 1)), allObs: detectOBs(arr.slice(Math.max(0, i - 60), i + 1), 1.05, 6), swingHigh: bSwH, swingLow: bSwL });
+      const _botSetup = botObj.setup || 'h4';
+      const _botAtrTf = _botSetup === 'h1' ? '2h' : '4h';
+      const _botAtr = getAtrForTf(sym, _botAtrTf, 14).atr || atr;
+      const smartB = computeSmartSlTp(isLong, entry, _botAtr, nearFvg, nearOb, botPools, tf, _botAtrTf, bSwH, bSwL, { sym, atrTf: _botAtrTf, allFvgs: detectFVGs(arr.slice(Math.max(0, i - 60), i + 1)), allObs: detectOBs(arr.slice(Math.max(0, i - 60), i + 1), 1.05, 6), swingHigh: bSwH, swingLow: bSwL });
       const slDist = smartB.slDist;
       const sl = smartB.sl;
       const tp1 = smartB.tp1;
-      const beTrigger = isLong ? entry + slDist * 0.85 : entry - slDist * 0.85;
+      const tp2 = smartB.tp2;
+      const tp3 = smartB.tp3;
       let activeSl = sl;
       let beMoved = false;
+      let hitTp1 = false, hitTp2 = false, hitTp3 = false;
 
       const entryDay = utc7DayKey(c.t);
       const enforceSameDay = (tf !== '1d' && tf !== '1w' && tf !== '1M');
       let closeP = null, reason = '', closeIdx = i + 8;
-      for (let j = i + 1; j <= Math.min(arr.length - 1, i + 64); j++) {
-        if (enforceSameDay && utc7DayKey(arr[j].t) !== entryDay) {
-          // Qua ngày UTC+7 -> huỷ setup (không giữ qua đêm)
+      for (let j = i + 1; j <= Math.min(arr.length - 1, i + 96); j++) {
+        if (enforceSameDay && !hitTp1 && utc7DayKey(arr[j].t) !== entryDay) {
           closeIdx = j;
           closeP = null;
           break;
         }
         if (isLong) {
-          if (arr[j].l <= activeSl) { closeP = activeSl; reason = beMoved ? 'HOÀ VỐN (BE)' : 'SL'; closeIdx = j; break; }
-          if (arr[j].h >= tp1) { closeP = tp1; reason = 'TP1 BSL'; closeIdx = j; break; }
-          if (!beMoved && arr[j].h >= beTrigger) { beMoved = true; activeSl = entry; }
+          if (!hitTp1 && arr[j].h >= tp1) { hitTp1 = true; beMoved = true; activeSl = entry; }
+          if (hitTp1 && !hitTp2 && arr[j].h >= tp2) { hitTp2 = true; }
+          if (hitTp2 && !hitTp3 && arr[j].h >= tp3) { hitTp3 = true; closeP = tp3; reason = 'TP3'; closeIdx = j; break; }
+          if (arr[j].l <= activeSl) {
+            closeP = hitTp3 ? tp3 : (hitTp2 ? tp2 : (hitTp1 ? tp1 : activeSl));
+            reason = hitTp2 ? 'TP2 (BE)' : (hitTp1 ? 'TP1 (BE)' : 'SL');
+            closeIdx = j;
+            break;
+          }
         } else {
-          if (arr[j].h >= activeSl) { closeP = activeSl; reason = beMoved ? 'HOÀ VỐN (BE)' : 'SL'; closeIdx = j; break; }
-          if (arr[j].l <= tp1) { closeP = tp1; reason = 'TP1 SSL'; closeIdx = j; break; }
-          if (!beMoved && arr[j].l <= beTrigger) { beMoved = true; activeSl = entry; }
+          if (!hitTp1 && arr[j].l <= tp1) { hitTp1 = true; beMoved = true; activeSl = entry; }
+          if (hitTp1 && !hitTp2 && arr[j].l <= tp2) { hitTp2 = true; }
+          if (hitTp2 && !hitTp3 && arr[j].l <= tp3) { hitTp3 = true; closeP = tp3; reason = 'TP3'; closeIdx = j; break; }
+          if (arr[j].h >= activeSl) {
+            closeP = hitTp3 ? tp3 : (hitTp2 ? tp2 : (hitTp1 ? tp1 : activeSl));
+            reason = hitTp2 ? 'TP2 (BE)' : (hitTp1 ? 'TP1 (BE)' : 'SL');
+            closeIdx = j;
+            break;
+          }
         }
       }
       if (closeP == null) { nextFreeIdx = Math.max(closeIdx, i + 4); continue; }
@@ -4508,6 +4582,50 @@
     storage.set('t49_paper', state.paper);
     renderPaper();
     toast(`Đã đóng lệnh: ${pnl >= 0 ? '+' : ''}$${pnl.toFixed(2)}`);
+  }
+
+  function renderPaperAllSummary() {
+    const body = $('#paperAllSummaryBody');
+    const badge = $('#ptAllWrBadge');
+    if (!body || !badge) return;
+    $$('.pt-all-setup-btn').forEach(b => b.classList.toggle('active', b.dataset.ptsetup === state.ptAllSetup));
+    const setups = state.ptAllSetup === 'all' ? ['h1', 'h4'] : [state.ptAllSetup];
+    const perSym = [];
+    let combined = [];
+    for (const s of SYMBOLS) {
+      let arrS = [];
+      for (const stp of setups) arrS = arrS.concat(buildRecentSignalHistoryForSym(s.id, 100, stp));
+      const w = arrS.filter(x => x.status === 'win').length;
+      const l = arrS.filter(x => x.status === 'loss').length;
+      const cl = w + l;
+      const tpr = calcTpRates(arrS);
+      perSym.push({ sym: s.id, label: s.label, total: arrS.length, w, l, cl, wr: cl ? Math.round((w / cl) * 100) : 0, tpr });
+      combined = combined.concat(arrS);
+    }
+    const totW = combined.filter(x => x.status === 'win').length;
+    const totL = combined.filter(x => x.status === 'loss').length;
+    const totCl = totW + totL;
+    const totWr = totCl ? Math.round((totW / totCl) * 100) : 0;
+    const allTp = calcTpRates(combined);
+    badge.className = `acc-pill ${totWr >= 60 ? 'high' : (totWr >= 45 ? 'mid' : 'low')}`;
+    badge.textContent = totCl ? `${totWr}% WR` : '--%';
+    body.innerHTML = `
+      <div class="sh-stats">
+        <div class="sh-stat"><span>Tổng lệnh</span><b>${combined.length}</b></div>
+        <div class="sh-stat"><span>WIN</span><b class="up">${totW}</b></div>
+        <div class="sh-stat"><span>LOSS</span><b class="down">${totL}</b></div>
+        <div class="sh-stat"><span>Winrate</span><b class="gold">${totCl ? totWr + '%' : '—'}</b></div>
+      </div>
+      <div class="tp-rates-row">
+        <div class="tp-rate-box"><span>Đạt TP1 (SL→BE)</span><b class="up">${allTp.p1}%</b><small>${allTp.t1}/${allTp.n}</small></div>
+        <div class="tp-rate-box"><span>Đạt TP2</span><b class="gold">${allTp.p2}%</b><small>${allTp.t2}/${allTp.n}</small></div>
+        <div class="tp-rate-box"><span>Đạt TP3</span><b style="color:#0ea5e9">${allTp.p3}%</b><small>${allTp.t3}/${allTp.n}</small></div>
+      </div>
+      ${perSym.map(r => `<div class="pt-all-sym-row">
+        <b>${r.label} <small style="color:var(--text-3)">(${r.w}/${r.cl})</small></b>
+        <span>TP1 <b class="up">${r.tpr.p1}%</b> · TP2 <b class="gold">${r.tpr.p2}%</b> · TP3 <b style="color:#0ea5e9">${r.tpr.p3}%</b></span>
+      </div>`).join('')}
+    `;
   }
 
   function renderPaper() {
@@ -5054,6 +5172,7 @@
     renderSmcEntryFilter();
   }));
   $$('.rev-flt-btn').forEach(b => b.addEventListener('click', () => { state.revFilter = b.dataset.revflt; renderReversalListCard(); }));
+  $$('.pt-all-setup-btn').forEach(b => b.addEventListener('click', () => { state.ptAllSetup = b.dataset.ptsetup; renderPaperAllSummary(); }));
   $$('.sh-flt-btn').forEach(b => b.addEventListener('click', () => {
     state.shFilter = b.dataset.shflt;
     renderSignalHistoryCard();

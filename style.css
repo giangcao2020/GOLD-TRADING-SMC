@@ -2073,3 +2073,64 @@ table.atr-tbl td {
 }
 table.atr-tbl tr:last-child td { border-bottom: none; }
 table.atr-tbl tr.atr-active td { background: var(--gold-soft); font-weight: 700; }
+
+/* v2.1 TP1/TP2/TP3 chips & aggregated paper summary */
+.tp-rates-row {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 4px;
+  margin: 5px 0 6px;
+}
+.tp-rate-box {
+  background: var(--bg-2);
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  padding: 4px 4px;
+  text-align: center;
+}
+.tp-rate-box span { display: block; font-size: 9px; color: var(--text-3); }
+.tp-rate-box b { font-size: 11px; font-variant-numeric: tabular-nums; }
+.tp-rate-box small { display: block; font-size: 8.8px; color: var(--text-3); }
+.tp-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+  margin-top: 3px;
+}
+.tp-b {
+  font-size: 8.8px;
+  font-weight: 800;
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: var(--bg-3);
+  color: var(--text-3);
+}
+.tp-b.hit {
+  background: var(--up-soft);
+  color: var(--up-t);
+  border: 1px solid rgba(18,147,109,0.35);
+}
+.tp-b.be {
+  background: var(--gold-soft);
+  color: var(--gold);
+}
+.pt-all-sym-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 10.2px;
+  padding: 3px 0;
+  border-bottom: 1px dashed var(--line);
+  font-variant-numeric: tabular-nums;
+}
+.pt-all-sym-row:last-child { border-bottom: none; }
+.pt-all-setup-btn {
+  height: 24px;
+  font-size: 9.8px;
+  font-weight: 800;
+  border-radius: 4px;
+  color: var(--text-2);
+  padding: 0 3px;
+}
+.pt-all-setup-btn.active { background: var(--gold); color: #fff; }
+#paperAllSummaryCard .setup-report-tabs { grid-template-columns: repeat(3, 1fr); }
