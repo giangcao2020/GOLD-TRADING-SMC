@@ -96,7 +96,7 @@
       PAXGUSDT: { enabled: true, setup: 'h4', balance: 10000, riskPct: 1, open: null, hist: [], lastBarT: 0 },
       BTCUSDT:  { enabled: true, setup: 'h4', balance: 10000, riskPct: 1, open: null, hist: [], lastBarT: 0 }
     }),
-    sigHistory: storage.get('t49_sig_hist_v43', []),
+    sigHistory: storage.get('t49_sig_hist_v44', []),
     shFilter: 'all',
     revFilter: 'all',
     sigTf: null,
@@ -3673,7 +3673,7 @@
         const cf = calcTrendContinuationFromHistory(state.sym, activeSigTf);
         const sw = detectSidewayTargetDir(state.candles[keyOf(state.sym, activeSigTf)] || []);
         return `<div class="cont-pill ${cf.dir}">🔮 Dự đoán lịch sử: ${cf.label} (${cf.prob}%) · ${cf.basis}</div>` +
-          (sw.isSideway ? `<div class="sw-pill">↔ Đang biên hẹp/Sideway · ${sw.label} (${sw.conf}%) · RSI ${sw.rsi}${sw.atrExpanding ? ' · ATR mở rộng' : ''}</div>` : '');
+          (sw.isSideway ? `<div class="sw-pill">↔ Đang biên hẹp/Sideway · ${sw.label} (${sw.conf}%) · RSI ${sw.rsi}${sw.atrExpanding ? ' · ATR mở rộng' : ''}</div>` : '') + (checkNewDayOrKillzoneRefresh(false) || state._lastKzRefreshMsg ? `<div class="kz-refresh-pill">🔄 ${state._lastKzRefreshMsg || getActiveKillzoneUtc7().label}</div>` : '');
       })()}
         <div class="v-levels">
           <div class="v-lv"><span>Entry đề xuất</span><b>${fmtP(sig.entry)}</b></div>
@@ -3937,28 +3937,42 @@
           let beMoved = false;
           let hitTp1 = false, hitTp2 = false, hitTp3 = false;
 
-          // Không huỷ lệnh quá khứ theo ngày: theo dõi tới khi chạm TP/SL hoặc giữ ĐANG MỞ, ghi nhận closeTime & closePrice
+          // Theo dõi tới TP/SL hoặc thoát sớm ngay khi xác nhận đổi cấu trúc CHoCH / đảo chiều mạnh
           let status = 'open';
-          let closeTime = null, closePrice = null;
+          let closeTime = null, closePrice = null, closeReason = '';
           const maxBars = setup === 'h1' ? 288 : 576;
           const endScan = Math.min(arr.length - 1, i + maxBars);
           for (let j = i + 1; j <= endScan; j++) {
             if (isLong) {
-              if (!hitTp1 && arr[j].h >= tp1) { hitTp1 = true; beMoved = true; activeSl = entry; closePrice = tp1; closeTime = arr[j].t; }
-              if (hitTp1 && !hitTp2 && arr[j].h >= tp2) { hitTp2 = true; closePrice = tp2; closeTime = arr[j].t; }
-              if (hitTp2 && !hitTp3 && arr[j].h >= tp3) { hitTp3 = true; closePrice = tp3; closeTime = arr[j].t; status = 'win'; break; }
+              if (!hitTp1 && arr[j].h >= tp1) { hitTp1 = true; beMoved = true; activeSl = entry; closePrice = tp1; closeTime = arr[j].t; closeReason = 'Chạm TP1'; }
+              if (hitTp1 && !hitTp2 && arr[j].h >= tp2) { hitTp2 = true; closePrice = tp2; closeTime = arr[j].t; closeReason = 'Chạm TP2'; }
+              if (hitTp2 && !hitTp3 && arr[j].h >= tp3) { hitTp3 = true; closePrice = tp3; closeTime = arr[j].t; closeReason = 'Chạm TP3'; status = 'win'; break; }
               if (arr[j].l <= activeSl) {
                 status = hitTp1 ? 'win' : 'loss';
-                if (!hitTp1) { closePrice = activeSl; closeTime = arr[j].t; }
+                if (!hitTp1) { closePrice = activeSl; closeTime = arr[j].t; closeReason = 'Chạm SL'; }
+                else { closeReason = hitTp2 ? 'TP2 (BE)' : 'TP1 (BE)'; }
                 break;
               }
             } else {
-              if (!hitTp1 && arr[j].l <= tp1) { hitTp1 = true; beMoved = true; activeSl = entry; closePrice = tp1; closeTime = arr[j].t; }
-              if (hitTp1 && !hitTp2 && arr[j].l <= tp2) { hitTp2 = true; closePrice = tp2; closeTime = arr[j].t; }
-              if (hitTp2 && !hitTp3 && arr[j].l <= tp3) { hitTp3 = true; closePrice = tp3; closeTime = arr[j].t; status = 'win'; break; }
+              if (!hitTp1 && arr[j].l <= tp1) { hitTp1 = true; beMoved = true; activeSl = entry; closePrice = tp1; closeTime = arr[j].t; closeReason = 'Chạm TP1'; }
+              if (hitTp1 && !hitTp2 && arr[j].l <= tp2) { hitTp2 = true; closePrice = tp2; closeTime = arr[j].t; closeReason = 'Chạm TP2'; }
+              if (hitTp2 && !hitTp3 && arr[j].l <= tp3) { hitTp3 = true; closePrice = tp3; closeTime = arr[j].t; closeReason = 'Chạm TP3'; status = 'win'; break; }
               if (arr[j].h >= activeSl) {
                 status = hitTp1 ? 'win' : 'loss';
-                if (!hitTp1) { closePrice = activeSl; closeTime = arr[j].t; }
+                if (!hitTp1) { closePrice = activeSl; closeTime = arr[j].t; closeReason = 'Chạm SL'; }
+                else { closeReason = hitTp2 ? 'TP2 (BE)' : 'TP1 (BE)'; }
+                break;
+              }
+            }
+            // Cắt sớm / Chốt sớm ngay khi xuất hiện CHoCH hoặc nến đảo chiều ngược hướng (từ nến j >= i+2)
+            if (j >= i + 2) {
+              const shift = detectEarlyExitShift(arr, j, isLong, atrArr[j] || atr);
+              if (shift) {
+                closePrice = arr[j].c;
+                closeTime = arr[j].t;
+                const dVal = isLong ? (closePrice - entry) : (entry - closePrice);
+                status = (hitTp1 || dVal >= 0) ? 'win' : 'loss';
+                closeReason = (dVal >= 0 ? 'Chốt sớm: ' : 'Cắt sớm: ') + shift;
                 break;
               }
             }
@@ -3974,7 +3988,7 @@
           }
           lastEntryIdx = i;
           const tpReachedPct = hitTp3 ? 100 : (hitTp2 ? 67 : (hitTp1 ? 33 : 0));
-          const achievedR = hitTp3 ? smartH.rr3 : (hitTp2 ? smartH.rr2 : (hitTp1 ? smartH.rr1 : (status === 'loss' ? -1.0 : 0)));
+          const achievedR = (closeReason && closeReason.includes('sớm') && priceDelta != null) ? (priceDelta / Math.max(1e-6, slDist)) : (hitTp3 ? smartH.rr3 : (hitTp2 ? smartH.rr2 : (hitTp1 ? smartH.rr1 : (status === 'loss' ? -1.0 : 0))));
           const sess = getSessionNameUtc7(c.t);
           const grade = (nearFvg && nearOb && sweepLike && rr >= 1.5) ? 'A+' : ((nearFvg || nearOb) && rr >= 1.5 ? 'A' : 'B');
           items.push({
@@ -3993,12 +4007,96 @@
             cancelCond,
             closeTime,
             closePrice,
+            closeReason,
             priceDelta,
             isSideway: swAtI.isSideway,
             tightRange: Boolean(smartH.tightRange),
             source: 'auto'
           });
         }
+    }
+
+    // Đảm bảo mỗi ngày UTC+7 có ít nhất 1 lệnh chất lượng (ưu tiên Killzone Á / London / NY)
+    const daySeen = new Set(items.filter(x => x.sym === sym).map(x => utc7DayKey(x.time || 0)));
+    const arrFill = state.candles[keyOf(sym, '15m')] || [];
+    if (arrFill.length >= 60) {
+      const atrFill = calcATR(arrFill, 14);
+      const e20Fill = calcEMA(arrFill, 20);
+      const e50Fill = calcEMA(arrFill, 50);
+      const byDay = {};
+      for (let i = 50; i < arrFill.length - 1; i++) {
+        const dk = utc7DayKey(arrFill[i].t);
+        if (daySeen.has(dk)) continue;
+        if (!byDay[dk]) byDay[dk] = [];
+        byDay[dk].push(i);
+      }
+      const htfArrF = state.candles[keyOf(sym, setupAtrTf)] || [];
+      for (const dk of Object.keys(byDay)) {
+        const idxs = byDay[dk];
+        // Chọn nến tốt nhất trong ngày (ưu tiên nằm trong Killzone & thuận xu hướng HTF/sideway)
+        let bestI = -1, bestScore = -1, bestIsLong = true;
+        for (const i of idxs) {
+          const c = arrFill[i];
+          const kz = getActiveKillzoneUtc7(c.t);
+          const sw = detectSidewayTargetDir(arrFill, i);
+          const htfB = getHtfBiasAtTime(htfArrF, c.t);
+          const isL = (sw.isSideway && sw.dir !== 'flat') ? (sw.dir === 'up') : ((e20Fill[i] || c.c) >= (e50Fill[i] || c.c));
+          if (htfB === 'up' && !isL) continue;
+          if (htfB === 'dn' && isL) continue;
+          const body = Math.abs(c.c - c.o);
+          const rng = Math.max(1e-6, c.h - c.l);
+          const candleDirOk = isL ? (c.c > c.o) : (c.c < c.o);
+          const sc = (kz.id !== 'off' ? 3 : 0) + (candleDirOk ? 2 : 0) + (body / rng) + (htfB !== 'flat' ? 2 : 0);
+          if (sc > bestScore) { bestScore = sc; bestI = i; bestIsLong = isL; }
+        }
+        if (bestI < 0) continue;
+        const c = arrFill[bestI];
+        const entry = c.c;
+        const atr = getAtrForTf(sym, setupAtrTf, 14).atr || atrFill[bestI] || (entry * 0.004);
+        const smartF = computeSmartSlTp(bestIsLong, entry, atr, null, null, [], '15m', setupAtrTf, null, null, { sym, atrTf: setupAtrTf, allowTightRange: true, slAtrMult: setup === 'h1' ? 1.25 : 1.45, minRr1: 1.0 });
+        let activeSl = smartF.sl, hitTp1 = false, hitTp2 = false, hitTp3 = false, beMoved = false;
+        let status = 'open', closeTime = null, closePrice = null, closeReason = '';
+        for (let j = bestI + 1; j <= Math.min(arrFill.length - 1, bestI + (setup === 'h1' ? 288 : 576)); j++) {
+          if (bestIsLong) {
+            if (!hitTp1 && arrFill[j].h >= smartF.tp1) { hitTp1 = true; beMoved = true; activeSl = entry; closePrice = smartF.tp1; closeTime = arrFill[j].t; closeReason = 'Chạm TP1'; }
+            if (hitTp1 && !hitTp2 && arrFill[j].h >= smartF.tp2) { hitTp2 = true; closePrice = smartF.tp2; closeTime = arrFill[j].t; closeReason = 'Chạm TP2'; }
+            if (hitTp2 && !hitTp3 && arrFill[j].h >= smartF.tp3) { hitTp3 = true; closePrice = smartF.tp3; closeTime = arrFill[j].t; closeReason = 'Chạm TP3'; status = 'win'; break; }
+            if (arrFill[j].l <= activeSl) { status = hitTp1 ? 'win' : 'loss'; if (!hitTp1) { closePrice = activeSl; closeTime = arrFill[j].t; closeReason = 'Chạm SL'; } break; }
+          } else {
+            if (!hitTp1 && arrFill[j].l <= smartF.tp1) { hitTp1 = true; beMoved = true; activeSl = entry; closePrice = smartF.tp1; closeTime = arrFill[j].t; closeReason = 'Chạm TP1'; }
+            if (hitTp1 && !hitTp2 && arrFill[j].l <= smartF.tp2) { hitTp2 = true; closePrice = smartF.tp2; closeTime = arrFill[j].t; closeReason = 'Chạm TP2'; }
+            if (hitTp2 && !hitTp3 && arrFill[j].l <= smartF.tp3) { hitTp3 = true; closePrice = smartF.tp3; closeTime = arrFill[j].t; closeReason = 'Chạm TP3'; status = 'win'; break; }
+            if (arrFill[j].h >= activeSl) { status = hitTp1 ? 'win' : 'loss'; if (!hitTp1) { closePrice = activeSl; closeTime = arrFill[j].t; closeReason = 'Chạm SL'; } break; }
+          }
+          if (j >= bestI + 2) {
+            const sh = detectEarlyExitShift(arrFill, j, bestIsLong, atrFill[j] || atr);
+            if (sh) {
+              closePrice = arrFill[j].c; closeTime = arrFill[j].t;
+              const dv = bestIsLong ? (closePrice - entry) : (entry - closePrice);
+              status = (hitTp1 || dv >= 0) ? 'win' : 'loss';
+              closeReason = (dv >= 0 ? 'Chốt sớm: ' : 'Cắt sớm: ') + sh;
+              break;
+            }
+          }
+        }
+        if (status === 'open' && hitTp1) status = 'win';
+        const priceDelta = closePrice != null ? (bestIsLong ? (closePrice - entry) : (entry - closePrice)) : null;
+        const achR = (closeReason && closeReason.includes('sớm') && priceDelta != null) ? (priceDelta / Math.max(1e-6, smartF.slDist)) : (hitTp3 ? smartF.rr3 : (hitTp2 ? smartF.rr2 : (hitTp1 ? smartF.rr1 : (status === 'loss' ? -1.0 : 0))));
+        const kzF = getActiveKillzoneUtc7(c.t);
+        items.push({
+          id: `kz_${sym}_${setup}_${dk}_${c.t}`,
+          sym, tf: '15m', setup, atrTf: setupAtrTf,
+          side: bestIsLong ? 'long' : 'short',
+          entry, sl: smartF.sl, tp1: smartF.tp1, tp2: smartF.tp2, tp3: smartF.tp3,
+          hitTp1, hitTp2, hitTp3, beMoved,
+          tpReachedPct: hitTp3 ? 100 : (hitTp2 ? 67 : (hitTp1 ? 33 : 0)),
+          rr: achR || smartF.rr1, rr1: smartF.rr1, rr2: smartF.rr2, rr3: smartF.rr3,
+          status, session: kzF.id !== 'off' ? kzF.label : getSessionNameUtc7(c.t),
+          grade: kzF.id !== 'off' ? 'A' : 'B',
+          time: c.t, closeTime, closePrice, closeReason, priceDelta,
+          tightRange: Boolean(smartF.tightRange), source: 'kz'
+        });
+      }
     }
 
     // Deduplicate by id, sort newest first, cap at 100
@@ -4067,7 +4165,7 @@
       source: 'live'
     });
     if (state.sigHistory.length > 100) state.sigHistory.length = 100;
-    storage.set('t49_sig_hist_v43', state.sigHistory);
+    storage.set('t49_sig_hist_v44', state.sigHistory);
   }
 
   function updateLiveSignalHistoryOutcomes() {
@@ -4086,10 +4184,59 @@
         else if (cur >= activeSl) { s.status = s.hitTp1 ? 'win' : 'loss'; s.closeTime = Date.now(); s.closePrice = activeSl; s.priceDelta = s.entry - activeSl; changed = true; }
       }
     }
-    if (changed) storage.set('t49_sig_hist_v43', state.sigHistory);
+    if (changed) storage.set('t49_sig_hist_v44', state.sigHistory);
   }
 
 
+
+
+  function getActiveKillzoneUtc7(ts = Date.now()) {
+    const d = new Date(ts + 7 * 3600 * 1000);
+    const hr = d.getUTCHours();
+    if (hr >= 7 && hr < 10) return { id: 'asia', label: 'Á KZ (07–10h)' };
+    if (hr >= 14 && hr < 17) return { id: 'london', label: 'London KZ (14–17h)' };
+    if (hr >= 19 && hr < 22) return { id: 'ny', label: 'NY KZ (19–22h)' };
+    return { id: 'off', label: 'Ngoài KZ' };
+  }
+
+  function detectEarlyExitShift(arr, j, isLong, atrNow) {
+    if (!arr || j < 6 || !arr[j] || !arr[j - 1]) return null;
+    const c = arr[j], p = arr[j - 1];
+    const atr = Math.max(1e-6, atrNow || c.c * 0.003);
+    const rng = Math.max(1e-6, c.h - c.l);
+    const body = Math.abs(c.c - c.o);
+    const prevLo = Math.min(arr[j - 2].l, arr[j - 3].l, arr[j - 4].l, arr[j - 5].l);
+    const prevHi = Math.max(arr[j - 2].h, arr[j - 3].h, arr[j - 4].h, arr[j - 5].h);
+    // 1. Micro-CHoCH / MSS phá cấu trúc ngắn hạn ngược hướng lệnh
+    if (isLong && c.c < c.o && c.c < prevLo && body >= atr * 0.55) {
+      return 'CHoCH Giảm ngược lệnh';
+    }
+    if (!isLong && c.c > c.o && c.c > prevHi && body >= atr * 0.55) {
+      return 'CHoCH Tăng ngược lệnh';
+    }
+    // 2. Nến nhấn chìm đảo chiều mạnh ngược hướng lệnh
+    if (isLong && c.c < c.o && p.c > p.o && c.c <= p.o && c.o >= p.c && body / rng >= 0.62 && body >= atr * 0.75) {
+      return 'Nến nhấn chìm Giảm';
+    }
+    if (!isLong && c.c > c.o && p.c < p.o && c.c >= p.o && c.o <= p.c && body / rng >= 0.62 && body >= atr * 0.75) {
+      return 'Nến nhấn chìm Tăng';
+    }
+    return null;
+  }
+
+  function checkNewDayOrKillzoneRefresh(force = false) {
+    const now = Date.now();
+    const dayKey = utc7DayKey(now);
+    const kz = getActiveKillzoneUtc7(now);
+    const stamp = `${dayKey}_${kz.id}`;
+    if (!force && state._lastKzStamp === stamp) return false;
+    const isNewDay = state._lastDayKey && state._lastDayKey !== dayKey;
+    state._lastDayKey = dayKey;
+    state._lastKzStamp = stamp;
+    const reason = isNewDay ? `Ngày mới · ${kz.label}` : `Mở ${kz.label}`;
+    state._lastKzRefreshMsg = `Đã quét lại: ${reason} (${fmtTimeUtc7(now).slice(-11)})`;
+    return true;
+  }
 
   function detectSidewayTargetDir(arr, idx = null) {
     const end = idx == null ? arr.length - 1 : Math.min(idx, arr.length - 1);
@@ -4312,7 +4459,7 @@
           <span>${s.atrTf ? 'ATR ' + TF_LBL[s.atrTf] : (s.source === 'live' ? 'Live' : 'Lịch sử')}${s.tightRange ? ' · Biên hẹp' : ''}${s.isSideway ? ' · Sideway' : ''}</span>
         </div>
         ${(s.status === 'win' || s.status === 'loss') && (s.closeTime || s.priceDelta != null) ? `<div class="sh-close-row">
-          <span>🏁 Đóng: ${s.closeTime ? fmtTimeUtc7(s.closeTime) : '—'}${s.closePrice != null ? ' @ ' + fmtP(s.closePrice, s.sym) : ''}</span>
+          <span>🏁 Đóng: ${s.closeTime ? fmtTimeUtc7(s.closeTime) : '—'}${s.closePrice != null ? ' @ ' + fmtP(s.closePrice, s.sym) : ''}${s.closeReason ? `<span class="sh-exit-tag ${(s.priceDelta || 0) >= 0 ? 'ok' : ''}">${s.closeReason}</span>` : ''}</span>
           <b class="${(s.priceDelta || 0) >= 0 ? 'up' : 'down'}">${s.priceDelta != null ? ((s.priceDelta >= 0 ? '+' : '') + fmtP(s.priceDelta, s.sym) + ' giá') : ''}</b>
         </div>` : ''}
         ${s.status === 'open' ? `<div class="sh-cancel-hint">⚠ Huỷ lệnh chờ khi: ${s.cancelCond || (s.side === 'long' ? `phá SL ${fmtP(s.sl, s.sym)} · chạm TP1 trước Entry · CHoCH Giảm` : `phá SL ${fmtP(s.sl, s.sym)} · chạm TP1 trước Entry · CHoCH Tăng`)}</div>` : (s.cancelReason ? `<div class="sh-cancel-hint">ℹ Lý do huỷ: ${s.cancelReason}</div>` : '')}
@@ -5607,7 +5754,7 @@
     const pad = (n) => String(n).padStart(2, '0');
     $('#clockUtc7').textContent = `${pad(utc7.getUTCHours())}:${pad(utc7.getUTCMinutes())}:${pad(utc7.getUTCSeconds())} UTC+7`;
   }
-  setInterval(tickClock, 1000); tickClock();
+  setInterval(() => { tickClock(); if (checkNewDayOrKillzoneRefresh(false)) { renderActiveSignalCard(); renderSignalHistoryCard(); renderPaperAllSummary(); } }, 1000); tickClock(); checkNewDayOrKillzoneRefresh(true);
 
   // Resize observer
   new ResizeObserver(() => renderChart()).observe($('#mainArea'));
