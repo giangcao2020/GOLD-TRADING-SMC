@@ -2213,3 +2213,13 @@ table.atr-tbl tr.atr-active td { background: var(--gold-soft); font-weight: 700;
 .rep-tbl td:first-child, .rep-tbl th:first-child { text-align: left; padding-left: 6px; font-weight: 700; }
 .rep-tbl tr.rep-total { background: rgba(234,179,8,0.12); font-weight: 700; }
 .rep-tbl tr.rep-total td { border-top: 1px solid var(--gold); border-bottom: none; }
+
+/* V4.3: Expandable Weekly History Accordion inside #ptHistList */
+.wk-acc-item { border: 1px solid rgba(148,163,184,0.22); border-radius: 7px; overflow: hidden; background: var(--surface-2, rgba(148,163,184,0.05)); }
+.wk-acc-hd { display: flex; justify-content: space-between; align-items: center; padding: 6px 8px; cursor: pointer; font-size: 10.5px; gap: 6px; user-select: none; }
+.wk-acc-hd:hover { background: rgba(234,179,8,0.08); }
+.wk-acc-bd { display: none; border-top: 1px solid rgba(148,163,184,0.18); overflow-x: auto; max-height: 240px; overflow-y: auto; }
+.wk-acc-item.open .wk-acc-bd { display: block; }
+.wk-acc-tbl { width: 100%; border-collapse: collapse; font-size: 9px; }
+.wk-acc-tbl th { background: rgba(15,23,42,0.55); color: var(--text-2); padding: 4px 3px; text-align: center; white-space: nowrap; }
+.wk-acc-tbl td { padding: 3.5px 3px; text-align: center; border-top: 1px solid rgba(148,163,184,0.1); white-space: nowrap; }

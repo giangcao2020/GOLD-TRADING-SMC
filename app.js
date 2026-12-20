@@ -4536,6 +4536,21 @@
         }
       }
     }
+    // Rule 3 (V4.3): Nếu M5 và M15 ngược hướng (trong 4h) -> ưu tiên M15, M5 chuyển sang Huỷ
+    const act3 = list.filter(x => x.status === 'pending' || x.status === 'open');
+    for (const m15 of act3) {
+      if (m15.tf !== '15m') continue;
+      for (const m5 of act3) {
+        if (m5.tf !== '5m') continue;
+        if (m5.sym !== m15.sym || m5.side === m15.side) continue;
+        const dt = Math.abs((m15.time || 0) - (m5.time || 0));
+        if (dt <= 4 * 3600 * 1000 && (m5.status === 'pending' || m5.status === 'open')) {
+          m5.status = 'expired';
+          m5.cancelReason = 'Ngược hướng M15 (ưu tiên M15)';
+          changed = true;
+        }
+      }
+    }
     return { list, changed };
   }
 
@@ -5002,9 +5017,9 @@
     if (c.session && /KZ|London|NY/i.test(c.session)) sc += 10;
     const rrVal = Math.min(4.0, Math.max(0.8, Number(c.rr2 || c.rr1 || c.rr || 1.2)));
     sc += rrVal * 5;
-    if (c.setup === 'm5_h1') sc += (c.ictTag ? 10 : 4);
-    else if (c.setup === 'h1') sc += 8;
-    else if (c.sym === 'PAXGUSDT' && c.setup === 'h4') sc += 5;
+    if (c.setup === 'h4') sc += 14; // V4.3: Ưu tiên chính M15 chốt lãi theo ATR H4
+    else if (c.setup === 'h1') sc += 7;
+    else if (c.setup === 'm5_h1') sc += (c.ictTag ? 5 : 2); // M5 chốt lãi theo ATR H1
     if (c.source === 'live') sc += 6;
     return Math.min(99, Math.round(sc));
   }
@@ -5350,6 +5365,126 @@
     botObj.open = openList[0] || null;
   }
 
+  // V4.3: Quét đủ TOÀN BỘ 6 tháng nến 1H (≈4,320 nến) dùng ATR H4 chốt lãi để báo cáo Tuần/Tháng đủ ~26 tuần & 6 tháng
+  function buildFull6MonthTradesForSym(sym) {
+    const out = [];
+    const seenIds = new Set();
+    // 1. Lấy các lệnh Intraday gần đây (M15/M5 độ phân giải cao)
+    const recent = buildIntradaySignalsForSym(sym, 300).filter(x => x.status === 'win' || x.status === 'loss');
+    let oldestRecentT = Date.now();
+    for (const r of recent) {
+      if ((r.time || 0) < oldestRecentT) oldestRecentT = r.time;
+      seenIds.add(r.id || `${sym}_${r.time}`);
+      out.push({
+        id: r.id || `${sym}_${r.time}`,
+        sym,
+        tf: r.tf || '15m',
+        srcSetupLbl: r.srcSetupLbl || (r.setup === 'm5_h1' ? 'M5·H1' : (r.setup === 'h1' ? 'M15·H2' : 'M15·H4')),
+        side: r.side,
+        entry: Number(r.entry),
+        sl: Number(r.sl),
+        tp1: Number(r.tp1),
+        tp2: Number(r.tp2 || r.tp1),
+        tp3: Number(r.tp3 || r.tp2 || r.tp1),
+        closePrice: Number(r.closePrice != null ? r.closePrice : (r.status === 'win' ? r.tp1 : r.sl)),
+        closeTime: r.closeTime || r.time,
+        closeReason: r.closeReason || (r.status === 'win' ? 'TP1' : 'SL'),
+        status: r.status,
+        time: r.time || Date.now()
+      });
+    }
+    // 2. Backfill quá khứ từ toàn bộ chuỗi 1H (6 tháng) trước oldestRecentT (chốt lãi theo ATR H4)
+    const h1 = state.candles[keyOf(sym, '1h')] || [];
+    const h4 = state.candles[keyOf(sym, '4h')] || [];
+    if (h1.length >= 60) {
+      const atr1 = calcATR(h1, 14);
+      const ema20 = calcEMA(h1, 20);
+      const ema50 = calcEMA(h1, 50);
+      const rsi1 = calcRSI(h1, 14);
+      const h4AtrArr = h4.length >= 20 ? calcATR(h4, 14) : [];
+      const h4AtrAt = (ts) => {
+        for (let k = h4.length - 1; k >= 1; k--) {
+          if (h4[k].t <= ts && h4AtrArr[k]) return h4AtrArr[k];
+        }
+        return null;
+      };
+      let lastI = -99;
+      for (let i = 52; i < h1.length - 4; i++) {
+        const c = h1[i], p = h1[i - 1];
+        if (c.t >= oldestRecentT - 6 * 3600 * 1000) break;
+        if (i - lastI < 10) continue;
+        const hr7 = new Date(c.t + 7 * 3600 * 1000).getUTCHours();
+        if (hr7 >= 1 && hr7 < 7) continue;
+        const a1 = atr1[i] || (c.c * 0.004);
+        const a4 = h4AtrAt(c.t) || (a1 * 2.0);
+        const e20 = ema20[i] || c.c, e50 = ema50[i] || c.c, e50p = ema50[i - 6] || e50;
+        const rsi = rsi1[i] || 50;
+        const isLong = e20 >= e50;
+        const hBias = getHtfBiasAtTime(h4, c.t);
+        if ((hBias === 'up' && !isLong) || (hBias === 'dn' && isLong)) continue;
+        const slopeOk = isLong ? (e50 >= e50p) : (e50 <= e50p);
+        const rsiOk = isLong ? (rsi >= 38 && rsi <= 68) : (rsi <= 62 && rsi >= 32);
+        const body = Math.abs(c.c - c.o);
+        const rng = Math.max(1e-6, c.h - c.l);
+        const conf = isLong
+          ? (c.c > c.o && (body / rng >= 0.45 || c.c > p.h))
+          : (c.c < c.o && (body / rng >= 0.45 || c.c < p.l));
+        if (!(slopeOk && rsiOk && conf && Math.abs(c.c - e20) <= a1 * 1.8)) continue;
+        const entry = c.c;
+        const slDist = Math.max(entry * 0.0025, Math.min(entry * (sym === 'PAXGUSDT' ? 0.04 : 0.08), a4 * 0.95));
+        const sl = isLong ? entry - slDist : entry + slDist;
+        const tp1 = isLong ? entry + slDist * 1.2 : entry - slDist * 1.2;
+        const tp2 = isLong ? entry + slDist * 2.0 : entry - slDist * 2.0;
+        const tp3 = isLong ? entry + slDist * 3.0 : entry - slDist * 3.0;
+        let hitTp1 = false, status = null, closeP = entry, closeT = c.t, closeR = '';
+        const wk0 = utcWeekKey(c.t);
+        for (let j = i + 1; j < Math.min(h1.length, i + 120); j++) {
+          const b = h1[j];
+          if (utcWeekKey(b.t) !== wk0) {
+            const ep = h1[j - 1] ? h1[j - 1].c : b.o;
+            const d = isLong ? (ep - entry) : (entry - ep);
+            closeP = ep; closeT = b.t; status = (hitTp1 || d >= 0) ? 'win' : 'loss'; closeR = 'Cuối tuần';
+            break;
+          }
+          if (isLong) {
+            if (!hitTp1 && b.h >= tp1) { hitTp1 = true; closeP = tp1; closeT = b.t; closeR = 'TP1 (BE)'; }
+            if (hitTp1 && b.h >= tp2) { closeP = tp2; closeT = b.t; closeR = 'TP2'; status = 'win'; break; }
+            if (b.l <= (hitTp1 ? entry : sl)) {
+              status = hitTp1 ? 'win' : 'loss';
+              if (!hitTp1) { closeP = sl; closeT = b.t; closeR = 'SL'; }
+              break;
+            }
+          } else {
+            if (!hitTp1 && b.l <= tp1) { hitTp1 = true; closeP = tp1; closeT = b.t; closeR = 'TP1 (BE)'; }
+            if (hitTp1 && b.l <= tp2) { closeP = tp2; closeT = b.t; closeR = 'TP2'; status = 'win'; break; }
+            if (b.h >= (hitTp1 ? entry : sl)) {
+              status = hitTp1 ? 'win' : 'loss';
+              if (!hitTp1) { closeP = sl; closeT = b.t; closeR = 'SL'; }
+              break;
+            }
+          }
+        }
+        if (!status) continue;
+        lastI = i;
+        out.push({
+          id: `6m_${sym}_${c.t}`,
+          sym,
+          tf: '15m',
+          srcSetupLbl: 'M15·H4',
+          side: isLong ? 'long' : 'short',
+          entry, sl, tp1, tp2, tp3,
+          closePrice: closeP,
+          closeTime: closeT,
+          closeReason: closeR,
+          status,
+          time: c.t
+        });
+      }
+    }
+    out.sort((a, b) => (b.time || 0) - (a.time || 0));
+    return out;
+  }
+
   function renderAutoBots() {
     const wrap = $('#autoBotsWrap');
     if (!wrap) return;
@@ -5470,7 +5605,7 @@
       for (const sId of ['PAXGUSDT', 'BTCUSDT']) {
         const contract = symMeta(sId).contract || 1;
         const q = 0.01 * contract;
-        const list = buildIntradaySignalsForSym(sId, 500).filter(x => x.status === 'win' || x.status === 'loss');
+        const list = buildFull6MonthTradesForSym(sId);
         for (const s of list) {
           const pk = keyFn(s.time || Date.now());
           if (!buckets[pk]) buckets[pk] = { key: pk, PAXGUSDT: { w: 0, l: 0, pnl: 0 }, BTCUSDT: { w: 0, l: 0, pnl: 0 } };
@@ -5530,6 +5665,67 @@
     wrap.querySelectorAll('[data-repmode]').forEach(btn => {
       btn.addEventListener('click', () => { state.repMode = btn.dataset.repmode; renderAutoBots(); });
     });
+    // V4.3: Hiển thị kết quả từng tuần theo từng loại tài sản ở mục "Lịch sử gần đây" (#ptHistList), ấn vào mở bảng lệnh đầy đủ
+    const ptHistEl = $('#ptHistList');
+    const ptHistCnt = $('#ptHistCnt');
+    if (ptHistEl) {
+      const grp = {};
+      let totTrades = 0;
+      for (const sId of ['PAXGUSDT', 'BTCUSDT']) {
+        const contract = symMeta(sId).contract || 1;
+        const q = 0.01 * contract;
+        const lbl = symMeta(sId).label;
+        const trades = buildFull6MonthTradesForSym(sId);
+        totTrades += trades.length;
+        for (const t of trades) {
+          const wk = utcWeekKey(t.time || Date.now());
+          const gKey = `${wk}__${sId}`;
+          if (!grp[gKey]) grp[gKey] = { wk, sym: sId, lbl, trades: [], w: 0, l: 0, pnl: 0 };
+          const isL = t.side === 'long';
+          const pnl = (isL ? t.closePrice - t.entry : t.entry - t.closePrice) * q;
+          grp[gKey].pnl += pnl;
+          if (t.status === 'win') grp[gKey].w++; else grp[gKey].l++;
+          grp[gKey].trades.push({ ...t, pnl });
+        }
+      }
+      const gArr = Object.values(grp).sort((a, b) => b.wk.localeCompare(a.wk) || a.sym.localeCompare(b.sym));
+      if (ptHistCnt) ptHistCnt.textContent = `${gArr.length} mục · ${totTrades} lệnh`;
+      ptHistEl.innerHTML = gArr.map((g, idx) => {
+        const n = g.w + g.l;
+        const wr = n ? Math.round((g.w / n) * 100) : 0;
+        const pCls = g.pnl >= 0 ? 'up' : 'down';
+        return `<div class="wk-acc-item ${idx < 2 ? 'open' : ''}">
+          <div class="wk-acc-hd" data-wk-toggle>
+            <span><b>${g.wk}</b> · <span style="color:var(--gold);font-weight:700">${g.lbl}</span> <small style="color:var(--text-3)">(${g.w}W/${g.l}L · ${wr}%)</small></span>
+            <span class="${pCls}"><b>${g.pnl >= 0 ? '+$' : '-$'}${Math.abs(g.pnl).toFixed(2)}</b> ▾</span>
+          </div>
+          <div class="wk-acc-bd">
+            <table class="wk-acc-tbl">
+              <thead><tr><th>Thời gian</th><th>Setup</th><th>Lệnh</th><th>Entry</th><th>SL</th><th>TP1</th><th>Đóng</th><th>KQ</th><th>PnL</th></tr></thead>
+              <tbody>
+                ${g.trades.map(tr => {
+                  const tc = tr.pnl >= 0 ? 'up' : 'down';
+                  return `<tr>
+                    <td>${fmtTimeUtc7(tr.time).slice(0, 11)}</td>
+                    <td>${tr.srcSetupLbl || tr.tf}</td>
+                    <td class="${tr.side === 'long' ? 'up' : 'down'}"><b>${tr.side.toUpperCase()}</b></td>
+                    <td>${fmtP(tr.entry, g.sym)}</td>
+                    <td class="down">${fmtP(tr.sl, g.sym)}</td>
+                    <td class="up">${fmtP(tr.tp1, g.sym)}</td>
+                    <td>${fmtP(tr.closePrice, g.sym)}</td>
+                    <td>${tr.closeReason || tr.status}</td>
+                    <td class="${tc}"><b>${tr.pnl >= 0 ? '+$' : '-$'}${Math.abs(tr.pnl).toFixed(2)}</b></td>
+                  </tr>`;
+                }).join('')}
+              </tbody>
+            </table>
+          </div>
+        </div>`;
+      }).join('');
+      ptHistEl.querySelectorAll('[data-wk-toggle]').forEach(hd => {
+        hd.addEventListener('click', () => hd.parentElement.classList.toggle('open'));
+      });
+    }
 
     $$('[data-bot-setup]').forEach(sel => sel.addEventListener('change', (e) => {
       const sym = sel.dataset.botSetup;
