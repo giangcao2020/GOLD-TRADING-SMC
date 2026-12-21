@@ -341,6 +341,23 @@
     return { tp1, tp2, tp3, tpLabel };
   }
 
+
+  // V5.8: Xoá nến cuối tuần cho XAUUSD (PAXGUSDT) giống lịch giao dịch TradingView OANDA:XAUUSD
+  // Đóng cửa từ Thứ 6 22:00 UTC -> Chủ Nhật 22:00 UTC (giữ nguyên 24/7 cho BTCUSDT)
+  function isXauWeekendTs(ms) {
+    const d = new Date(ms);
+    const dow = d.getUTCDay(); // 0=CN, 5=T6, 6=T7
+    const hr = d.getUTCHours();
+    if (dow === 6) return true;
+    if (dow === 5 && hr >= 22) return true;
+    if (dow === 0 && hr < 22) return true;
+    return false;
+  }
+  function stripWeekendBarsForXau(sym, arr) {
+    if (sym !== 'PAXGUSDT' || !Array.isArray(arr)) return arr;
+    return arr.filter(b => b && Number.isFinite(b.t) && !isXauWeekendTs(b.t));
+  }
+
   const utc7DayKey = (ms) => {
     if (!ms) return '';
     const d = new Date(ms + 7 * 3600000);
@@ -797,7 +814,7 @@
         const shifted = rawList.map(b => ({
           t: b.t, o: b.o + nextOffset, h: b.h + nextOffset, l: b.l + nextOffset, c: b.c + nextOffset, v: b.v
         }));
-        state.candles[k] = shifted;
+        state.candles[k] = stripWeekendBarsForXau('PAXGUSDT', shifted);
         if (tf === '1h') updateTickerFromCandles('PAXGUSDT', shifted);
       }
       const m15 = state.candles[keyOf('PAXGUSDT', '15m')];
@@ -2757,7 +2774,7 @@
     ctx.clip();
 
     // Vùng cuối tuần (Sat–Sun) cho XAUUSD PAXG proxy để dễ phân biệt nến đi ngang thanh khoản thấp
-    if (state.sym === 'PAXGUSDT' && state.xauActiveSource !== 'Twelve Data XAU/USD' && state.xauActiveSource !== 'OANDA XAU_USD') {
+    if (false && state.sym === 'PAXGUSDT') {
       let wkStart = -1;
       for (let i = b.startIdx; i <= b.endIdx; i++) {
         const bar = arr[i];
@@ -4410,13 +4427,19 @@
           const maxBars = setup === 'm5_h1' ? 288 : (setup === 'h1' ? 288 : 576);
           const endScan = Math.min(arr.length - 1, i + maxBars);
           for (let j = i + 1; j <= endScan; j++) {
-            // V5.3: Bỏ kéo SL về BE — để lệnh tự chạy tới khi đạt ít nhất TP1 hoặc chạm SL gốc
+            // V5.8: Không kéo SL về BE — chốt WIN tại TP1, vẫn tiếp tục đo xem sóng có chạm TP2/TP3 không
             if (isLong) {
-              if (!hitTp1 && arr[j].h >= tp1) { hitTp1 = true; closePrice = tp1; closeTime = arr[j].t; closeReason = 'Chạm TP1'; status = 'win'; break; }
-              if (arr[j].l <= activeSl) { status = 'loss'; closePrice = activeSl; closeTime = arr[j].t; closeReason = 'Chạm SL'; break; }
+              if (!hitTp1 && arr[j].l <= activeSl) { status = 'loss'; closePrice = activeSl; closeTime = arr[j].t; closeReason = 'Chạm SL'; break; }
+              if (!hitTp1 && arr[j].h >= tp1) { hitTp1 = true; closePrice = tp1; closeTime = arr[j].t; closeReason = 'Chạm TP1'; status = 'win'; }
+              if (hitTp1 && !hitTp2 && arr[j].h >= tp2) hitTp2 = true;
+              if (hitTp2 && !hitTp3 && arr[j].h >= tp3) { hitTp3 = true; break; }
+              if (hitTp1 && arr[j].l <= activeSl) break;
             } else {
-              if (!hitTp1 && arr[j].l <= tp1) { hitTp1 = true; closePrice = tp1; closeTime = arr[j].t; closeReason = 'Chạm TP1'; status = 'win'; break; }
-              if (arr[j].h >= activeSl) { status = 'loss'; closePrice = activeSl; closeTime = arr[j].t; closeReason = 'Chạm SL'; break; }
+              if (!hitTp1 && arr[j].h >= activeSl) { status = 'loss'; closePrice = activeSl; closeTime = arr[j].t; closeReason = 'Chạm SL'; break; }
+              if (!hitTp1 && arr[j].l <= tp1) { hitTp1 = true; closePrice = tp1; closeTime = arr[j].t; closeReason = 'Chạm TP1'; status = 'win'; }
+              if (hitTp1 && !hitTp2 && arr[j].l <= tp2) hitTp2 = true;
+              if (hitTp2 && !hitTp3 && arr[j].l <= tp3) { hitTp3 = true; break; }
+              if (hitTp1 && arr[j].h >= activeSl) break;
             }
             // Cắt/Chốt sớm cân đối: giữ tối thiểu 4 nến (1h), bỏ qua Killzone & Sideway, chỉ đóng khi CHoCH 2 nến rõ lực
             // Quy tắc V4.0: cho phép giữ qua ngày (XAU & BTC); KHÔNG giữ qua tuần (reset 00:00 UTC Thứ Hai)
@@ -5310,14 +5333,20 @@
       if (slDist <= entry * 0.0008) continue;
       const fib = getFibRetracementTargets(sym, arr, i, isLong, entry, BOT_MIN_PROFIT_USD);
       let status = 'open', closeTime = null, closePrice = null, closeReason = '';
-      let hitTp1 = false;
+      let hitTp1 = false, hitTp2 = false, hitTp3 = false;
       for (let j = i + 1; j < Math.min(arr.length, i + 180); j++) {
         if (isLong) {
-          if (arr[j].l <= sl) { status = 'loss'; closePrice = sl; closeTime = arr[j].t; closeReason = 'Chạm SL'; break; }
-          if (arr[j].h >= fib.tp1) { status = 'win'; hitTp1 = true; closePrice = fib.tp1; closeTime = arr[j].t; closeReason = 'Chạm TP1 (Fib)'; break; }
+          if (!hitTp1 && arr[j].l <= sl) { status = 'loss'; closePrice = sl; closeTime = arr[j].t; closeReason = 'Chạm SL'; break; }
+          if (!hitTp1 && arr[j].h >= fib.tp1) { status = 'win'; hitTp1 = true; closePrice = fib.tp1; closeTime = arr[j].t; closeReason = 'Chạm TP1 (Fib)'; }
+          if (hitTp1 && !hitTp2 && arr[j].h >= fib.tp2) hitTp2 = true;
+          if (hitTp2 && !hitTp3 && arr[j].h >= fib.tp3) { hitTp3 = true; break; }
+          if (hitTp1 && arr[j].l <= sl) break;
         } else {
-          if (arr[j].h >= sl) { status = 'loss'; closePrice = sl; closeTime = arr[j].t; closeReason = 'Chạm SL'; break; }
-          if (arr[j].l <= fib.tp1) { status = 'win'; hitTp1 = true; closePrice = fib.tp1; closeTime = arr[j].t; closeReason = 'Chạm TP1 (Fib)'; break; }
+          if (!hitTp1 && arr[j].h >= sl) { status = 'loss'; closePrice = sl; closeTime = arr[j].t; closeReason = 'Chạm SL'; break; }
+          if (!hitTp1 && arr[j].l <= fib.tp1) { status = 'win'; hitTp1 = true; closePrice = fib.tp1; closeTime = arr[j].t; closeReason = 'Chạm TP1 (Fib)'; }
+          if (hitTp1 && !hitTp2 && arr[j].l <= fib.tp2) hitTp2 = true;
+          if (hitTp2 && !hitTp3 && arr[j].l <= fib.tp3) { hitTp3 = true; break; }
+          if (hitTp1 && arr[j].h >= sl) break;
         }
       }
       const priceDelta = closePrice != null ? (isLong ? closePrice - entry : entry - closePrice) : null;
@@ -5327,7 +5356,7 @@
         sym, tf: '1h', setup: 'h1_div', atrTf: '1h',
         side: isLong ? 'long' : 'short',
         entry, sl, tp1: fib.tp1, tp2: fib.tp2, tp3: fib.tp3,
-        hitTp1, hitTp2: false, hitTp3: false, beMoved: false, tpReachedPct: hitTp1 ? 33 : 0,
+        hitTp1, hitTp2, hitTp3, beMoved: false, tpReachedPct: hitTp3 ? 100 : (hitTp2 ? 67 : (hitTp1 ? 33 : 0)),
         tpLabel: fib.tpLabel,
         entryTrigger: div.tag,
         ictTag: '1H PK kép',
@@ -5346,16 +5375,17 @@
     // V5.7: Bỏ H1/M5 (đang âm). Chỉ giữ H4/M15 (XAU & BTC) + 1H PK kép RSI/MACD (riêng XAUUSD: WR 72.7%, PF 3.64)
     const h4 = buildRecentSignalHistoryForSym(sym, 100, 'h4').filter(x => x.status !== 'expired');
     const h1d = sym === 'PAXGUSDT' ? buildH1DivSignalsForSym(sym, 100).filter(x => x.status !== 'expired') : [];
-    const pool = [...h4, ...h1d].map(x => ({
+    const h4Clean = h4.filter(x => !(String(x.entryTrigger || '').includes('OTE') || String(x.ictTag || '').includes('OTE')));
+    const pool = [...h4Clean, ...h1d].map(x => ({
       ...x,
       srcSetupLbl: x.setup === 'h1_div' ? '1H PK kép' : 'H4/M15',
-      intradayScore: x.setup === 'h1_div' ? Math.max(88, scoreIntradayCandidate(x)) : scoreIntradayCandidate(x)
+      intradayScore: x.setup === 'h1_div' ? Math.max(92, scoreIntradayCandidate(x)) : scoreIntradayCandidate(x)
     }));
     // Gom các lệnh trùng cửa sổ 6 giờ và CHỈ GIỮ 1 lệnh có xác suất lợi nhuận cao nhất
     pool.sort((a, b) => (b.time || 0) - (a.time || 0));
     const kept = [];
     for (const cand of pool) {
-      const idx = kept.findIndex(k => k.sym === cand.sym && Math.abs((k.time || 0) - (cand.time || 0)) <= 6 * 3600 * 1000);
+      const idx = kept.findIndex(k => k.sym === cand.sym && Math.abs((k.time || 0) - (cand.time || 0)) <= 2 * 3600 * 1000);
       if (idx === -1) {
         kept.push(cand);
       } else if (cand.intradayScore > kept[idx].intradayScore) {
