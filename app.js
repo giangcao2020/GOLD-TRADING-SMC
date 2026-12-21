@@ -262,7 +262,86 @@
     });
   }
 
-    const utc7DayKey = (ms) => {
+  
+  // V5.6: Nến đảo chiều + Phân kỳ kép RSI & MACD + SL dưới đáy/trên đỉnh + TP vùng Fib >= 0.5 (tối thiểu $10 @ 0.005 lot)
+  const BOT_MIN_PROFIT_USD = 10;
+  function calcMACD(arr, fast = 12, slow = 26, sig = 9) {
+    const ef = calcEMA(arr, fast);
+    const es = calcEMA(arr, slow);
+    const macdLine = arr.map((_, i) => (ef[i] != null && es[i] != null) ? (ef[i] - es[i]) : 0);
+    const sigLine = calcEMA(macdLine.map(v => ({ c: v })), sig);
+    const hist = macdLine.map((m, i) => m - (sigLine[i] || 0));
+    return { macdLine, sigLine, hist };
+  }
+  function isReversalCandleDiv(arr, i, isLong) {
+    if (i < 1 || !arr[i] || !arr[i - 1]) return false;
+    const c = arr[i], p = arr[i - 1];
+    const rng = Math.max(1e-9, c.h - c.l);
+    const body = Math.abs(c.c - c.o);
+    const lw = (Math.min(c.o, c.c) - c.l) / rng;
+    const uw = (c.h - Math.max(c.o, c.c)) / rng;
+    if (isLong) {
+      return (lw >= 0.42 && c.c >= c.o - rng * 0.1) ||
+             (c.c > c.o && p.c < p.o && c.c >= p.o && body >= rng * 0.45) ||
+             (p.c < p.o && c.c > c.o && c.c > (p.o + p.c) / 2 && body / rng >= 0.45);
+    }
+    return (uw >= 0.42 && c.c <= c.o + rng * 0.1) ||
+           (c.c < c.o && p.c > p.o && c.c <= p.o && body >= rng * 0.45) ||
+           (p.c > p.o && c.c < c.o && c.c < (p.o + p.c) / 2 && body / rng >= 0.45);
+  }
+  function detectRsiMacdDivAt(arr, rsiArr, macdObj, i) {
+    if (i < 42 || !arr[i] || !rsiArr || !macdObj) return null;
+    const prevStart = Math.max(5, i - 45);
+    const prevEnd = i - 6;
+    let prevLowIdx = prevStart, prevHighIdx = prevStart;
+    for (let k = prevStart; k <= prevEnd; k++) {
+      if (arr[k].l < arr[prevLowIdx].l) prevLowIdx = k;
+      if (arr[k].h > arr[prevHighIdx].h) prevHighIdx = k;
+    }
+    const curWin = arr.slice(i - 3, i + 1);
+    const curLow = Math.min(...curWin.map(b => b.l));
+    const curHigh = Math.max(...curWin.map(b => b.h));
+    const ml = macdObj.macdLine, hs = macdObj.hist;
+
+    const priceLL = curLow <= arr[prevLowIdx].l * 1.002;
+    const rsiBull = priceLL && rsiArr[i] > (rsiArr[prevLowIdx] || 50) + 2 && (rsiArr[prevLowIdx] || 50) <= 42;
+    const macdBull = priceLL && (ml[i] > ml[prevLowIdx] || hs[i] > hs[prevLowIdx]);
+    if (isReversalCandleDiv(arr, i, true) && rsiBull && macdBull) {
+      return { isLong: true, swingExtreme: curLow, tag: 'Đảo chiều + PK RSI/MACD' };
+    }
+    const priceHH = curHigh >= arr[prevHighIdx].h * 0.998;
+    const rsiBear = priceHH && rsiArr[i] < (rsiArr[prevHighIdx] || 50) - 2 && (rsiArr[prevHighIdx] || 50) >= 58;
+    const macdBear = priceHH && (ml[i] < ml[prevHighIdx] || hs[i] < hs[prevHighIdx]);
+    if (isReversalCandleDiv(arr, i, false) && rsiBear && macdBear) {
+      return { isLong: false, swingExtreme: curHigh, tag: 'Đảo chiều + PK RSI/MACD' };
+    }
+    return null;
+  }
+  function getFibRetracementTargets(sym, arr, i, isLong, entry, minUsd = BOT_MIN_PROFIT_USD) {
+    const contract = symMeta(sym).contract || 1;
+    const minDist = minUsd / Math.max(1e-9, BOT_FIXED_LOT * contract); // XAU: 20 giá | BTC: 2000 giá
+    const wArr = arr.slice(Math.max(0, i - 60), i + 1);
+    const sHi = Math.max(...wArr.map(b => b.h));
+    const sLo = Math.min(...wArr.map(b => b.l));
+    const span = Math.max(minDist, sHi - sLo);
+    const fib50 = isLong ? (sLo + span * 0.5) : (sHi - span * 0.5);
+    const fib618 = isLong ? (sLo + span * 0.618) : (sHi - span * 0.618);
+    const fib786 = isLong ? (sLo + span * 0.786) : (sHi - span * 0.786);
+    const minTp = isLong ? (entry + minDist) : (entry - minDist);
+
+    let tp1 = isLong ? Math.max(fib50, minTp) : Math.min(fib50, minTp);
+    let tpLabel = 'Fib 0.5';
+    if (isLong && fib50 < minTp && fib618 >= minTp) { tp1 = fib618; tpLabel = 'Fib 0.618'; }
+    else if (!isLong && fib50 > minTp && fib618 <= minTp) { tp1 = fib618; tpLabel = 'Fib 0.618'; }
+    else if (isLong && fib618 < minTp) { tp1 = minTp; tpLabel = `Fib 0.5+ ($${minUsd})`; }
+    else if (!isLong && fib618 > minTp) { tp1 = minTp; tpLabel = `Fib 0.5+ ($${minUsd})`; }
+
+    const tp2 = isLong ? Math.max(fib618, tp1 + minDist * 0.4) : Math.min(fib618, tp1 - minDist * 0.4);
+    const tp3 = isLong ? Math.max(fib786, tp2 + minDist * 0.5) : Math.min(fib786, tp2 - minDist * 0.5);
+    return { tp1, tp2, tp3, tpLabel };
+  }
+
+  const utc7DayKey = (ms) => {
     if (!ms) return '';
     const d = new Date(ms + 7 * 3600000);
     return `${d.getUTCFullYear()}-${d.getUTCMonth() + 1}-${d.getUTCDate()}`;
@@ -4212,6 +4291,7 @@
         const ema50 = calcEMA(arr, 50);
         const ema20 = calcEMA(arr, 20);
         const rsiArr = calcRSI(arr, 14);
+        const macdObj = calcMACD(arr, 12, 26, 9);
         let lastEntryIdx = -99;
         let tfHasOpen = false;
         for (let i = 52; i < arr.length - 2; i += 1) {
@@ -4280,6 +4360,11 @@
             if (nearFvg && nearOb) break;
           }
           // V5.3: Bắt buộc ưu tiên OB mới + tín hiệu MSS rõ ràng theo đúng hướng lệnh
+          // V5.6: Kiểm tra nến đảo chiều + phân kỳ kép RSI & MACD (cho phép đánh sóng hồi)
+          const _divSig = detectRsiMacdDivAt(arr, rsiArr, macdObj, i);
+          if (_divSig) {
+            isLong = _divSig.isLong;
+          }
           const _subWin = arr.slice(Math.max(0, i - 45), i + 1);
           const _subStruct = detectStructure(_subWin, Math.min(4, state.cfg?.swingLen || 5));
           const _hasMss = Boolean(_subStruct.events.slice(-4).some(e => (e.isMss || e.type === 'choch') && (isLong ? e.dir === 'up' : e.dir === 'dn')));
@@ -4289,8 +4374,8 @@
           const _obMssOk = _hasNewOb && _hasMss;
           const _preIct = detectIctSmcSetups(arr, i, isLong, atr, nearFvg, nearOb);
           const _stdOk = trendOk && rsiOk && pullbackOk && confirmCandle && (sweepLike || dispLike);
-          if (!_obMssOk && !counterMtfTag && !_preIct && !_stdOk) continue;
-          const _entryTriggerTag = _obMssOk ? 'OB mới + MSS' : (_preIct ? _preIct.tag : 'SMC Pullback');
+          if (!_divSig && !_obMssOk && !counterMtfTag && !_preIct && !_stdOk) continue;
+          const _entryTriggerTag = _divSig ? _divSig.tag : (_obMssOk ? 'OB mới + MSS' : (_preIct ? _preIct.tag : 'SMC Pullback'));
           const look = arr.slice(Math.max(0, i - 36), i);
           const histPools = look.length ? [
             { dir: 'up', price: Math.max(...look.map(b => b.h)), shortLbl: 'BSL', kind: 'SH' },
@@ -4301,10 +4386,14 @@
           const hSwL = hLook.length ? Math.min(...hLook.map(b => b.l)) : entry;
           const atrForSetup = getAtrForTf(sym, setupAtrTf, 14).atr || atr;
           const smartH = computeSmartSlTp(isLong, entry, atrForSetup, nearFvg, nearOb, histPools, tf, setupAtrTf, hSwH, hSwL, { sym, atrTf: setupAtrTf, allowTightRange: true, slAtrMult: setup === 'm5_h1' ? 1.05 : (setup === 'h1' ? 1.25 : 1.45), minRr1: 1.0, allFvgs: detectFVGs(arr.slice(Math.max(0, i - 60), i + 1)), allObs: _freshObs, swingHigh: hSwH, swingLow: hSwL });
-          const sl = smartH.sl;
-          const slDist = smartH.slDist;
-          // V5.3: TP theo vùng Structural Pivot gãy, tối thiểu $15 (XAU) / $10 (BTC) tại 0.005 lot
-          const _pivTp = getBrokenStructuralPivotTargets(sym, isLong, entry, getBotTpMinPriceDist(sym));
+          const _divBuf = Math.max(atr * 0.15, entry * 0.0006);
+          const sl = _divSig
+            ? (isLong ? (_divSig.swingExtreme - _divBuf) : (_divSig.swingExtreme + _divBuf))
+            : smartH.sl;
+          const slDist = Math.max(entry * 0.0008, Math.abs(entry - sl));
+          // V5.6: Không dùng điểm xoay — mục tiêu TP từ vùng Fibonacci 0.5 trở lên (>= $10 USD @ 0.005 lot)
+          const _fibTp = getFibRetracementTargets(sym, arr, i, isLong, entry, BOT_MIN_PROFIT_USD);
+          const _pivTp = { tp1: _fibTp.tp1, tp2: _fibTp.tp2, tp3: _fibTp.tp3, tpTag: _fibTp.tpLabel };
           const tp1 = _pivTp.tp1;
           const tp2 = _pivTp.tp2;
           const tp3 = _pivTp.tp3;
