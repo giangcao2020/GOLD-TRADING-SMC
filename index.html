@@ -4,7 +4,7 @@
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
 <title>XAUUSD SMC PRO V5.2 — Tổng hợp TP1/2/3 · ATR H2/H4</title>
-<link rel="stylesheet" href="style.css?v=80" />
+<link rel="stylesheet" href="style.css?v=81" />
 </head>
 <body>
 <div id="app" class="hide-draw-bar">
@@ -16,7 +16,7 @@
     </div>
     <div class="sep"></div>
 
-    <button class="tb-btn sym" id="btnSymXau" title="Vàng XAUUSD (TradingView OANDA / TVC)">🥇 XAUUSD</button>
+    <button class="tb-btn sym" id="btnSymXau" title="Vàng XAU/USD (Twelve Data / PAXG+Spot)">🥇 XAUUSD</button>
     <button class="tb-btn sym" id="btnSymBtc" title="Bitcoin BTC/USDT (TradingView Binance / Coinbase)">₿ BTCUSDT</button>
     <div class="sep"></div>
     <div class="mode-pill" title="Chuyển giữa TradingView Live và Canvas SMC tự vẽ">
@@ -262,8 +262,7 @@
             <span id="smcFilterTitle">Báo cáo SMC</span>
             <span id="smcAccBadge" class="acc-pill">--%</span>
           </div>
-          <div class="setup-report-tabs">
-            <button class="setup-rep-btn" data-srep="h1">Báo cáo H2 (H2→M45→M15)</button>
+          <div class="setup-report-tabs cols-1">
             <button class="setup-rep-btn active" data-srep="h4">Báo cáo H4 (D1→H4→M15)</button>
           </div>
           <div id="smcFilterSummary"></div>
@@ -299,7 +298,7 @@
         </div>
 
         <button class="btn-sec" id="btnOpenFullSigTable" style="width:100%">
-          📋 Mở bảng tín hiệu đầy đủ (XAU · BTC · ETH đa khung)
+          📋 Mở bảng tín hiệu đầy đủ (XAU · BTC đa khung)
         </button>
 
         <div class="card">
@@ -343,7 +342,7 @@
             <span>Tín hiệu gợi ý (100/mã riêng)</span>
             <span id="shWinBadge" class="acc-pill">--% WR</span>
           </div>
-          <div class="setup-report-tabs" style="margin-bottom:5px">
+          <div class="setup-report-tabs cols-3" style="margin-bottom:5px">
             <button class="sh-setup-btn active" data-shsetup="intraday">⚡ Intraday (Gộp)</button>
             <button class="sh-setup-btn" data-shsetup="h4">H4 (M15)</button>
             <button class="sh-setup-btn" data-shsetup="m5_h1">H1 (M5)</button>
@@ -514,7 +513,7 @@
           <button class="btn-sec sig-flt" data-flt="long">LONG</button>
           <button class="btn-sec sig-flt" data-flt="short">SHORT</button>
         </div>
-        <button class="btn-primary" id="btnRefreshAllSignals">↻ Quét lại XAU / BTC / ETH</button>
+        <button class="btn-primary" id="btnRefreshAllSignals">↻ Quét lại XAU / BTC</button>
       </div>
       <div id="modalSmcFilterWrap" style="margin-bottom:12px"></div>
       <div class="tbl-wrap">
@@ -656,6 +655,6 @@
 
 <div id="toast"></div>
 
-<script src="app.js?v=80"></script>
+<script src="app.js?v=81"></script>
 </body>
 </html>

@@ -2109,3 +2109,85 @@ table.atr-tbl tr.atr-active td { background: var(--gold-soft); font-weight: 700;
 .sp-box{padding:6px;border-radius:7px;background:rgba(56,189,248,.08);border:1px solid rgba(56,189,248,.35);font-size:10px;line-height:1.45}.sp-grid{display:grid;grid-template-columns:1fr 1fr 1fr;gap:4px;margin:5px 0}.sp-cell{padding:4px;border-radius:5px;background:rgba(15,23,42,.35);text-align:center}.sp-cell small{display:block;font-size:8.6px;color:var(--text-3)}.sp-pred{margin-top:4px;padding:4px 6px;border-radius:5px;background:rgba(234,179,8,.12);font-weight:600;font-size:9.6px}
 
 .sp-lad{width:100%;border-collapse:collapse;font-size:9.3px;margin-top:5px}.sp-lad td,.sp-lad th{padding:3.5px 4px;border-top:1px solid rgba(148,163,184,.16);text-align:center;white-space:nowrap}.sp-lad td:first-child,.sp-lad th:first-child{text-align:left;font-weight:700}.sp-st-up{color:#34d399;font-weight:700}.sp-st-dn{color:#f87171;font-weight:700}.sp-st-eq{color:#facc15;font-weight:700}
+
+
+/* ==================== V5.2 FIXES (v81): DESKTOP 1280px & IPHONE 390px ==================== */
+.setup-report-tabs.cols-1 { grid-template-columns: 1fr; }
+.setup-report-tabs.cols-3 { grid-template-columns: repeat(3, 1fr); }
+
+.bot-open-badge { margin-right: 4px; white-space: nowrap; flex-shrink: 0; }
+.sh-res, .tp-b, .id-score-tag, .ict-tag, .acc-pill, .grade-badge, .sess-tag {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.sh-top { flex-wrap: wrap; gap: 4px; align-items: flex-start; }
+.sh-close-row { flex-wrap: wrap; gap: 4px; }
+.sh-setup-btn { font-size: 9.4px; padding: 0 3px; }
+
+/* Prevent topbar overflow at 1280px when long XAU source badge shows */
+.topbar { gap: 4px; padding: 0 6px; }
+.topbar .brand { gap: 4px; flex-shrink: 0; }
+.topbar .tb-btn { padding: 0 7px; font-size: 11.5px; flex-shrink: 0; }
+.conn-pill {
+  max-width: 168px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex-shrink: 1;
+}
+#connText {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  display: inline-block;
+  max-width: 142px;
+  vertical-align: bottom;
+}
+
+/* Bot card action buttons: prevent squishing small icon button next to "Quét" */
+.bot-actions button, .bot-hd button { flex-shrink: 0; min-width: 28px; }
+
+/* Full signal modal table readability */
+.modal { max-width: min(98vw, 1440px); }
+.tbl-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+.sig-tbl th, .sig-tbl td { white-space: nowrap; padding: 6px 8px; }
+
+/* TV Live full button spacing */
+.tv-full-btn, #tvFullBtn { top: 44px !important; right: 10px !important; }
+
+/* Dedicated iPhone / Small Mobile (<= 480px, e.g. 390x844) */
+@media (max-width: 480px) {
+  html, body, #app { max-width: 100vw; overflow-x: hidden; }
+  .topbar {
+    gap: 3px;
+    padding: 0 4px;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+  }
+  .topbar::-webkit-scrollbar { display: none; }
+  .topbar .brand > span:first-of-type { display: none; }
+  .topbar .sep { display: none; }
+  .topbar .tb-btn { padding: 0 6px; font-size: 11px; height: 28px; }
+  .conn-pill { max-width: 105px; font-size: 9.5px; padding: 2px 5px; }
+  #connText { max-width: 82px; }
+
+  #mobileNav {
+    padding-bottom: max(4px, env(safe-area-inset-bottom));
+    height: calc(54px + env(safe-area-inset-bottom));
+  }
+  .side-pane {
+    padding: 8px 8px calc(74px + env(safe-area-inset-bottom)) 8px !important;
+  }
+
+  .sh-setup-btn { font-size: 8.8px; height: 28px; padding: 0 2px; }
+  .sh-flt-btn, .rev-flt-btn, .flt-side-btn, .rep-mode-btn { min-height: 28px; font-size: 10px; }
+  .sh-tp-grid { gap: 3px; }
+  .sh-tp-cell b { font-size: 10.5px; }
+  .rep-tbl { font-size: 10px; }
+  .rep-tbl th, .rep-tbl td { padding: 4px 3px; }
+
+  .modal { width: 98vw; max-height: 92dvh; margin: 4dvh auto; }
+  .modal-bd { padding: 8px; }
+  .sig-tbl { font-size: 10.5px; }
+}
