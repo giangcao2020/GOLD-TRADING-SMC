@@ -106,6 +106,7 @@
     }),
     sigHistory: storage.get('t49_sig_hist_v48', []),
     shFilter: 'all',
+    shTimeFilter: 'day',
     revFilter: 'all',
     sigTf: null,
     ptAllSetup: 'intraday',
@@ -141,7 +142,127 @@
     const pad = (n) => String(n).padStart(2, '0');
     return `${pad(d.getUTCDate())}/${pad(d.getUTCMonth() + 1)} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())} UTC+7`;
   };
-  const utc7DayKey = (ms) => {
+  // V5.3: Bot cố định lot 0.005, mục tiêu TP tối thiểu theo USD (XAU $15 / BTC $10)
+  const BOT_FIXED_LOT = 0.005;
+  const BOT_TP_USD = { PAXGUSDT: 15, BTCUSDT: 10 };
+  function getBotTpMinPriceDist(sym) {
+    const contract = symMeta(sym).contract || 1;
+    const qty = BOT_FIXED_LOT * contract;
+    const usd = BOT_TP_USD[sym] || 10;
+    return usd / Math.max(1e-9, qty); // XAU: 15 / 0.5 = 30 giá | BTC: 10 / 0.005 = 2000 giá
+  }
+  function getExpectedTpUsd(sym, entry, tp) {
+    if (tp == null || entry == null) return 0;
+    const contract = symMeta(sym).contract || 1;
+    return Math.abs(tp - entry) * BOT_FIXED_LOT * contract;
+  }
+  // V5.3: Tìm vùng Structural Pivot gãy / kế tiếp làm mục tiêu TP1/TP2/TP3
+  function getBrokenStructuralPivotTargets(sym, isLong, entry, minDist) {
+    const ladder = typeof getStructuralPivotLadder === 'function' ? getStructuralPivotLadder(sym) : [];
+    const targetDist = Math.max(minDist || 0, getBotTpMinPriceDist(sym));
+    const minTp1 = isLong ? (entry + targetDist) : (entry - targetDist);
+    // Ưu tiên vùng Structural Pivot đang ở trạng thái GÃY / GIỮ phù hợp chiều lệnh
+    const dirLevels = ladder
+      .filter(lv => lv && Number.isFinite(lv.price) && (isLong ? lv.price > entry : lv.price < entry))
+      .sort((a, b) => isLong ? (a.price - b.price) : (b.price - a.price));
+    const brokenLevels = dirLevels.filter(lv => isLong ? (lv.status === 'GÃY DƯỚI' || lv.kind === 'res' || lv.kind === 'eq') : (lv.status === 'GIỮ TRÊN' || lv.kind === 'sup' || lv.kind === 'eq'));
+    const pool = brokenLevels.length ? brokenLevels : dirLevels;
+
+    const qual = pool.filter(lv => isLong ? lv.price >= minTp1 : lv.price <= minTp1);
+    const step = isLong ? targetDist * 0.65 : -targetDist * 0.65;
+    let tp1Lv = qual[0] || null;
+    let tp2Lv = qual[1] || null;
+    let tp3Lv = qual[2] || null;
+
+    const tp1 = tp1Lv ? tp1Lv.price : minTp1;
+    const tp2 = tp2Lv ? tp2Lv.price : (isLong ? Math.max(tp1 + Math.abs(step), entry + targetDist * 1.6) : Math.min(tp1 - Math.abs(step), entry - targetDist * 1.6));
+    const tp3 = tp3Lv ? tp3Lv.price : (isLong ? Math.max(tp2 + Math.abs(step), entry + targetDist * 2.2) : Math.min(tp2 - Math.abs(step), entry - targetDist * 2.2));
+    const tpTag = tp1Lv ? `Pivot ${tp1Lv.id} (${tp1Lv.status === 'GÃY DƯỚI' ? 'gãy' : 'mốc'})` : `TP min $${BOT_TP_USD[sym] || 10}`;
+    return { tp1, tp2, tp3, tpTag, tp1Id: tp1Lv?.id || '', tp2Id: tp2Lv?.id || '', tp3Id: tp3Lv?.id || '' };
+  }
+
+  // V5.5: Mục tiêu lợi nhuận ngày ($15 USD) & Cảnh báo Telegram trực tiếp từ trình duyệt
+  const BOT_DAILY_TARGET_USD = 15;
+  function getTgConfig() {
+    return storage.get('t49_tg_cfg_v55', { enabled: false, token: '', chatId: '' }) || { enabled: false, token: '', chatId: '' };
+  }
+  function saveTgConfig(cfg) {
+    storage.set('t49_tg_cfg_v55', cfg);
+  }
+  async function sendTelegramMessage(text, overrideCfg = null) {
+    const cfg = overrideCfg || getTgConfig();
+    if (!cfg.token || !cfg.chatId) return { ok: false, error: 'Thiếu Bot Token hoặc Chat ID' };
+    try {
+      const url = `https://api.telegram.org/bot${encodeURIComponent(cfg.token.trim())}/sendMessage`;
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ chat_id: cfg.chatId.trim(), text, parse_mode: 'HTML', disable_web_page_preview: true })
+      });
+      const json = await res.json();
+      if (!res.ok || !json.ok) return { ok: false, error: json.description || `HTTP ${res.status}` };
+      return { ok: true };
+    } catch (e) {
+      return { ok: false, error: e.message || 'Lỗi mạng' };
+    }
+  }
+  function maybeNotifyTelegramSignal(sig) {
+    const cfg = getTgConfig();
+    if (!cfg.enabled || !cfg.token || !cfg.chatId || !sig) return;
+    const key = sig.id || `${sig.sym}_${sig.side}_${sig.time || Math.round(sig.entry)}`;
+    const sent = storage.get('t49_tg_sent_v55', {}) || {};
+    if (sent[key]) return;
+    sent[key] = Date.now();
+    // Giữ tối đa 200 id đã gửi
+    const keys = Object.keys(sent);
+    if (keys.length > 200) {
+      keys.sort((a, b) => sent[a] - sent[b]).slice(0, keys.length - 200).forEach(k => delete sent[k]);
+    }
+    storage.set('t49_tg_sent_v55', sent);
+    const sideTxt = sig.side === 'long' ? '🟢 BUY' : '🔴 SELL';
+    const tpUsd1 = getExpectedTpUsd(sig.sym, sig.entry, sig.tp1).toFixed(1);
+    const msg = [
+      `<b>${sideTxt} ${symMeta(sig.sym).label} · ${TF_LBL[sig.tf] || sig.tf}</b>`,
+      sig.entryTrigger ? `Tín hiệu: <b>${sig.entryTrigger}</b>` : '',
+      `Entry: <b>${fmtP(sig.entry, sig.sym)}</b>`,
+      `SL: <b>${fmtP(sig.sl, sig.sym)}</b>`,
+      `TP1: <b>${fmtP(sig.tp1, sig.sym)}</b> (+$${tpUsd1} @ 0.005 lot)`,
+      sig.tp2 != null ? `TP2: <b>${fmtP(sig.tp2, sig.sym)}</b>` : '',
+      sig.tpLabel ? `Mục tiêu: ${sig.tpLabel}` : '',
+      `🕒 ${fmtTimeUtc7(sig.time || Date.now())}`
+    ].filter(Boolean).join('\n');
+    sendTelegramMessage(msg);
+  }
+  function initTelegramUI() {
+    const chk = $('#tgEnabled'), tok = $('#tgBotToken'), cid = $('#tgChatId');
+    const badge = $('#tgStatusBadge'), msgEl = $('#tgTestMsg');
+    if (!chk || !tok || !cid) return;
+    const cfg = getTgConfig();
+    chk.checked = Boolean(cfg.enabled);
+    tok.value = cfg.token || '';
+    cid.value = cfg.chatId || '';
+    const updBadge = (c) => {
+      if (!badge) return;
+      if (c.enabled && c.token && c.chatId) { badge.className = 'acc-pill high'; badge.textContent = 'Đang bật'; }
+      else { badge.className = 'acc-pill low'; badge.textContent = 'Chưa bật'; }
+    };
+    updBadge(cfg);
+    if ($('#btnSaveTg')) $('#btnSaveTg').addEventListener('click', () => {
+      const next = { enabled: Boolean(chk.checked), token: tok.value.trim(), chatId: cid.value.trim() };
+      saveTgConfig(next);
+      updBadge(next);
+      if (msgEl) msgEl.textContent = next.enabled ? '✅ Đã lưu & bật gửi Telegram tự động.' : 'Đã lưu cấu hình Telegram (đang tắt).';
+      toast('Đã lưu cấu hình Telegram');
+    });
+    if ($('#btnTestTg')) $('#btnTestTg').addEventListener('click', async () => {
+      const tmp = { enabled: true, token: tok.value.trim(), chatId: cid.value.trim() };
+      if (msgEl) msgEl.textContent = '⏳ Đang gửi tin nhắn thử…';
+      const r = await sendTelegramMessage(`<b>✅ 49Trading GOLD-SMC V5.5</b>\nKết nối Telegram thành công!\n🕒 ${fmtTimeUtc7(Date.now())}`, tmp);
+      if (msgEl) msgEl.textContent = r.ok ? '✅ Gửi thành công! Kiểm tra Telegram của bạn.' : `❌ Lỗi: ${r.error}`;
+    });
+  }
+
+    const utc7DayKey = (ms) => {
     if (!ms) return '';
     const d = new Date(ms + 7 * 3600000);
     return `${d.getUTCFullYear()}-${d.getUTCMonth() + 1}-${d.getUTCDate()}`;
@@ -3590,7 +3711,7 @@
     const mxBox = $('#smcMatrixBox');
     const stBox = $('#smcStepsBox');
     const titleEl = $('#smcFilterTitle');
-    if (!flt || !badge || !sumBox || !mxBox || !stBox) return;
+    if (!flt || !badge || !sumBox || !mxBox) return;
     if (titleEl) titleEl.textContent = isH4 ? 'Báo cáo SMC H4 (D1 → H4 → M15)' : 'Báo cáo SMC H2 (H2 → M45 → M15)';
     $$('.setup-rep-btn').forEach(b => b.classList.toggle('active', b.dataset.srep === state.activeSetupReport));
 
@@ -3660,12 +3781,7 @@
     `;
     mxBox.innerHTML = matrixHtml;
 
-    const coreBadge = coreOk ? ' <span class="chk-ok" style="font-size:10px">· ĐỦ ĐK VÀO LỆNH (cho phép bỏ qua 3, 5, 10)</span>' : ' <span style="color:var(--text-3);font-size:10px">· Cho phép bỏ qua mục 3, 5, 10</span>';
-    stBox.innerHTML = `<div class="liq-cat-title">Checklist 10 bước ${isBuy ? 'BUY' : 'SELL'} (${isH4 ? 'D1 → H4 → M15' : 'H2 → M45 → M15'})${coreBadge}</div><div class="smc-steps">` +
-      steps.map((s, idx) => `<div class="smc-step-row ${s.ok ? 'ok' : (s.optional ? 'wait' : 'no')}">
-        <span>${s.text}<small>${s.detail}</small></span>
-        <span class="${s.ok ? 'chk-ok' : 'chk-no'}">${s.ok ? '✓' : (s.optional ? '○' : '×')}</span>
-      </div>`).join('') + `</div>`;
+    if (stBox) stBox.innerHTML = '';
 
     // Sync compact matrix inside Signal Modal (kept strictly separated by H1 vs H4 report)
     const modalWrap = $('#modalSmcFilterWrap');
@@ -3892,10 +4008,8 @@
     });
 
     renderSmcEntryFilter();
-    $('#sigScoreLbl').textContent = `${sig.score}/7`;
-    $('#sigChecklist').innerHTML = sig.checks.map(c =>
-      `<div class="chk-row"><span>${c.label}<br><small style="color:var(--text-3)">${c.detail}</small></span><span class="${c.ok ? 'chk-ok' : 'chk-no'}">${c.ok ? '✓ Đạt' : '× Chưa'}</span></div>`
-    ).join('');
+    if ($('#sigScoreLbl')) $('#sigScoreLbl').textContent = `${sig.score}/7`;
+    if ($('#sigChecklist')) $('#sigChecklist').innerHTML = '';
 
     $('#dataTech').innerHTML = `
       <div class="kv-row"><span>EMA 50</span><b>${fmtP(sig.e50)}</b></div>
@@ -4165,11 +4279,18 @@
             }
             if (nearFvg && nearOb) break;
           }
+          // V5.3: Bắt buộc ưu tiên OB mới + tín hiệu MSS rõ ràng theo đúng hướng lệnh
+          const _subWin = arr.slice(Math.max(0, i - 45), i + 1);
+          const _subStruct = detectStructure(_subWin, Math.min(4, state.cfg?.swingLen || 5));
+          const _hasMss = Boolean(_subStruct.events.slice(-4).some(e => (e.isMss || e.type === 'choch') && (isLong ? e.dir === 'up' : e.dir === 'dn')));
+          const _freshObs = detectOBs(_subWin, 1.05, 6);
+          const _obMaxIdx = _subWin.length - 1;
+          const _hasNewOb = Boolean(nearOb || _freshObs.some(o => (isLong ? o.dir === 'bull' : o.dir === 'bear') && (_obMaxIdx - (o.idx ?? 0)) <= 12));
+          const _obMssOk = _hasNewOb && _hasMss;
           const _preIct = detectIctSmcSetups(arr, i, isLong, atr, nearFvg, nearOb);
           const _stdOk = trendOk && rsiOk && pullbackOk && confirmCandle && (sweepLike || dispLike);
-          if (!counterMtfTag && !_preIct && !_stdOk) continue;
-          // Require structural zone OR sweep rejection to avoid noisy entries
-          if (!nearFvg && !nearOb && !sweepLike) continue;
+          if (!_obMssOk && !counterMtfTag && !_preIct && !_stdOk) continue;
+          const _entryTriggerTag = _obMssOk ? 'OB mới + MSS' : (_preIct ? _preIct.tag : 'SMC Pullback');
           const look = arr.slice(Math.max(0, i - 36), i);
           const histPools = look.length ? [
             { dir: 'up', price: Math.max(...look.map(b => b.h)), shortLbl: 'BSL', kind: 'SH' },
@@ -4179,13 +4300,17 @@
           const hSwH = hLook.length ? Math.max(...hLook.map(b => b.h)) : entry;
           const hSwL = hLook.length ? Math.min(...hLook.map(b => b.l)) : entry;
           const atrForSetup = getAtrForTf(sym, setupAtrTf, 14).atr || atr;
-          const smartH = computeSmartSlTp(isLong, entry, atrForSetup, nearFvg, nearOb, histPools, tf, setupAtrTf, hSwH, hSwL, { sym, atrTf: setupAtrTf, allowTightRange: true, slAtrMult: setup === 'm5_h1' ? 1.05 : (setup === 'h1' ? 1.25 : 1.45), minRr1: 1.0, allFvgs: detectFVGs(arr.slice(Math.max(0, i - 60), i + 1)), allObs: detectOBs(arr.slice(Math.max(0, i - 60), i + 1), 1.05, 6), swingHigh: hSwH, swingLow: hSwL });
+          const smartH = computeSmartSlTp(isLong, entry, atrForSetup, nearFvg, nearOb, histPools, tf, setupAtrTf, hSwH, hSwL, { sym, atrTf: setupAtrTf, allowTightRange: true, slAtrMult: setup === 'm5_h1' ? 1.05 : (setup === 'h1' ? 1.25 : 1.45), minRr1: 1.0, allFvgs: detectFVGs(arr.slice(Math.max(0, i - 60), i + 1)), allObs: _freshObs, swingHigh: hSwH, swingLow: hSwL });
           const sl = smartH.sl;
           const slDist = smartH.slDist;
-          const tp1 = smartH.tp1;
-          const tp2 = smartH.tp2;
-          const tp3 = smartH.tp3;
-          const rr = smartH.rr1;
+          // V5.3: TP theo vùng Structural Pivot gãy, tối thiểu $15 (XAU) / $10 (BTC) tại 0.005 lot
+          const _pivTp = getBrokenStructuralPivotTargets(sym, isLong, entry, getBotTpMinPriceDist(sym));
+          const tp1 = _pivTp.tp1;
+          const tp2 = _pivTp.tp2;
+          const tp3 = _pivTp.tp3;
+          const rr = Math.abs(tp1 - entry) / Math.max(1e-6, slDist);
+          const _rr2 = Math.abs(tp2 - entry) / Math.max(1e-6, slDist);
+          const _rr3 = Math.abs(tp3 - entry) / Math.max(1e-6, slDist);
           let activeSl = sl;
           let beMoved = false;
           let hitTp1 = false, hitTp2 = false, hitTp3 = false;
@@ -4196,26 +4321,13 @@
           const maxBars = setup === 'm5_h1' ? 288 : (setup === 'h1' ? 288 : 576);
           const endScan = Math.min(arr.length - 1, i + maxBars);
           for (let j = i + 1; j <= endScan; j++) {
+            // V5.3: Bỏ kéo SL về BE — để lệnh tự chạy tới khi đạt ít nhất TP1 hoặc chạm SL gốc
             if (isLong) {
-              if (!hitTp1 && arr[j].h >= tp1) { hitTp1 = true; beMoved = true; activeSl = entry; closePrice = tp1; closeTime = arr[j].t; closeReason = 'Chạm TP1'; }
-              if (hitTp1 && !hitTp2 && arr[j].h >= tp2) { hitTp2 = true; closePrice = tp2; closeTime = arr[j].t; closeReason = 'Chạm TP2'; }
-              if (hitTp2 && !hitTp3 && arr[j].h >= tp3) { hitTp3 = true; closePrice = tp3; closeTime = arr[j].t; closeReason = 'Chạm TP3'; status = 'win'; break; }
-              if (arr[j].l <= activeSl) {
-                status = hitTp1 ? 'win' : 'loss';
-                if (!hitTp1) { closePrice = activeSl; closeTime = arr[j].t; closeReason = 'Chạm SL'; }
-                else { closeReason = hitTp2 ? 'TP2 (BE)' : 'TP1 (BE)'; }
-                break;
-              }
+              if (!hitTp1 && arr[j].h >= tp1) { hitTp1 = true; closePrice = tp1; closeTime = arr[j].t; closeReason = 'Chạm TP1'; status = 'win'; break; }
+              if (arr[j].l <= activeSl) { status = 'loss'; closePrice = activeSl; closeTime = arr[j].t; closeReason = 'Chạm SL'; break; }
             } else {
-              if (!hitTp1 && arr[j].l <= tp1) { hitTp1 = true; beMoved = true; activeSl = entry; closePrice = tp1; closeTime = arr[j].t; closeReason = 'Chạm TP1'; }
-              if (hitTp1 && !hitTp2 && arr[j].l <= tp2) { hitTp2 = true; closePrice = tp2; closeTime = arr[j].t; closeReason = 'Chạm TP2'; }
-              if (hitTp2 && !hitTp3 && arr[j].l <= tp3) { hitTp3 = true; closePrice = tp3; closeTime = arr[j].t; closeReason = 'Chạm TP3'; status = 'win'; break; }
-              if (arr[j].h >= activeSl) {
-                status = hitTp1 ? 'win' : 'loss';
-                if (!hitTp1) { closePrice = activeSl; closeTime = arr[j].t; closeReason = 'Chạm SL'; }
-                else { closeReason = hitTp2 ? 'TP2 (BE)' : 'TP1 (BE)'; }
-                break;
-              }
+              if (!hitTp1 && arr[j].l <= tp1) { hitTp1 = true; closePrice = tp1; closeTime = arr[j].t; closeReason = 'Chạm TP1'; status = 'win'; break; }
+              if (arr[j].h >= activeSl) { status = 'loss'; closePrice = activeSl; closeTime = arr[j].t; closeReason = 'Chạm SL'; break; }
             }
             // Cắt/Chốt sớm cân đối: giữ tối thiểu 4 nến (1h), bỏ qua Killzone & Sideway, chỉ đóng khi CHoCH 2 nến rõ lực
             // Quy tắc V4.0: cho phép giữ qua ngày (XAU & BTC); KHÔNG giữ qua tuần (reset 00:00 UTC Thứ Hai)
@@ -4261,20 +4373,21 @@
           const achievedR = (closeReason && closeReason.includes('sớm') && priceDelta != null) ? (priceDelta / Math.max(1e-6, slDist)) : (hitTp3 ? smartH.rr3 : (hitTp2 ? smartH.rr2 : (hitTp1 ? smartH.rr1 : (status === 'loss' ? -1.0 : 0))));
           const sess = getSessionNameUtc7(c.t);
           const ictSetup = detectIctSmcSetups(arr, i, isLong, atr, nearFvg, nearOb);
-          const grade = ictSetup ? ictSetup.grade : ((nearFvg && nearOb && sweepLike && rr >= 1.5) ? 'A+' : ((nearFvg || nearOb) && rr >= 1.5 ? 'A' : 'B'));
+          const grade = _obMssOk ? 'A+' : (ictSetup ? ictSetup.grade : ((nearFvg && nearOb && sweepLike && rr >= 1.5) ? 'A+' : ((nearFvg || nearOb) && rr >= 1.5 ? 'A' : 'B')));
           items.push({
             id: `bt_${sym}_${setup}_${tf}_${c.t}`,
             sym, tf, setup, atrTf: setupAtrTf,
             side: isLong ? 'long' : 'short',
             entry, sl, tp1, tp2, tp3,
             hitTp1, hitTp2, hitTp3, beMoved, tpReachedPct,
-            tpLabel: `${isLong ? 'BSL' : 'SSL'} (ATR ${TF_LBL[setupAtrTf]})`,
+            tpLabel: _pivTp.tpTag,
+            entryTrigger: _entryTriggerTag,
             rr: achievedR || rr,
-            rr1: smartH.rr1, rr2: smartH.rr2, rr3: smartH.rr3,
+            rr1: rr, rr2: _rr2, rr3: _rr3,
             status,
             session: sess,
             grade,
-            ictTag: ictSetup ? ictSetup.tag : '',
+            ictTag: ictSetup ? ictSetup.tag : _entryTriggerTag,
             ictName: ictSetup ? ictSetup.name : '',
             time: c.t,
             cancelCond,
@@ -4329,19 +4442,20 @@
         const entry = c.c;
         const atr = getAtrForTf(sym, setupAtrTf, 14).atr || atrFill[bestI] || (entry * 0.004);
         const smartF = computeSmartSlTp(bestIsLong, entry, atr, null, null, [], '15m', setupAtrTf, null, null, { sym, atrTf: setupAtrTf, allowTightRange: true, slAtrMult: setup === 'h1' ? 1.25 : 1.45, minRr1: 1.0 });
+        const _pivF = getBrokenStructuralPivotTargets(sym, bestIsLong, entry, getBotTpMinPriceDist(sym));
+        smartF.tp1 = _pivF.tp1; smartF.tp2 = _pivF.tp2; smartF.tp3 = _pivF.tp3;
+        smartF.rr1 = Math.abs(_pivF.tp1 - entry) / Math.max(1e-6, smartF.slDist);
+        smartF.rr2 = Math.abs(_pivF.tp2 - entry) / Math.max(1e-6, smartF.slDist);
+        smartF.rr3 = Math.abs(_pivF.tp3 - entry) / Math.max(1e-6, smartF.slDist);
         let activeSl = smartF.sl, hitTp1 = false, hitTp2 = false, hitTp3 = false, beMoved = false;
         let status = 'open', closeTime = null, closePrice = null, closeReason = '';
         for (let j = bestI + 1; j <= Math.min(arrFill.length - 1, bestI + (setup === 'h1' ? 288 : 576)); j++) {
           if (bestIsLong) {
-            if (!hitTp1 && arrFill[j].h >= smartF.tp1) { hitTp1 = true; beMoved = true; activeSl = entry; closePrice = smartF.tp1; closeTime = arrFill[j].t; closeReason = 'Chạm TP1'; }
-            if (hitTp1 && !hitTp2 && arrFill[j].h >= smartF.tp2) { hitTp2 = true; closePrice = smartF.tp2; closeTime = arrFill[j].t; closeReason = 'Chạm TP2'; }
-            if (hitTp2 && !hitTp3 && arrFill[j].h >= smartF.tp3) { hitTp3 = true; closePrice = smartF.tp3; closeTime = arrFill[j].t; closeReason = 'Chạm TP3'; status = 'win'; break; }
-            if (arrFill[j].l <= activeSl) { status = hitTp1 ? 'win' : 'loss'; if (!hitTp1) { closePrice = activeSl; closeTime = arrFill[j].t; closeReason = 'Chạm SL'; } break; }
+            if (!hitTp1 && arrFill[j].h >= smartF.tp1) { hitTp1 = true; closePrice = smartF.tp1; closeTime = arrFill[j].t; closeReason = 'Chạm TP1'; status = 'win'; break; }
+            if (arrFill[j].l <= activeSl) { status = 'loss'; closePrice = activeSl; closeTime = arrFill[j].t; closeReason = 'Chạm SL'; break; }
           } else {
-            if (!hitTp1 && arrFill[j].l <= smartF.tp1) { hitTp1 = true; beMoved = true; activeSl = entry; closePrice = smartF.tp1; closeTime = arrFill[j].t; closeReason = 'Chạm TP1'; }
-            if (hitTp1 && !hitTp2 && arrFill[j].l <= smartF.tp2) { hitTp2 = true; closePrice = smartF.tp2; closeTime = arrFill[j].t; closeReason = 'Chạm TP2'; }
-            if (hitTp2 && !hitTp3 && arrFill[j].l <= smartF.tp3) { hitTp3 = true; closePrice = smartF.tp3; closeTime = arrFill[j].t; closeReason = 'Chạm TP3'; status = 'win'; break; }
-            if (arrFill[j].h >= activeSl) { status = hitTp1 ? 'win' : 'loss'; if (!hitTp1) { closePrice = activeSl; closeTime = arrFill[j].t; closeReason = 'Chạm SL'; } break; }
+            if (!hitTp1 && arrFill[j].l <= smartF.tp1) { hitTp1 = true; closePrice = smartF.tp1; closeTime = arrFill[j].t; closeReason = 'Chạm TP1'; status = 'win'; break; }
+            if (arrFill[j].h >= activeSl) { status = 'loss'; closePrice = activeSl; closeTime = arrFill[j].t; closeReason = 'Chạm SL'; break; }
           }
           if (j >= bestI + 4) {
             const sh = detectEarlyExitShift(arrFill, j, bestIsLong, atrFill[j] || atr, { respectKillzone: true });
@@ -4658,13 +4772,13 @@
         continue;
       }
       if (s.status !== 'open') continue;
-      const activeSl = s.beMoved ? s.entry : s.sl;
+      const activeSl = s.sl;
       if (s.side === 'long') {
-        if (s.tp1 && cur >= s.tp1) { s.hitTp1 = true; s.beMoved = true; s.status = 'win'; s.closeTime = Date.now(); s.closePrice = cur; s.priceDelta = cur - s.entry; changed = true; }
-        else if (cur <= activeSl) { s.status = s.hitTp1 ? 'win' : 'loss'; s.closeTime = Date.now(); s.closePrice = activeSl; s.priceDelta = activeSl - s.entry; changed = true; }
+        if (s.tp1 && cur >= s.tp1) { s.hitTp1 = true; s.status = 'win'; s.closeTime = Date.now(); s.closePrice = cur; s.priceDelta = cur - s.entry; s.closeReason = 'Chạm TP1'; changed = true; }
+        else if (cur <= activeSl) { s.status = 'loss'; s.closeTime = Date.now(); s.closePrice = activeSl; s.priceDelta = activeSl - s.entry; s.closeReason = 'Chạm SL'; changed = true; }
       } else {
-        if (s.tp1 && cur <= s.tp1) { s.hitTp1 = true; s.beMoved = true; s.status = 'win'; s.closeTime = Date.now(); s.closePrice = cur; s.priceDelta = s.entry - cur; changed = true; }
-        else if (cur >= activeSl) { s.status = s.hitTp1 ? 'win' : 'loss'; s.closeTime = Date.now(); s.closePrice = activeSl; s.priceDelta = s.entry - activeSl; changed = true; }
+        if (s.tp1 && cur <= s.tp1) { s.hitTp1 = true; s.status = 'win'; s.closeTime = Date.now(); s.closePrice = cur; s.priceDelta = s.entry - cur; s.closeReason = 'Chạm TP1'; changed = true; }
+        else if (cur >= activeSl) { s.status = 'loss'; s.closeTime = Date.now(); s.closePrice = activeSl; s.priceDelta = s.entry - activeSl; s.closeReason = 'Chạm SL'; changed = true; }
       }
     }
     const _cf = enforceConflictAndPriorityRules(state.sigHistory);
@@ -5133,18 +5247,46 @@
 
     const cur = state.shSym === 'BTCUSDT' ? rBtc : rXau;
     enforceConflictAndPriorityRules(cur.list);
-    const all = cur.list;
-    const wins = cur.w;
-    const losses = cur.l;
-    const closed = cur.cl;
-    const wr = cur.wr;
+    const _todayKey = utc7DayKey(Date.now());
+    const _thisWkKey = utcWeekKey(Date.now());
+    const _dayList = cur.list.filter(x => utc7DayKey(x.time || 0) === _todayKey);
+    const _wkList = cur.list.filter(x => utcWeekKey(x.time || 0) === _thisWkKey);
+    const _timeMode = state.shTimeFilter || 'day';
+    const all = _timeMode === 'day' ? _dayList : (_timeMode === 'week' ? _wkList : cur.list);
+    const wins = all.filter(x => x.status === 'win').length;
+    const losses = all.filter(x => x.status === 'loss').length;
+    const closed = wins + losses;
+    const wr = closed > 0 ? Math.round((wins / closed) * 100) : 0;
+    $$('.sh-time-btn').forEach(b => {
+      const m = b.dataset.shtime;
+      b.classList.toggle('active', m === _timeMode);
+      if (m === 'day') b.textContent = `Hôm nay (${_dayList.length})`;
+      else if (m === 'week') b.textContent = `Tuần này (${_wkList.length})`;
+      else b.textContent = `Tất cả (${cur.list.length})`;
+    });
 
     badge.className = `acc-pill ${wr >= 60 ? 'high' : (wr >= 45 ? 'mid' : 'low')}`;
     badge.textContent = closed > 0 ? `${symMeta(state.shSym).label} ${wr}% WR` : '--% WR';
 
     const tpr = calcTpRates(all);
     const atrUseLbl = state.shSetup === 'intraday' ? 'Intraday (H4 ưu tiên + H1 · không gồm H2)' : (state.shSetup === 'm5_h1' ? 'ATR H1 · ICT/SMC' : (state.shSetup === 'h1' ? 'ATR H2' : 'ATR H4'));
+    const _dailyPnlClosed = all
+      .filter(x => (x.status === 'win' || x.status === 'loss') && utc7DayKey(x.time || 0) === _todayKey)
+      .reduce((acc, x) => {
+        const cp = Number(x.closePrice != null ? x.closePrice : (x.status === 'win' ? x.tp1 : x.sl));
+        const ct = symMeta(x.sym).contract || 1;
+        return acc + (x.side === 'long' ? cp - x.entry : x.entry - cp) * BOT_FIXED_LOT * ct;
+      }, 0);
+    const _tgtPct = Math.max(0, Math.min(100, Math.round((Math.max(0, _dailyPnlClosed) / BOT_DAILY_TARGET_USD) * 100)));
+    const _tgtHit = _dailyPnlClosed >= BOT_DAILY_TARGET_USD;
     sumBox.innerHTML = `
+      <div style="margin-bottom:6px;padding:6px 8px;border-radius:6px;background:var(--bg-2);border:1px solid ${_tgtHit ? 'var(--up)' : 'var(--border)'}">
+        <div style="display:flex;justify-content:space-between;align-items:center;font-size:10px;margin-bottom:3px">
+          <span>Mục tiêu ngày (0.005 lot): <b>$${BOT_DAILY_TARGET_USD}</b></span>
+          <b class="${_dailyPnlClosed >= 0 ? 'up' : 'down'}">${_dailyPnlClosed >= 0 ? '+$' : '-$'}${Math.abs(_dailyPnlClosed).toFixed(2)} ${_tgtHit ? '· ĐẠT ✓' : `(${_tgtPct}%)`}</b>
+        </div>
+        <div class="acc-meter" style="margin:0"><i style="width:${_tgtPct}%;background:${_tgtHit ? 'var(--up)' : '#0ea5e9'}"></i></div>
+      </div>
       <div class="sh-stats">
         <div class="sh-stat"><span>Tổng</span><b>${all.length}</b></div>
         <div class="sh-stat"><span>WIN</span><b class="up">${wins}</b></div>
@@ -5152,9 +5294,9 @@
         <div class="sh-stat"><span>Winrate</span><b class="gold">${closed > 0 ? wr + '%' : '—'}</b></div>
       </div>
       <div class="tp-rates-row">
-        <div class="tp-rate-box"><span>Đạt TP1 (SL→BE)</span><b class="up">${tpr.p1}%</b><small>${tpr.t1}/${tpr.n}</small></div>
-        <div class="tp-rate-box"><span>Đạt TP2</span><b class="gold">${tpr.p2}%</b><small>${tpr.t2}/${tpr.n}</small></div>
-        <div class="tp-rate-box"><span>Đạt TP3</span><b style="color:#0ea5e9">${tpr.p3}%</b><small>${tpr.t3}/${tpr.n}</small></div>
+        <div class="tp-rate-box"><span>Đạt TP1 (${_timeMode === 'day' ? 'Hôm nay' : (_timeMode === 'week' ? 'Tuần' : 'Tất cả')})</span><b class="up">${tpr.p1}%</b><small>${tpr.t1}/${tpr.n}</small></div>
+        <div class="tp-rate-box"><span>TP Mục tiêu (0.005)</span><b class="gold">$${BOT_TP_USD[state.shSym] || 10}</b><small>${symMeta(state.shSym).label}</small></div>
+        <div class="tp-rate-box"><span>Đạt TP2 / TP3</span><b style="color:#0ea5e9">${tpr.p2}% / ${tpr.p3}%</b><small>${tpr.t2}/${tpr.t3}</small></div>
       </div>
       <div style="font-size:9.3px;color:var(--text-3);margin-bottom:4px">Vào lệnh: <b>${state.shSetup === 'm5_h1' ? 'M5' : (state.shSetup === 'intraday' ? 'M5/M15' : 'M15')}</b> · Biên độ SL/TP theo <b>${atrUseLbl}</b></div>
       <div class="acc-meter"><i style="width:${wr}%;background:${wr >= 55 ? 'var(--up)' : (wr >= 45 ? 'var(--gold)' : 'var(--down)')}"></i></div>
@@ -5191,7 +5333,7 @@
         <span class="tp-b ${tp1H ? 'hit' : ''}">TP1 ${tp1H ? '✓' : '×'}</span>
         <span class="tp-b ${tp2H ? 'hit' : ''}">TP2 ${tp2H ? '✓' : '×'}</span>
         <span class="tp-b ${tp3H ? 'hit' : ''}">TP3 ${tp3H ? '✓' : '×'}</span>
-        ${tp1H && !tp3H ? '<span class="tp-b be">SL→BE</span>' : ''}
+        ${s.tpLabel ? `<span class="sh-piv-tag">TP: ${s.tpLabel}</span>` : ''}
         <span class="tp-b ${tpPct > 0 ? 'hit' : ''}">${tpPct}% mục tiêu</span>
       </div>`;
       return `<div class="sh-row ${s.status}">
@@ -5204,9 +5346,9 @@
           <span>SL <b class="down">${fmtP(s.sl, s.sym)}</b></span>
         </div>
         <div class="sh-tp-grid">
-          <div class="sh-tp-cell ${tp1H ? 'hit' : ''}"><span>TP1</span><b>${s.tp1 != null ? fmtP(s.tp1, s.sym) : '—'}</b><small>${s.tp1 != null ? fmtP(Math.abs(s.tp1 - s.entry), s.sym) + ' giá' : ''}</small></div>
-          <div class="sh-tp-cell ${tp2H ? 'hit' : ''}"><span>TP2</span><b>${s.tp2 != null ? fmtP(s.tp2, s.sym) : '—'}</b><small>${s.tp2 != null ? fmtP(Math.abs(s.tp2 - s.entry), s.sym) + ' giá' : ''}</small></div>
-          <div class="sh-tp-cell ${tp3H ? 'hit' : ''}"><span>TP3</span><b>${s.tp3 != null ? fmtP(s.tp3, s.sym) : '—'}</b><small>${s.tp3 != null ? fmtP(Math.abs(s.tp3 - s.entry), s.sym) + ' giá' : ''}</small></div>
+          <div class="sh-tp-cell ${tp1H ? 'hit' : ''}"><span>TP1</span><b>${s.tp1 != null ? fmtP(s.tp1, s.sym) : '—'}</b><small>${s.tp1 != null ? '+$' + getExpectedTpUsd(s.sym, s.entry, s.tp1).toFixed(1) : ''}</small></div>
+          <div class="sh-tp-cell ${tp2H ? 'hit' : ''}"><span>TP2</span><b>${s.tp2 != null ? fmtP(s.tp2, s.sym) : '—'}</b><small>${s.tp2 != null ? '+$' + getExpectedTpUsd(s.sym, s.entry, s.tp2).toFixed(1) : ''}</small></div>
+          <div class="sh-tp-cell ${tp3H ? 'hit' : ''}"><span>TP3</span><b>${s.tp3 != null ? fmtP(s.tp3, s.sym) : '—'}</b><small>${s.tp3 != null ? '+$' + getExpectedTpUsd(s.sym, s.entry, s.tp3).toFixed(1) : ''}</small></div>
         </div>
         ${tpBadges}
         <div class="sh-meta" style="margin-top:2px;color:var(--text-3);font-size:9.8px">
@@ -5267,21 +5409,13 @@
         }
         const hi = Math.max(curPrice, lastBar && lastBar.t >= (o.barT || 0) ? lastBar.h : curPrice);
         const lo = Math.min(curPrice, lastBar && lastBar.t >= (o.barT || 0) ? lastBar.l : curPrice);
-        const origDist = Math.abs(o.entry - (o.origSl ?? o.sl)) || 0;
+        // V5.3: Bỏ kéo SL về BE — bot tự chạy tới khi đạt ít nhất TP1 hoặc chạm SL gốc
         if (o.side === 'long') {
-          if (lo <= o.sl) closeAutoBotOrder(sym, o.sl, o.beMoved ? 'HOÀ VỐN (BE)' : 'SL');
-          else if (hi >= o.tp1) closeAutoBotOrder(sym, o.tp1, 'TP1 BSL');
-          else if (!o.beMoved && origDist > 0 && hi >= o.entry + origDist * 0.85) {
-            o.origSl = o.sl; o.sl = o.entry; o.beMoved = true; saveAutoBots();
-            toast(`🛡️ Bot ${symMeta(sym).label} dời SL hoà vốn (+0.85R)`);
-          }
+          if (lo <= o.sl) closeAutoBotOrder(sym, o.sl, 'SL');
+          else if (hi >= o.tp1) closeAutoBotOrder(sym, o.tp1, 'TP1');
         } else {
-          if (hi >= o.sl) closeAutoBotOrder(sym, o.sl, o.beMoved ? 'HOÀ VỐN (BE)' : 'SL');
-          else if (lo <= o.tp1) closeAutoBotOrder(sym, o.tp1, 'TP1 SSL');
-          else if (!o.beMoved && origDist > 0 && lo <= o.entry - origDist * 0.85) {
-            o.origSl = o.sl; o.sl = o.entry; o.beMoved = true; saveAutoBots();
-            toast(`🛡️ Bot ${symMeta(sym).label} dời SL hoà vốn (+0.85R)`);
-          }
+          if (hi >= o.sl) closeAutoBotOrder(sym, o.sl, 'SL');
+          else if (lo <= o.tp1) closeAutoBotOrder(sym, o.tp1, 'TP1');
         }
         continue;
       }
@@ -5297,14 +5431,15 @@
         if (sBarT && sBarT === bot.lastBarT) break;
         const dist = Math.abs(sig.entry - sig.sl);
         if (!dist) continue;
-        const riskUsd = bot.balance * ((bot.riskPct || 1) / 100);
         const contract = symMeta(sym).contract || 1;
-        const lot = riskUsd / (dist * contract);
+        const lot = BOT_FIXED_LOT;
         const qty = lot * contract;
+        const riskUsd = dist * qty;
+        const _pivBot = getBrokenStructuralPivotTargets(sym, sig.side === 'long', sig.entry, getBotTpMinPriceDist(sym));
         bot.open = {
           id: uid(), sym, tf, side: sig.side,
-          entry: sig.entry, sl: sig.sl, tp1: sig.tp1, tp2: sig.tp2,
-          tpLabel: sig.tp1Label || (sig.side === 'long' ? 'BSL' : 'SSL'),
+          entry: sig.entry, sl: sig.sl, tp1: _pivBot.tp1, tp2: _pivBot.tp2, tp3: _pivBot.tp3,
+          tpLabel: _pivBot.tpTag,
           lot, qty, riskUsd, barT: sBarT, openTime: Date.now()
         };
         bot.lastBarT = sBarT;
@@ -5339,7 +5474,7 @@
       let wBal = 10000, wHist = [];
       for (const s of closed) {
         const isL = s.side === 'long';
-        const q = 0.01 * contractA;
+        const q = BOT_FIXED_LOT * contractA;
         const cp = Number(s.closePrice != null ? s.closePrice : (s.status === 'win' ? s.tp1 : s.sl));
         const pnl = (isL ? cp - s.entry : s.entry - cp) * q;
         wBal += pnl;
@@ -5375,7 +5510,7 @@
       const sl = Number(s.sl) || entry;
       const slDist = Math.max(1e-6, Math.abs(entry - sl));
       const contract = symMeta(sym).contract || 1;
-      const lot = 0.01; // Quy tắc V4.0: Bot giao dịch lot tối đa 0.01
+      const lot = BOT_FIXED_LOT; // V5.3: Bot đi lot cố định 0.005
       const qty = lot * contract;
       const riskUsd = Math.max(1e-6, slDist * qty);
       if (s.status === 'win' || s.status === 'loss') {
@@ -5395,7 +5530,7 @@
           tp1: s.tp1, tp2: s.tp2, tp3: s.tp3,
           lot, qty,
           closePrice: closeP,
-          reason: s.closeReason || (s.status === 'win' ? (s.hitTp3 ? 'TP3' : (s.hitTp2 ? 'TP2' : 'TP1 (BE)')) : 'SL'),
+          reason: s.closeReason || (s.status === 'win' ? (s.hitTp3 ? 'TP3' : (s.hitTp2 ? 'TP2' : 'TP1')) : 'SL'),
           pnl: +pnl.toFixed(2),
           openTime: s.time,
           closeTime: s.closeTime || s.time,
@@ -5493,9 +5628,11 @@
         const entry = c.c;
         const slDist = Math.max(entry * 0.0025, Math.min(entry * (sym === 'PAXGUSDT' ? 0.04 : 0.08), a4 * 0.95));
         const sl = isLong ? entry - slDist : entry + slDist;
-        const tp1 = isLong ? entry + slDist * 1.2 : entry - slDist * 1.2;
-        const tp2 = isLong ? entry + slDist * 2.0 : entry - slDist * 2.0;
-        const tp3 = isLong ? entry + slDist * 3.0 : entry - slDist * 3.0;
+        const _minTpD = getBotTpMinPriceDist(sym);
+        const _tp1D = Math.max(slDist * 1.2, _minTpD);
+        const tp1 = isLong ? entry + _tp1D : entry - _tp1D;
+        const tp2 = isLong ? entry + _tp1D * 1.6 : entry - _tp1D * 1.6;
+        const tp3 = isLong ? entry + _tp1D * 2.2 : entry - _tp1D * 2.2;
         let hitTp1 = false, status = null, closeP = entry, closeT = c.t, closeR = '';
         const wk0 = utcWeekKey(c.t);
         for (let j = i + 1; j < Math.min(h1.length, i + 120); j++) {
@@ -5506,22 +5643,13 @@
             closeP = ep; closeT = b.t; status = (hitTp1 || d >= 0) ? 'win' : 'loss'; closeR = 'Cuối tuần';
             break;
           }
+          // V5.3: Bỏ kéo SL về BE — chạy đến khi đạt tối thiểu TP1 hoặc chạm SL gốc
           if (isLong) {
-            if (!hitTp1 && b.h >= tp1) { hitTp1 = true; closeP = tp1; closeT = b.t; closeR = 'TP1 (BE)'; }
-            if (hitTp1 && b.h >= tp2) { closeP = tp2; closeT = b.t; closeR = 'TP2'; status = 'win'; break; }
-            if (b.l <= (hitTp1 ? entry : sl)) {
-              status = hitTp1 ? 'win' : 'loss';
-              if (!hitTp1) { closeP = sl; closeT = b.t; closeR = 'SL'; }
-              break;
-            }
+            if (b.h >= tp1) { hitTp1 = true; closeP = tp1; closeT = b.t; closeR = 'TP1'; status = 'win'; break; }
+            if (b.l <= sl) { status = 'loss'; closeP = sl; closeT = b.t; closeR = 'SL'; break; }
           } else {
-            if (!hitTp1 && b.l <= tp1) { hitTp1 = true; closeP = tp1; closeT = b.t; closeR = 'TP1 (BE)'; }
-            if (hitTp1 && b.l <= tp2) { closeP = tp2; closeT = b.t; closeR = 'TP2'; status = 'win'; break; }
-            if (b.h >= (hitTp1 ? entry : sl)) {
-              status = hitTp1 ? 'win' : 'loss';
-              if (!hitTp1) { closeP = sl; closeT = b.t; closeR = 'SL'; }
-              break;
-            }
+            if (b.l <= tp1) { hitTp1 = true; closeP = tp1; closeT = b.t; closeR = 'TP1'; status = 'win'; break; }
+            if (b.h >= sl) { status = 'loss'; closeP = sl; closeT = b.t; closeR = 'SL'; break; }
           }
         }
         if (!status) continue;
@@ -5828,7 +5956,7 @@
         const badgeLbl = o.status === 'pending' ? 'CHỜ KHỚP' : 'ĐANG MỞ';
         return `<div class="bot-open">
           <div style="display:flex;justify-content:space-between;align-items:center">
-            <b><span class="bot-open-badge">${badgeLbl}</span><span class="${o.side === 'long' ? 'up' : 'down'}">${o.side.toUpperCase()}</span> ${TF_LBL[o.tf] || o.tf} <small style="color:var(--gold)">[${o.srcSetupLbl || ''}]</small> <small style="color:var(--text-3)">(${o.lot.toFixed(2)} lot)</small></b>
+            <b><span class="bot-open-badge">${badgeLbl}</span><span class="${o.side === 'long' ? 'up' : 'down'}">${o.side.toUpperCase()}</span> ${TF_LBL[o.tf] || o.tf} <small style="color:var(--gold)">[${o.srcSetupLbl || ''}]</small> <small style="color:var(--text-3)">(${o.lot.toFixed(3)} lot)</small></b>
             <b class="${uo >= 0 ? 'up' : 'down'} mono">${o.status === 'pending' ? 'Chờ' : ((uo >= 0 ? '+$' : '-$') + Math.abs(uo).toFixed(2))}</b>
           </div>
           <div style="font-size:9.8px;color:var(--text-2);margin:2px 0">Entry <b>${fmtP(o.entry, sym)}</b> · SL <b class="down">${fmtP(o.sl, sym)}</b> · TP1 <b class="up">${fmtP(o.tp1, sym)}</b></div>
@@ -5870,7 +5998,7 @@
         <div class="bot-hd">
           <div class="bot-title">${title}</div>
           <div class="bot-actions">
-            <span class="bot-unified-tag" title="Đồng bộ TOÀN BỘ lệnh Win / Loss / Đang mở từ Intraday (H4 ưu tiên + H1)">Max 0.01 lot · Tuần mới 0h UTC</span>
+            <span class="bot-unified-tag" title="Đồng bộ TOÀN BỘ lệnh Win / Loss / Đang mở từ Intraday (H4 ưu tiên + H1)">0.005 lot · TP XAU $15 / BTC $10</span>
             <button class="bot-toggle ${bot.enabled ? 'on' : ''}" data-bot-toggle="${sym}">${bot.enabled ? '● BẬT' : 'TẮT'}</button>
             <button class="btn-sec" style="height:21px;font-size:9.5px;padding:0 6px" data-bot-scan="${sym}" data-bottf="15m" title="Quét tín hiệu quá khứ">Quét</button>
             <button class="btn-sec" style="height:21px;font-size:9.5px;padding:0 6px" data-bot-reset="${sym}" title="Đặt lại $10k">↺</button>
@@ -5920,7 +6048,7 @@
       const keyFn = (ts) => mode === 'month' ? new Date(ts).toISOString().slice(0, 7) : utcWeekKey(ts);
       for (const sId of ['PAXGUSDT', 'BTCUSDT']) {
         const contract = symMeta(sId).contract || 1;
-        const q = 0.01 * contract;
+        const q = BOT_FIXED_LOT * contract;
         const list = buildFull6MonthTradesForSym(sId);
         for (const s of list) {
           const pk = keyFn(s.time || Date.now());
@@ -5952,7 +6080,7 @@
     const _monthsEst = _h1Len ? (_h1Len / 720).toFixed(1) : '—';
     const archHtml = `<div class="bot-week-archive">
       <div class="bot-week-hd" style="flex-wrap:wrap;gap:4px">
-        <span>📊 Báo cáo Bot (0.01 lot · ${_repMode === 'week' ? _rows.length + ' tuần' : _rows.length + ' tháng'})</span>
+        <span>📊 Báo cáo Bot (0.005 lot · ${_repMode === 'week' ? _rows.length + ' tuần' : _rows.length + ' tháng'})</span>
         <span style="font-size:9.5px;color:var(--text-3)">${_curWk}</span>
       </div>
       <div class="rep-mode-tabs">
@@ -5989,7 +6117,7 @@
       let totTrades = 0;
       for (const sId of ['PAXGUSDT', 'BTCUSDT']) {
         const contract = symMeta(sId).contract || 1;
-        const q = 0.01 * contract;
+        const q = BOT_FIXED_LOT * contract;
         const lbl = symMeta(sId).label;
         const trades = buildFull6MonthTradesForSym(sId);
         totTrades += trades.length;
@@ -6209,42 +6337,28 @@
       const smartB = computeSmartSlTp(isLong, entry, _botAtr, nearFvg, nearOb, botPools, tf, _botAtrTf, bSwH, bSwL, { sym, atrTf: _botAtrTf, allFvgs: detectFVGs(arr.slice(Math.max(0, i - 60), i + 1)), allObs: detectOBs(arr.slice(Math.max(0, i - 60), i + 1), 1.05, 6), swingHigh: bSwH, swingLow: bSwL });
       const slDist = smartB.slDist;
       const sl = smartB.sl;
-      const tp1 = smartB.tp1;
-      const tp2 = smartB.tp2;
-      const tp3 = smartB.tp3;
+      const _pivBack = getBrokenStructuralPivotTargets(sym, isLong, entry, getBotTpMinPriceDist(sym));
+      const tp1 = _pivBack.tp1;
+      const tp2 = _pivBack.tp2;
+      const tp3 = _pivBack.tp3;
       let activeSl = sl;
-      let beMoved = false;
-      let hitTp1 = false, hitTp2 = false, hitTp3 = false;
+      let hitTp1 = false;
 
       const maxBotBars = botObj.setup === 'h1' ? 288 : 576;
       let closeP = null, reason = '', closeIdx = i + 8;
       for (let j = i + 1; j <= Math.min(arr.length - 1, i + maxBotBars); j++) {
+        // V5.3: Bỏ kéo SL về BE — bot tự chạy tới khi đạt ít nhất TP1 hoặc chạm SL gốc
         if (isLong) {
-          if (!hitTp1 && arr[j].h >= tp1) { hitTp1 = true; beMoved = true; activeSl = entry; }
-          if (hitTp1 && !hitTp2 && arr[j].h >= tp2) { hitTp2 = true; }
-          if (hitTp2 && !hitTp3 && arr[j].h >= tp3) { hitTp3 = true; closeP = tp3; reason = 'TP3'; closeIdx = j; break; }
-          if (arr[j].l <= activeSl) {
-            closeP = hitTp3 ? tp3 : (hitTp2 ? tp2 : (hitTp1 ? tp1 : activeSl));
-            reason = hitTp2 ? 'TP2 (BE)' : (hitTp1 ? 'TP1 (BE)' : 'SL');
-            closeIdx = j;
-            break;
-          }
+          if (arr[j].h >= tp1) { hitTp1 = true; closeP = tp1; reason = 'TP1'; closeIdx = j; break; }
+          if (arr[j].l <= activeSl) { closeP = activeSl; reason = 'SL'; closeIdx = j; break; }
         } else {
-          if (!hitTp1 && arr[j].l <= tp1) { hitTp1 = true; beMoved = true; activeSl = entry; }
-          if (hitTp1 && !hitTp2 && arr[j].l <= tp2) { hitTp2 = true; }
-          if (hitTp2 && !hitTp3 && arr[j].l <= tp3) { hitTp3 = true; closeP = tp3; reason = 'TP3'; closeIdx = j; break; }
-          if (arr[j].h >= activeSl) {
-            closeP = hitTp3 ? tp3 : (hitTp2 ? tp2 : (hitTp1 ? tp1 : activeSl));
-            reason = hitTp2 ? 'TP2 (BE)' : (hitTp1 ? 'TP1 (BE)' : 'SL');
-            closeIdx = j;
-            break;
-          }
+          if (arr[j].l <= tp1) { hitTp1 = true; closeP = tp1; reason = 'TP1'; closeIdx = j; break; }
+          if (arr[j].h >= activeSl) { closeP = activeSl; reason = 'SL'; closeIdx = j; break; }
         }
       }
       if (closeP == null) { nextFreeIdx = Math.max(closeIdx, i + 4); continue; }
       nextFreeIdx = Math.max(closeIdx + 2, i + 8);
-      const riskUsd = bal * (riskPct / 100);
-      const qty = riskUsd / slDist;
+      const qty = BOT_FIXED_LOT * contract;
       const pnl = (isLong ? closeP - entry : entry - closeP) * qty;
       bal = +(bal + pnl).toFixed(2);
       hist.unshift({ id: uid(), sym, tf, side: isLong ? 'long' : 'short', entry, sl, tp1, closePrice: closeP, pnl, reason, openTime: c.t, closeTime: arr[closeIdx]?.t || c.t });
@@ -6333,7 +6447,7 @@
         <div class="sh-stat"><span>Winrate</span><b class="gold">${totCl ? totWr + '%' : '—'}</b></div>
       </div>
       <div class="tp-rates-row">
-        <div class="tp-rate-box"><span>Đạt TP1 (SL→BE)</span><b class="up">${allTp.p1}%</b><small>${allTp.t1}/${allTp.n}</small></div>
+        <div class="tp-rate-box"><span>Đạt TP1 (Mục tiêu)</span><b class="up">${allTp.p1}%</b><small>${allTp.t1}/${allTp.n}</small></div>
         <div class="tp-rate-box"><span>Đạt TP2</span><b class="gold">${allTp.p2}%</b><small>${allTp.t2}/${allTp.n}</small></div>
         <div class="tp-rate-box"><span>Đạt TP3</span><b style="color:#0ea5e9">${allTp.p3}%</b><small>${allTp.t3}/${allTp.n}</small></div>
       </div>
@@ -6357,7 +6471,7 @@
       unreal += pnl;
       return `<div class="pos-item">
         <div style="display:flex;justify-content:space-between;align-items:center">
-          <b><span class="bot-open-badge">TAY</span><span class="${o.side === 'long' ? 'up' : 'down'}">${o.side.toUpperCase()}</span> ${symMeta(o.sym).label} ${o.lot ? `<small style="color:var(--gold)">(${o.lot.toFixed(2)} lot)</small>` : ''}</b>
+          <b><span class="bot-open-badge">TAY</span><span class="${o.side === 'long' ? 'up' : 'down'}">${o.side.toUpperCase()}</span> ${symMeta(o.sym).label} ${o.lot ? `<small style="color:var(--gold)">(${o.lot.toFixed(3)} lot)</small>` : ''}</b>
           <b class="${pnl >= 0 ? 'up' : 'down'} mono">${pnl >= 0 ? '+$' : '-$'}${Math.abs(pnl).toFixed(2)}</b>
         </div>
         <div style="color:var(--text-3);font-size:11px">Entry ${fmtP(o.entry, o.sym)} · SL ${fmtP(o.sl, o.sym)} ${o.tp ? `· TP ${fmtP(o.tp, o.sym)}` : ''}</div>
@@ -6899,6 +7013,10 @@
   }));
   $$('.rev-flt-btn').forEach(b => b.addEventListener('click', () => { state.revFilter = b.dataset.revflt; renderReversalListCard(); }));
   $$('.pt-all-setup-btn').forEach(b => b.addEventListener('click', () => { state.ptAllSetup = b.dataset.ptsetup; renderPaperAllSummary(); }));
+  $$('.sh-time-btn').forEach(b => b.addEventListener('click', () => {
+    state.shTimeFilter = b.dataset.shtime;
+    renderSignalHistoryCard();
+  }));
   $$('.sh-flt-btn').forEach(b => b.addEventListener('click', () => {
     state.shFilter = b.dataset.shflt;
     renderSignalHistoryCard();
@@ -7427,4 +7545,5 @@
   state.refreshTimer = setInterval(() => {
     if (!state.replay.active) loadAllForCurrent();
   }, 15000);
+  try { initTelegramUI(); } catch (_) {}
 })();

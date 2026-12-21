@@ -3,8 +3,8 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-<title>XAUUSD SMC PRO V5.2 — Tổng hợp TP1/2/3 · ATR H2/H4</title>
-<link rel="stylesheet" href="style.css?v=81" />
+<title>XAUUSD SMC PRO V5.5 — OB+MSS · Pivot gãy · Lot 0.005</title>
+<link rel="stylesheet" href="style.css?v=84" />
 </head>
 <body>
 <div id="app" class="hide-draw-bar">
@@ -12,7 +12,7 @@
   <header class="topbar">
     <div class="brand">
       <div class="brand-badge">49</div>
-      <span>XAUUSD SMC PRO</span><span style="font-size:9.5px;font-weight:700;color:var(--gold);background:var(--gold-soft);padding:1px 5px;border-radius:4px">V5.2</span>
+      <span>XAUUSD SMC PRO</span><span style="font-size:9.5px;font-weight:700;color:var(--gold);background:var(--gold-soft);padding:1px 5px;border-radius:4px">V5.5</span>
     </div>
     <div class="sep"></div>
 
@@ -272,15 +272,6 @@
             <button class="flt-side-btn" data-fside="short">SELL</button>
           </div>
           <div id="smcMatrixBox"></div>
-          <div id="smcStepsBox"></div>
-        </div>
-
-        <div class="card">
-          <div class="card-hd">
-            <span>Checklist điều kiện vào lệnh (SMC)</span>
-            <span id="sigScoreLbl" class="mono">0/7</span>
-          </div>
-          <div id="sigChecklist"></div>
         </div>
 
         <div class="card" id="reversalListCard">
@@ -352,6 +343,11 @@
             <button class="sh-sym-btn" data-shsym="BTCUSDT">BTCUSDT<small id="wrSymBtc">--%</small></button>
           </div>
           <div id="shSummary"></div>
+          <div class="sh-time-filter-row">
+            <button class="sh-time-btn active" data-shtime="day">Hôm nay</button>
+            <button class="sh-time-btn" data-shtime="week">Tuần này</button>
+            <button class="sh-time-btn" data-shtime="all">Tất cả</button>
+          </div>
           <div class="sh-filter-row">
             <button class="sh-flt-btn active" data-shflt="all">Tất cả</button>
             <button class="sh-flt-btn" data-shflt="win">WIN</button>
@@ -408,6 +404,32 @@
             Khi để trống key hoặc API lỗi/hết lượt, Canvas tự động quay về <code>PAXGUSDT + XAU Spot</code>. Chế độ <b>TV Live</b> luôn dùng trực tiếp <b>OANDA:XAUUSD</b>.
           </div>
         </div>
+        <div class="card" id="tgAlertCard">
+          <div class="card-hd">
+            <span>📨 Gửi tín hiệu qua Telegram</span>
+            <span id="tgStatusBadge" class="acc-pill low" style="font-size:9px">Chưa bật</span>
+          </div>
+          <label style="display:flex;align-items:center;gap:7px;margin-bottom:7px;font-size:11px;cursor:pointer">
+            <input type="checkbox" id="tgEnabled" />
+            <span>Tự động gửi Telegram khi có tín hiệu mới (lưu local)</span>
+          </label>
+          <div class="field" style="margin-bottom:6px">
+            <label>Telegram Bot Token (@BotFather)</label>
+            <input id="tgBotToken" type="password" placeholder="123456:ABC-DEF..." />
+          </div>
+          <div class="field" style="margin-bottom:7px">
+            <label>Chat ID / Channel ID</label>
+            <input id="tgChatId" type="text" placeholder="Ví dụ: 987654321 hoặc -100..." />
+          </div>
+          <div style="display:flex;gap:6px">
+            <button class="btn-primary" id="btnSaveTg" style="flex:1;height:28px;font-size:11px">Lưu cấu hình</button>
+            <button class="btn-sec" id="btnTestTg" style="height:28px;font-size:11px;padding:0 10px">Gửi thử</button>
+          </div>
+          <div id="tgTestMsg" style="font-size:10px;margin-top:5px;line-height:1.4;color:var(--text-2)"></div>
+          <div style="font-size:9.8px;color:var(--text-3);line-height:1.4;margin-top:5px">
+            Token chỉ lưu trong trình duyệt máy bạn (<code>localStorage</code>), không đưa lên GitHub. Web gửi tự động khi tab đang mở.
+          </div>
+        </div>
       </section>
 
       <!-- TAB 4: PAPER TRADING -->
@@ -423,7 +445,7 @@
             <button class="pt-all-setup-btn" data-ptsetup="m5_h1">H1</button>
           </div>
           <div id="paperAllSummaryBody"></div>
-          <div style="font-size:9.8px;color:var(--text-3);margin-top:5px">Cơ chế: <b>Chạm TP1 tự động kéo SL về Entry (BE)</b> để gồng TP2/TP3 không rủi ro.</div>
+          <div style="font-size:9.8px;color:var(--text-3);margin-top:5px">Cơ chế: <b>Không kéo SL về BE</b> — bot tự chạy đến khi đạt tối thiểu <b>TP1</b> hoặc SL. <b>Lot 0.005</b> (TP tối thiểu: <b>XAU $15</b> · <b>BTC $10</b>).</div>
         </div>
         <div id="autoBotsWrap" style="display:flex;flex-direction:column;gap:8px"></div>
 
@@ -547,7 +569,7 @@
         (3) Giá hồi về vùng FVG còn mở hoặc OB/OTE 0.618–0.786;
         (4) Có quét thanh khoản (sweep) hoặc tiến gần EQH/EQL/PDH/PDL;
         (5) Động lượng RSI14 không quá mua/bán ngược hướng;
-        (6) Bộ lọc chống FOMO: chặn cứng MUA khi RSI &gt; 68 / BÁN khi RSI &lt; 32, bắt buộc có vùng FVG/OB/OTE hoặc Sweep + nến xác nhận; TP1 đặt tại vùng thanh khoản <b>BSL / SSL gần nhất</b> của khung thời gian, TP2 tại vùng <b>BSL / SSL kế tiếp</b>. <em>Lưu ý: Cột Hội tụ % là điểm checklist, không phải tỷ lệ thắng thực tế.</em>
+        (6) Bộ lọc chống FOMO: chặn cứng MUA khi RSI &gt; 68 / BÁN khi RSI &lt; 32, bắt buộc có vùng FVG/OB/OTE hoặc Sweep + nến xác nhận; TP1 đặt tại vùng thanh khoản <b>BSL / SSL gần nhất</b> của khung thời gian, TP2 tại vùng <b>BSL / SSL kế tiếp</b>. <em>Lưu ý: Ưu tiên vào khi có <b>OB mới + MSS</b>, TP hướng tới vùng <b>Structural Pivot gãy</b> (lot 0.005: TP XAU $15 / BTC $10).</em>
       </p>
     </div>
   </div>
@@ -655,6 +677,6 @@
 
 <div id="toast"></div>
 
-<script src="app.js?v=81"></script>
+<script src="app.js?v=84"></script>
 </body>
 </html>

@@ -2191,3 +2191,50 @@ table.atr-tbl tr.atr-active td { background: var(--gold-soft); font-weight: 700;
   .modal-bd { padding: 8px; }
   .sig-tbl { font-size: 10.5px; }
 }
+
+
+/* V5.3: Day / Week filter & OB+MSS / Pivot tags */
+.sh-time-filter-row {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 4px;
+  margin-bottom: 5px;
+}
+.sh-time-btn {
+  height: 26px;
+  font-size: 10.2px;
+  font-weight: 700;
+  border-radius: 5px;
+  background: var(--bg-2);
+  color: var(--text-2);
+  border: 1px solid var(--border);
+  cursor: pointer;
+  white-space: nowrap;
+  padding: 0 4px;
+  transition: all .15s ease;
+}
+.sh-time-btn.active {
+  background: #0ea5e9;
+  color: #fff;
+  border-color: #0ea5e9;
+}
+.sh-ob-mss-tag {
+  display: inline-block;
+  font-size: 8.8px;
+  font-weight: 700;
+  padding: 1px 4px;
+  border-radius: 3px;
+  background: rgba(14,165,233,0.16);
+  color: #0284c7;
+  margin-left: 3px;
+}
+.sh-piv-tag {
+  display: inline-block;
+  font-size: 8.8px;
+  font-weight: 600;
+  padding: 1px 4px;
+  border-radius: 3px;
+  background: rgba(245,158,11,0.14);
+  color: #b45309;
+  margin-left: 3px;
+}
