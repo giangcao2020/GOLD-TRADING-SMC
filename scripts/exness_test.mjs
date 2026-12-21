@@ -2,15 +2,7 @@
  * Read-only Exness API connection & signing test (Node 22+, zero npm deps).
  * Uses GitHub Secrets only — NEVER hardcode or commit real keys.
  *
- * Required env vars:
- *   EXN_API_KEY       - Public API key (e.g. exnsk_...)
- *   EXN_PRIVATE_KEY   - Ed25519 private key (PKCS#8 PEM, or raw base64/hex seed/DER)
- *   EXN_ACCOUNT_ID    - Exness trading account number (Exness platform, not MT4/MT5)
- *
- * Optional env vars:
- *   EXN_API_BASE_URL  - Override API base URL (default: https://api.exness.com)
- *   TG_BOT_TOKEN      - Optional Telegram bot token to send test summary
- *   TG_CHAT_ID        - Optional Telegram chat/group ID
+ * Script version: v2 (safe key format diagnostics + 32/64-byte hex/base64 + PEM)
  */
 
 import crypto from 'node:crypto';
@@ -25,8 +17,16 @@ function b64urlNoPad(buf) {
     .replace(/=+$/, '');
 }
 
+function wrapSeedToEd25519Key(seed32) {
+  const pkcs8Prefix = Buffer.from('302e020100300506032b657004220420', 'hex');
+  const der = Buffer.concat([pkcs8Prefix, seed32]);
+  return crypto.createPrivateKey({ key: der, format: 'der', type: 'pkcs8' });
+}
+
 function loadEd25519PrivateKey(rawInput) {
-  const cleaned = String(rawInput || '').trim().replace(/\\n/g, '\n');
+  let cleaned = String(rawInput || '').trim().replace(/\\n/g, '\n');
+  // Strip accidental surrounding quotes from mobile copy-paste
+  cleaned = cleaned.replace(/^["'`]+|["'`]+$/g, '').trim();
   if (!cleaned) {
     throw new Error('Thiếu EXN_PRIVATE_KEY trong Secrets.');
   }
@@ -40,10 +40,14 @@ function loadEd25519PrivateKey(rawInput) {
     return keyObj;
   }
 
-  // 2) Try decoding raw base64 or hex (PKCS#8 DER or 32-byte raw Ed25519 seed)
-  const compact = cleaned.replace(/\s+/g, '');
+  // 2) Raw hex (with optional 0x) or base64 (supports 32-byte seed, 64-byte seed+pubkey, or PKCS#8 DER)
+  let compact = cleaned.replace(/\s+/g, '');
+  if (compact.startsWith('0x') || compact.startsWith('0X')) {
+    compact = compact.slice(2);
+  }
+  const isHex = /^[0-9a-fA-F]+$/.test(compact) && compact.length % 2 === 0;
   let bytes;
-  if (/^[0-9a-fA-F]+$/.test(compact) && compact.length % 2 === 0) {
+  if (isHex) {
     bytes = Buffer.from(compact, 'hex');
   } else {
     const normalized = compact.replace(/-/g, '+').replace(/_/g, '/');
@@ -51,17 +55,26 @@ function loadEd25519PrivateKey(rawInput) {
   }
 
   if (bytes.length === 32) {
-    // Wrap raw 32-byte Ed25519 private seed in standard PKCS#8 DER header
-    const pkcs8Prefix = Buffer.from('302e020100300506032b657004220420', 'hex');
-    const der = Buffer.concat([pkcs8Prefix, bytes]);
-    return crypto.createPrivateKey({ key: der, format: 'der', type: 'pkcs8' });
+    console.log('ℹ️ Định dạng EXN_PRIVATE_KEY: 32-byte raw Ed25519 seed');
+    return wrapSeedToEd25519Key(bytes);
+  }
+  if (bytes.length === 64) {
+    console.log('ℹ️ Định dạng EXN_PRIVATE_KEY: 64-byte raw Ed25519 (seed + pubkey)');
+    return wrapSeedToEd25519Key(bytes.subarray(0, 32));
   }
 
-  const keyObj = crypto.createPrivateKey({ key: bytes, format: 'der', type: 'pkcs8' });
-  if (keyObj.asymmetricKeyType !== 'ed25519') {
-    throw new Error(`Private key không phải Ed25519 (nhận được: ${keyObj.asymmetricKeyType}).`);
+  try {
+    const keyObj = crypto.createPrivateKey({ key: bytes, format: 'der', type: 'pkcs8' });
+    if (keyObj.asymmetricKeyType !== 'ed25519') {
+      throw new Error(`Private key không phải Ed25519 (nhận được: ${keyObj.asymmetricKeyType}).`);
+    }
+    console.log(`ℹ️ Định dạng EXN_PRIVATE_KEY: PKCS#8 DER (${bytes.length} bytes)`);
+    return keyObj;
+  } catch (err) {
+    throw new Error(
+      `Không đọc được EXN_PRIVATE_KEY (độ dài=${compact.length} ký tự, isHex=${isHex}, bytes=${bytes.length}). Lỗi gốc: ${err.message}`
+    );
   }
-  return keyObj;
 }
 
 function buildSignedHeaders({ apiKey, privateKey, method, pathWithQuery, body = '', idempotencyKey = '' }) {
@@ -173,7 +186,7 @@ async function main() {
     throw new Error(`Thiếu GitHub Secret: ${missing.join(', ')}`);
   }
 
-  console.log(`🔑 Kiểm tra khóa Exness (account_id=${accountId}, host=${baseUrl})`);
+  console.log(`🔑 Kiểm tra khóa Exness [v2] (account_id=${accountId}, host=${baseUrl})`);
   const privateKey = loadEd25519PrivateKey(rawPrivateKey);
   console.log('✅ Đọc khóa Ed25519 hợp lệ.');
 
