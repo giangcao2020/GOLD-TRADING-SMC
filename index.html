@@ -3,8 +3,8 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-<title>XAUUSD SMC PRO V5.9 — Đồng nhất Twelve Data · Không trộn PAXG</title>
-<link rel="stylesheet" href="style.css?v=88" />
+<title>XAUUSD SMC PRO V6.2 — SMC M15 (BSL/SSL + MSS) · Telegram 24/7</title>
+<link rel="stylesheet" href="style.css?v=91" />
 </head>
 <body>
 <div id="app" class="hide-draw-bar">
@@ -12,7 +12,7 @@
   <header class="topbar">
     <div class="brand">
       <div class="brand-badge">49</div>
-      <span>XAUUSD SMC PRO</span><span style="font-size:9.5px;font-weight:700;color:var(--gold);background:var(--gold-soft);padding:1px 5px;border-radius:4px">V5.9</span>
+      <span>XAUUSD SMC PRO</span><span style="font-size:9.5px;font-weight:700;color:var(--gold);background:var(--gold-soft);padding:1px 5px;border-radius:4px">V6.2</span>
     </div>
     <div class="sep"></div>
 
@@ -333,10 +333,11 @@
             <span>Tín hiệu gợi ý (100/mã riêng)</span>
             <span id="shWinBadge" class="acc-pill">--% WR</span>
           </div>
-          <div class="setup-report-tabs cols-3" style="margin-bottom:5px">
-            <button class="sh-setup-btn active" data-shsetup="intraday">⚡ Tối ưu (Gộp)</button>
+          <div class="setup-report-tabs cols-4" style="margin-bottom:5px">
+            <button class="sh-setup-btn active" data-shsetup="intraday">⚡ Tối ưu</button>
             <button class="sh-setup-btn" data-shsetup="h4">H4 / M15</button>
             <button class="sh-setup-btn" data-shsetup="h1_div">1H PK kép</button>
+            <button class="sh-setup-btn" data-shsetup="smc_m15">SMC M15</button>
           </div>
           <div class="sh-sym-tabs" id="shSymTabs">
             <button class="sh-sym-btn active" data-shsym="PAXGUSDT">XAUUSD<small id="wrSymXau">--%</small></button>
@@ -439,13 +440,14 @@
             <span>📊 Tổng hợp Giả lập (Toàn bộ danh sách)</span>
             <span id="ptAllWrBadge" class="acc-pill">--%</span>
           </div>
-          <div class="setup-report-tabs cols-3" style="margin-bottom:6px">
+          <div class="setup-report-tabs cols-4" style="margin-bottom:6px">
             <button class="pt-all-setup-btn active" data-ptsetup="intraday">⚡ Tối ưu</button>
             <button class="pt-all-setup-btn" data-ptsetup="h4">H4 / M15</button>
             <button class="pt-all-setup-btn" data-ptsetup="h1_div">1H PK kép</button>
+            <button class="pt-all-setup-btn" data-ptsetup="smc_m15">SMC M15</button>
           </div>
           <div id="paperAllSummaryBody"></div>
-          <div style="font-size:9.8px;color:var(--text-3);margin-top:5px">Cơ chế: <b>Không kéo SL về BE</b> — bot tự chạy đến khi đạt tối thiểu <b>TP1</b> hoặc SL. <b>Lot 0.005</b> · Bỏ M5 · Chạy <b>H4/M15</b> + <b>1H PK kép RSI/MACD (XAU)</b> · TP <b>Fib ≥ 0.5</b> từ <b>$10</b>.</div>
+          <div style="font-size:9.8px;color:var(--text-3);margin-top:5px">Cơ chế: <b>Không kéo SL về BE</b> — bot chạy đến khi đạt tối thiểu <b>TP1</b> hoặc SL. <b>Lot 0.005</b> · <b>SMC M15</b> tách riêng hoàn toàn · 2 tuần liền kề (tuần này + tuần trước) · <b>không cắt cuối tuần / không huỷ bởi tuần</b>.</div>
         </div>
         <div id="autoBotsWrap" style="display:flex;flex-direction:column;gap:8px"></div>
 
@@ -677,6 +679,6 @@
 
 <div id="toast"></div>
 
-<script src="app.js?v=88"></script>
+<script src="app.js?v=91"></script>
 </body>
 </html>

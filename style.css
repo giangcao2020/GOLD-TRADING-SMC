@@ -2363,3 +2363,7 @@ body {
 .sh-list {
   max-height: 360px;
 }
+
+/* V6.0: 4-tab layout for setup selector incl. SMC M15 */
+.setup-report-tabs.cols-4 { grid-template-columns: repeat(4, 1fr); }
+.setup-report-tabs.cols-4 button { font-size: 9.8px; padding: 5px 3px; }
