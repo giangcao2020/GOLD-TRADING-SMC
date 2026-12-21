@@ -8083,5 +8083,101 @@
   state.refreshTimer = setInterval(() => {
     if (!state.replay.active) loadAllForCurrent();
   }, 15000);
+  
+  async function sendTelegramFullReport() {
+    const cfg = getTgCfg ? getTgCfg() : (state.tgCfg || {});
+    const token = (document.getElementById('tgBotToken')?.value || cfg.token || '').trim();
+    const chatId = (document.getElementById('tgChatId')?.value || cfg.chatId || '').trim();
+    const msgEl = document.getElementById('tgStatusMsg');
+    if (!token || !chatId) {
+      if (msgEl) msgEl.textContent = '⚠ Vui lòng nhập Bot Token và Chat ID trước.';
+      return;
+    }
+    const fmtVnLocal = (ms) => {
+      if (!ms) return '—';
+      const d = new Date(ms + 7 * 3600 * 1000);
+      return `${String(d.getUTCDate()).padStart(2, '0')}/${String(d.getUTCMonth() + 1).padStart(2, '0')} ${String(d.getUTCHours()).padStart(2, '0')}:${String(d.getUTCMinutes()).padStart(2, '0')}`;
+    };
+    const vnDay = (ms) => {
+      const d = new Date(ms + 7 * 3600 * 1000);
+      return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')}`;
+    };
+    const todayK = vnDay(Date.now());
+    const lines = [`<b>📊 BÁO CÁO ĐẦY ĐỦ 49TRADING (${fmtVnLocal(Date.now())} UTC+7)</b>`];
+    let totW = 0, totL = 0, totUsd = 0;
+
+    for (const sym of ['PAXGUSDT', 'BTCUSDT']) {
+      const meta = symMeta(sym);
+      const label = meta.label;
+      const contract = meta.contract || 1;
+      const qty = BOT_FIXED_LOT * contract;
+      const smcList = buildSmcM15SignalsForSym(sym, 50) || [];
+      const optList = buildIntradaySignalsForSym(sym, 50) || [];
+      const allOpen = [...smcList, ...optList].filter(x => x.status === 'open');
+      const closedToday = [...smcList, ...optList].filter(x => (x.status === 'win' || x.status === 'loss') && vnDay(x.closeTime || x.time) === todayK);
+      const w = closedToday.filter(x => x.status === 'win').length;
+      const l = closedToday.filter(x => x.status === 'loss').length;
+      const pts = closedToday.reduce((a, s) => a + (Number(s.priceDelta) || (s.status === 'win' ? Math.abs(s.tp1 - s.entry) : -Math.abs(s.entry - s.sl))), 0);
+      const usd = pts * qty;
+      const wr = (w + l) ? Math.round((w / (w + l)) * 100) : 0;
+      totW += w; totL += l; totUsd += usd;
+
+      const lastPx = state.ticker?.[sym]?.price;
+      lines.push('');
+      lines.push(`<b>▸ ${label}</b> · Giá: <code>${Number.isFinite(lastPx) ? lastPx.toFixed(meta.dec || 2) : '—'}</code>`);
+      lines.push(`• Hôm nay: <b>${w + l} lệnh (${w}W/${l}L)</b> · WR <b>${wr}%</b> · <b>${pts >= 0 ? '+' : ''}${pts.toFixed(2)} giá</b> (${usd >= 0 ? '+' : ''}$${usd.toFixed(2)})`);
+
+      if (allOpen.length) {
+        lines.push(`• <b>Đang mở (${allOpen.length} lệnh):</b>`);
+        for (const o of allOpen.slice(0, 6)) {
+          const sd = o.side === 'long' ? '🟢 BUY' : '🔴 SELL';
+          const flt = Number.isFinite(lastPx) && lastPx > 0 ? (o.side === 'long' ? lastPx - o.entry : o.entry - lastPx) : 0;
+          lines.push(`  - [${o.srcSetupLbl || o.setup}] ${sd} E:<code>${o.entry}</code> SL:<code>${o.sl}</code> TP1:<code>${o.tp1}</code> (${flt >= 0 ? '+' : ''}${flt.toFixed(2)} giá)`);
+        }
+      } else {
+        lines.push('• Đang mở: 0 lệnh');
+      }
+
+      const recentSmc = smcList.slice(0, 3);
+      if (recentSmc.length) {
+        lines.push('• <b>SMC M15 gần nhất:</b>');
+        for (const s of recentSmc) {
+          const sd = s.side === 'long' ? '🟢 BUY' : '🔴 SELL';
+          lines.push(`  - ${sd} ${fmtVnLocal(s.time)} | E:<code>${s.entry}</code> SL:<code>${s.sl}</code> TP1:<code>${s.tp1}</code> → <b>${s.status.toUpperCase()}</b> (${s.closeReason || 'Đang mở'})`);
+        }
+      }
+      const recentOpt = optList.slice(0, 2);
+      if (recentOpt.length) {
+        lines.push('• <b>H4/M15 & 1H PK kép gần nhất:</b>');
+        for (const s of recentOpt) {
+          const sd = s.side === 'long' ? '🟢 BUY' : '🔴 SELL';
+          lines.push(`  - [${s.srcSetupLbl || s.setup}] ${sd} ${fmtVnLocal(s.time)} | E:<code>${s.entry}</code> SL:<code>${s.sl}</code> TP1:<code>${s.tp1}</code> → <b>${s.status.toUpperCase()}</b>`);
+        }
+      }
+    }
+    const totN = totW + totL;
+    const totWr = totN ? Math.round((totW / totN) * 100) : 0;
+    lines.push('');
+    lines.push(`<b>TỔNG NGÀY:</b> ${totN} lệnh (${totW}W/${totL}L) · WR <b>${totWr}%</b> · <b>${totUsd >= 0 ? '+' : ''}$${totUsd.toFixed(2)}</b> (lot 0.005)`);
+
+    if (msgEl) msgEl.textContent = 'Đang gửi báo cáo đầy đủ...';
+    try {
+      const res = await fetch(`https://api.telegram.org/bot${encodeURIComponent(token)}/sendMessage`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ chat_id: chatId, text: lines.join('\n'), parse_mode: 'HTML', disable_web_page_preview: true })
+      });
+      const d = await res.json();
+      if (d?.ok) {
+        if (msgEl) msgEl.textContent = '✓ Đã gửi báo cáo đầy đủ + toàn bộ lệnh đang mở vào Telegram!';
+      } else {
+        if (msgEl) msgEl.textContent = '❌ Lỗi: ' + (d?.description || 'Không gửi được');
+      }
+    } catch (err) {
+      if (msgEl) msgEl.textContent = '❌ Lỗi mạng: ' + (err?.message || 'Thử lại sau');
+    }
+  }
+
+  document.getElementById('btnReportTg')?.addEventListener('click', sendTelegramFullReport);
   try { initTelegramUI(); } catch (_) {}
 })();
