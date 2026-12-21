@@ -89,7 +89,7 @@ function detectLatestSmcM15(symLabel, m15, dec = 2) {
     else atrArr[k] = (atrArr[k - 1] * 13 + tr) / 14;
   }
 
-  const SW_LEN = 15, PV_LEN = 2;
+  const SW_LEN = 25, PV_LEN = 3;
   let leg = 0, swingH = NaN, swingHCrossed = false, swingL = NaN, swingLCrossed = false;
   let lastMssH = NaN, lastMssL = NaN, simpleTrend = 0, lastBullFvg = -999, lastBearFvg = -999;
   let lastBsl = null, lastSsl = null, lastSigIdx = -999, latest = null;
@@ -129,8 +129,8 @@ function detectLatestSmcM15(symLabel, m15, dec = 2) {
     const freshBsl = lastBsl && (i - lastBsl.idx) <= 24;
     const freshSsl = lastSsl && (i - lastSsl.idx) <= 24;
     let side = null, trigger = '', refExtreme = NaN;
-    if (freshBsl && bearMss) { side = 'short'; trigger = 'Quét BSL + MSS Giảm'; refExtreme = Math.max(lastBsl.price, b.h); lastBsl = null; }
-    else if (freshSsl && bullMss) { side = 'long'; trigger = 'Quét SSL + MSS Tăng'; refExtreme = Math.min(lastSsl.price, b.l); lastSsl = null; }
+    if (bearMss && freshBsl) { side = 'short'; trigger = 'Quét BSL + MSS Giảm'; refExtreme = Math.max(lastBsl.price, b.h); lastBsl = null; }
+    else if (bullMss && freshSsl) { side = 'long'; trigger = 'Quét SSL + MSS Tăng'; refExtreme = Math.min(lastSsl.price, b.l); lastSsl = null; }
     if (!side || (i - lastSigIdx) < 3) continue;
 
     const pD = prevDay[utcDayKey(b.t)], pW = prevWk[utcWeekKey(b.t)];
