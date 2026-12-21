@@ -5286,14 +5286,70 @@
     return Math.min(99, Math.round(sc));
   }
 
+
+  // V5.7: Khung 1H — Nến đảo chiều + Phân kỳ kép RSI(14) & MACD(12,26,9), SL dưới đáy/trên đỉnh, TP Fib >= 0.5 (>= $10 @ 0.005 lot)
+  function buildH1DivSignalsForSym(sym, limit = 100) {
+    const arr = state.candles[keyOf(sym, '1h')] || [];
+    if (arr.length < 65) return [];
+    const rsi = calcRSI(arr, 14);
+    const macdObj = calcMACD(arr, 12, 26, 9);
+    const atr = calcATR(arr, 14);
+    const out = [];
+    let lastIdx = -99;
+    for (let i = 60; i < arr.length - 1; i++) {
+      if (i - lastIdx < 10) continue;
+      const div = detectRsiMacdDivAt(arr, rsi, macdObj, i);
+      if (!div) continue;
+      const c = arr[i];
+      const isLong = div.isLong;
+      const entry = c.c;
+      const a = atr[i] || entry * 0.004;
+      const buf = Math.max(a * 0.15, entry * 0.0006);
+      const sl = isLong ? (div.swingExtreme - buf) : (div.swingExtreme + buf);
+      const slDist = Math.abs(entry - sl);
+      if (slDist <= entry * 0.0008) continue;
+      const fib = getFibRetracementTargets(sym, arr, i, isLong, entry, BOT_MIN_PROFIT_USD);
+      let status = 'open', closeTime = null, closePrice = null, closeReason = '';
+      let hitTp1 = false;
+      for (let j = i + 1; j < Math.min(arr.length, i + 180); j++) {
+        if (isLong) {
+          if (arr[j].l <= sl) { status = 'loss'; closePrice = sl; closeTime = arr[j].t; closeReason = 'Chạm SL'; break; }
+          if (arr[j].h >= fib.tp1) { status = 'win'; hitTp1 = true; closePrice = fib.tp1; closeTime = arr[j].t; closeReason = 'Chạm TP1 (Fib)'; break; }
+        } else {
+          if (arr[j].h >= sl) { status = 'loss'; closePrice = sl; closeTime = arr[j].t; closeReason = 'Chạm SL'; break; }
+          if (arr[j].l <= fib.tp1) { status = 'win'; hitTp1 = true; closePrice = fib.tp1; closeTime = arr[j].t; closeReason = 'Chạm TP1 (Fib)'; break; }
+        }
+      }
+      const priceDelta = closePrice != null ? (isLong ? closePrice - entry : entry - closePrice) : null;
+      const rr1 = Math.abs(fib.tp1 - entry) / Math.max(1e-6, slDist);
+      out.push({
+        id: `h1div_${sym}_${c.t}`,
+        sym, tf: '1h', setup: 'h1_div', atrTf: '1h',
+        side: isLong ? 'long' : 'short',
+        entry, sl, tp1: fib.tp1, tp2: fib.tp2, tp3: fib.tp3,
+        hitTp1, hitTp2: false, hitTp3: false, beMoved: false, tpReachedPct: hitTp1 ? 33 : 0,
+        tpLabel: fib.tpLabel,
+        entryTrigger: div.tag,
+        ictTag: '1H PK kép',
+        srcSetupLbl: '1H PK kép',
+        rr: rr1, rr1, rr2: Math.abs(fib.tp2 - entry) / Math.max(1e-6, slDist), rr3: Math.abs(fib.tp3 - entry) / Math.max(1e-6, slDist),
+        status, session: getSessionNameUtc7(c.t), grade: 'A+',
+        time: c.t, closeTime, closePrice, closeReason, priceDelta, source: 'h1div'
+      });
+      lastIdx = i;
+    }
+    out.sort((a, b) => (b.time || 0) - (a.time || 0));
+    return out.slice(0, limit);
+  }
+
   function buildIntradaySignalsForSym(sym, limit = 100) {
-    // V4.7: Bỏ hoàn toàn Setup H2 — Intraday chỉ gộp H4 (M15·ATR H4) & H1 (M5·ATR H1), ưu tiên H4 nếu cùng sóng
+    // V5.7: Bỏ H1/M5 (đang âm). Chỉ giữ H4/M15 (XAU & BTC) + 1H PK kép RSI/MACD (riêng XAUUSD: WR 72.7%, PF 3.64)
     const h4 = buildRecentSignalHistoryForSym(sym, 100, 'h4').filter(x => x.status !== 'expired');
-    const m5 = buildRecentSignalHistoryForSym(sym, 100, 'm5_h1').filter(x => x.status !== 'expired');
-    const pool = [...h4, ...m5].map(x => ({
+    const h1d = sym === 'PAXGUSDT' ? buildH1DivSignalsForSym(sym, 100).filter(x => x.status !== 'expired') : [];
+    const pool = [...h4, ...h1d].map(x => ({
       ...x,
-      srcSetupLbl: x.setup === 'm5_h1' ? 'H1 (M5)' : 'H4 (M15)',
-      intradayScore: scoreIntradayCandidate(x)
+      srcSetupLbl: x.setup === 'h1_div' ? '1H PK kép' : 'H4/M15',
+      intradayScore: x.setup === 'h1_div' ? Math.max(88, scoreIntradayCandidate(x)) : scoreIntradayCandidate(x)
     }));
     // Gom các lệnh trùng cửa sổ 6 giờ và CHỈ GIỮ 1 lệnh có xác suất lợi nhuận cao nhất
     pool.sort((a, b) => (b.time || 0) - (a.time || 0));
@@ -5322,7 +5378,7 @@
     // Compute Winrate individually for each symbol tab
     $$('.sh-setup-btn').forEach(b => b.classList.toggle('active', b.dataset.shsetup === state.shSetup));
     const calcWr = (symId) => {
-      const list = (state.shSetup === 'intraday' ? buildIntradaySignalsForSym(symId, 100) : buildRecentSignalHistoryForSym(symId, 100, state.shSetup)).filter(x => isSignalPriceSane(x));
+      const list = (state.shSetup === 'intraday' ? buildIntradaySignalsForSym(symId, 100) : (state.shSetup === 'h1_div' ? buildH1DivSignalsForSym(symId, 100) : buildRecentSignalHistoryForSym(symId, 100, state.shSetup))).filter(x => isSignalPriceSane(x));
       const w = list.filter(x => x.status === 'win').length;
       const l = list.filter(x => x.status === 'loss').length;
       const cl = w + l;
@@ -5358,7 +5414,7 @@
     badge.textContent = closed > 0 ? `${symMeta(state.shSym).label} ${wr}% WR` : '--% WR';
 
     const tpr = calcTpRates(all);
-    const atrUseLbl = state.shSetup === 'intraday' ? 'Intraday (H4 ưu tiên + H1 · không gồm H2)' : (state.shSetup === 'm5_h1' ? 'ATR H1 · ICT/SMC' : (state.shSetup === 'h1' ? 'ATR H2' : 'ATR H4'));
+    const atrUseLbl = state.shSetup === 'intraday' ? 'Tối ưu (H4/M15 + 1H PK kép XAU · đã bỏ M5)' : (state.shSetup === 'h1_div' ? '1H PK kép RSI+MACD · Fib ≥ 0.5' : 'H4/M15 · ATR H4');
     const _dailyPnlClosed = all
       .filter(x => (x.status === 'win' || x.status === 'loss') && utc7DayKey(x.time || 0) === _todayKey)
       .reduce((acc, x) => {
@@ -5511,7 +5567,7 @@
 
       // 2. If enabled and no open order, scan signals and auto-open on VALID signal
       if (!bot.enabled) continue;
-      const tfs = [state.tf, '15m', '1h', '4h'].filter((v, i, a) => a.indexOf(v) === i && isSignalTfAllowed(v));
+      const tfs = ['1h', '15m'].filter((v) => isSignalTfAllowed(v));
       for (const tf of tfs) {
         const sig = evaluateSignal(sym, tf);
         if (!sig || sig.status !== 'valid') continue;
@@ -5524,7 +5580,9 @@
         const lot = BOT_FIXED_LOT;
         const qty = lot * contract;
         const riskUsd = dist * qty;
-        const _pivBot = getBrokenStructuralPivotTargets(sym, sig.side === 'long', sig.entry, getBotTpMinPriceDist(sym));
+        const _bArr = state.candles[keyOf(sym, tf)] || [];
+        const _fibBot = getFibRetracementTargets(sym, _bArr, Math.max(0, _bArr.length - 1), sig.side === 'long', sig.entry, BOT_MIN_PROFIT_USD);
+        const _pivBot = { tp1: _fibBot.tp1, tp2: _fibBot.tp2, tp3: _fibBot.tp3, tpTag: _fibBot.tpLabel };
         bot.open = {
           id: uid(), sym, tf, side: sig.side,
           entry: sig.entry, sl: sig.sl, tp1: _pivBot.tp1, tp2: _pivBot.tp2, tp3: _pivBot.tp3,

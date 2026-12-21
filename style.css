@@ -2238,3 +2238,128 @@ table.atr-tbl tr.atr-active td { background: var(--gold-soft); font-weight: 700;
   color: #b45309;
   margin-left: 3px;
 }
+
+
+/* === V5.7 PROFESSIONAL THEME POLISH (Readable · Calm Contrast · Mobile-first) === */
+:root {
+  --bg: #f4f6f9;
+  --bg-2: #edf1f6;
+  --panel: #ffffff;
+  --border: #dde3ec;
+  --text: #0f172a;
+  --text-2: #475569;
+  --text-3: #64748b;
+  --up: #059669;
+  --up-t: #047857;
+  --down: #dc2626;
+  --down-t: #b91c1c;
+  --gold: #b45309;
+  --gold-soft: rgba(217, 119, 6, 0.12);
+  --accent: #0284c7;
+}
+html[data-theme="dark"] {
+  --bg: #0b1120;
+  --bg-2: #111827;
+  --panel: #161f30;
+  --border: #253147;
+  --text: #e2e8f0;
+  --text-2: #94a3b8;
+  --text-3: #64748b;
+  --up: #10b981;
+  --up-t: #34d399;
+  --down: #f43f5e;
+  --down-t: #fb7185;
+  --gold: #f59e0b;
+  --gold-soft: rgba(245, 158, 11, 0.14);
+  --accent: #38bdf8;
+}
+body {
+  background: var(--bg);
+  color: var(--text);
+  -webkit-font-smoothing: antialiased;
+}
+.topbar {
+  background: var(--panel);
+  border-bottom: 1px solid var(--border);
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
+}
+.card, .bot-card {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+  padding: 10px 11px;
+}
+.card-hd {
+  font-weight: 700;
+  color: var(--text);
+  letter-spacing: 0.01em;
+  padding-bottom: 6px;
+  margin-bottom: 7px;
+  border-bottom: 1px solid var(--border);
+}
+.setup-rep-btn.active,
+.sh-setup-btn.active,
+.pt-all-setup-btn.active,
+.sh-flt-btn.active {
+  background: var(--accent) !important;
+  color: #fff !important;
+  border-color: var(--accent) !important;
+  box-shadow: 0 1px 2px rgba(2, 132, 199, 0.28);
+}
+.sh-time-btn.active {
+  background: #0f766e !important;
+  color: #fff !important;
+  border-color: #0f766e !important;
+}
+.sh-row {
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg-2);
+  padding: 8px 9px;
+  transition: border-color .15s ease;
+}
+.sh-row.win {
+  border-left: 3px solid var(--up);
+}
+.sh-row.loss {
+  border-left: 3px solid var(--down);
+}
+.sh-row.pending, .sh-row.open {
+  border-left: 3px solid var(--accent);
+}
+.sh-tp-cell {
+  border-radius: 6px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+}
+.sh-tp-cell.hit {
+  background: rgba(5, 150, 105, 0.12);
+  border-color: var(--up);
+}
+.bot-stats .bot-stat, .bot-pnl-box {
+  background: var(--bg-2);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+}
+.btn-primary {
+  background: var(--accent);
+  color: #fff;
+  border: none;
+  border-radius: 7px;
+  font-weight: 700;
+}
+.btn-sec {
+  background: var(--bg-2);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+}
+#mobileNav {
+  background: var(--panel);
+  border-top: 1px solid var(--border);
+  box-shadow: 0 -2px 8px rgba(15, 23, 42, 0.06);
+}
+.sh-list {
+  max-height: 360px;
+}
