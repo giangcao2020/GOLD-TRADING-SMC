@@ -5466,7 +5466,8 @@
   }
 
   function buildSmcM15SignalsForSym(sym, limit = 100) {
-    // V6.1: SMC M15 chạy ĐỘC LẬP hoàn toàn — không khóa hướng, không lọc R:R, không phụ thuộc khung 1H/4H
+    // V6.3: Khớp 100% cài đặt TradingView của bạn (LuxAlgo Swing = 25, Simple MSS Pivot = 3, Break = Close, FVG Filter)
+    // Độc lập hoàn toàn (không khóa hướng, không cắt cuối tuần), ĐÓNG LỆNH NGAY khi hoàn thành BSL/SSL ngược lại rồi chờ tín hiệu mới.
     const m15 = state.candles[keyOf(sym, '15m')] || [];
     if (m15.length < 60) return [];
     const dec = symMeta(sym).dec || 2;
@@ -5481,27 +5482,39 @@
       else atrArr[k] = (atrArr[k - 1] * 13 + tr) / 14;
     }
 
-    const SW_LEN = 15;
+    const SW_LEN = 25; // khớp LuxAlgo 1,500 25 Historical trên TradingView
     let leg = 0;
     let swingH = NaN, swingHCrossed = false;
     let swingL = NaN, swingLCrossed = false;
 
-    const PV_LEN = 2;
+    const PV_LEN = 3; // khớp Simple MSS 3 Close trên TradingView
     let lastMssH = NaN, lastMssL = NaN;
     let simpleTrend = 0;
     let lastBullFvgBar = -999, lastBearFvgBar = -999;
 
-    // Độc lập từng sự kiện quét thanh khoản — KHÔNG khóa hướng (no lockedTrend)
     let lastBsl = null; // { price, idx }
     let lastSsl = null; // { price, idx }
-    let lastSigIdx = -999;
+    let active = null;
     const signals = [];
+
+    const finalizeActive = (closeTime, closePrice, closeReason, statusOverride = null) => {
+      if (!active) return;
+      const isL = active.side === 'long';
+      const delta = isL ? (closePrice - active.entry) : (active.entry - closePrice);
+      active.status = statusOverride || (delta >= 0 ? 'win' : 'loss');
+      active.closeTime = closeTime;
+      active.closePrice = +closePrice.toFixed(dec);
+      active.closeReason = closeReason;
+      active.priceDelta = +delta.toFixed(dec);
+      signals.push(active);
+      active = null;
+    };
 
     for (let i = SW_LEN + 2; i < m15.length; i++) {
       const b = m15[i];
       const atr = Number.isFinite(atrArr[i]) && atrArr[i] > 0 ? atrArr[i] : Math.max(0.5, b.c * 0.002);
 
-      // 1. LuxAlgo leg(SW_LEN)
+      // 1. LuxAlgo leg(SW_LEN = 25)
       let isHigh = true, isLow = true;
       const candH = m15[i - SW_LEN].h;
       const candL = m15[i - SW_LEN].l;
@@ -5517,13 +5530,16 @@
         else { swingH = candH; swingHCrossed = false; }
       }
 
-      // 2. BSL / SSL Sweep (lưu độc lập từng phía)
+      // 2. Phát hiện quét thanh khoản BSL / SSL
+      let bslNow = false, sslNow = false;
       if (Number.isFinite(swingH) && !swingHCrossed && b.h > swingH && b.c < swingH) {
+        bslNow = true;
         lastBsl = { price: b.h, idx: i };
       } else if (Number.isFinite(swingH) && !swingHCrossed && b.c > swingH) {
         swingHCrossed = true;
       }
       if (Number.isFinite(swingL) && !swingLCrossed && b.l < swingL && b.c > swingL) {
+        sslNow = true;
         lastSsl = { price: b.l, idx: i };
       } else if (Number.isFinite(swingL) && !swingLCrossed && b.c < swingL) {
         swingLCrossed = true;
@@ -5538,7 +5554,7 @@
       const bullFvgOk = (i - lastBullFvgBar) <= 5;
       const bearFvgOk = (i - lastBearFvgBar) <= 5;
 
-      // 4. Pivot High / Low (len = 2)
+      // 4. Pivot High / Low (PV_LEN = 3)
       const pIdx = i - PV_LEN;
       if (pIdx >= PV_LEN) {
         const phC = m15[pIdx].h, plC = m15[pIdx].l;
@@ -5565,125 +5581,131 @@
         else lastMssL = NaN;
       }
 
-      // 6. Vào lệnh độc lập: Quét BSL + MSS Giảm -> SELL | Quét SSL + MSS Tăng -> BUY (không khóa hướng)
-      const freshBsl = lastBsl && (i - lastBsl.idx) <= 24;
-      const freshSsl = lastSsl && (i - lastSsl.idx) <= 24;
-      let side = null, trigger = '', refExtreme = NaN;
-      if (freshBsl && bearMss) {
-        side = 'short';
-        trigger = 'Quét BSL + MSS Giảm';
-        refExtreme = Math.max(lastBsl.price, b.h);
-        lastBsl = null;
-      } else if (freshSsl && bullMss) {
-        side = 'long';
-        trigger = 'Quét SSL + MSS Tăng';
-        refExtreme = Math.min(lastSsl.price, b.l);
-        lastSsl = null;
-      }
-      if (!side || (i - lastSigIdx) < 3) continue;
-
-      const pDay = prevDay[_utcDayKey(b.t)];
-      const pWk = prevWk[utcWeekKey(b.t)];
-      const entry = b.c;
-      let sl, tp1, tp2, tp3, tpLabel;
-
-      if (side === 'short') {
-        sl = +(refExtreme + atr * 0.2).toFixed(dec);
-        if (sl <= entry) sl = +(entry + atr * 1.2).toFixed(dec);
-        const pdl = pDay ? pDay.l : NaN;
-        const pwl = pWk ? pWk.l : NaN;
-        if (Number.isFinite(pdl) && pdl < entry) {
-          tp1 = +pdl.toFixed(dec);
-          tp2 = (Number.isFinite(pwl) && pwl < tp1) ? +pwl.toFixed(dec) : +(tp1 - Math.abs(entry - tp1) * 0.6).toFixed(dec);
-          tpLabel = 'PDL / PWL';
-        } else if (Number.isFinite(pwl) && pwl < entry) {
-          tp1 = +pwl.toFixed(dec);
-          tp2 = +(tp1 - Math.abs(entry - tp1) * 0.6).toFixed(dec);
-          tpLabel = 'PWL';
-        } else {
-          // Không có PDL/PWL thấp hơn entry -> fallback 1.5R / 2.5R theo chính biên độ SL M15
-          const rd = Math.abs(sl - entry);
-          tp1 = +(entry - rd * 1.5).toFixed(dec);
-          tp2 = +(entry - rd * 2.5).toFixed(dec);
-          tpLabel = '1.5R / 2.5R';
-        }
-        tp3 = +(tp2 - Math.abs(entry - tp1) * 0.5).toFixed(dec);
-      } else {
-        sl = +(refExtreme - atr * 0.2).toFixed(dec);
-        if (sl >= entry) sl = +(entry - atr * 1.2).toFixed(dec);
-        const pdh = pDay ? pDay.h : NaN;
-        const pwh = pWk ? pWk.h : NaN;
-        if (Number.isFinite(pdh) && pdh > entry) {
-          tp1 = +pdh.toFixed(dec);
-          tp2 = (Number.isFinite(pwh) && pwh > tp1) ? +pwh.toFixed(dec) : +(tp1 + Math.abs(tp1 - entry) * 0.6).toFixed(dec);
-          tpLabel = 'PDH / PWH';
-        } else if (Number.isFinite(pwh) && pwh > entry) {
-          tp1 = +pwh.toFixed(dec);
-          tp2 = +(tp1 + Math.abs(tp1 - entry) * 0.6).toFixed(dec);
-          tpLabel = 'PWH';
-        } else {
-          const rd = Math.abs(entry - sl);
-          tp1 = +(entry + rd * 1.5).toFixed(dec);
-          tp2 = +(entry + rd * 2.5).toFixed(dec);
-          tpLabel = '1.5R / 2.5R';
-        }
-        tp3 = +(tp2 + Math.abs(tp1 - entry) * 0.5).toFixed(dec);
-      }
-
-      const risk = Math.abs(entry - sl);
-      const rew1 = Math.abs(tp1 - entry);
-      if (risk <= 0) continue;
-
-      let status = 'open', closeTime = null, closePrice = null, closeReason = 'Đang mở';
-      let hitTp1 = false, hitTp2 = false, hitTp3 = false;
-      for (let j = i + 1; j < m15.length; j++) {
-        const fb = m15[j];
-        if (side === 'long') {
-          if (!hitTp1 && !hitTp2) {
-            if (fb.l <= sl) { status = 'loss'; closeTime = fb.t; closePrice = sl; closeReason = 'Chạm SL'; break; }
-            if (fb.h >= tp1) { hitTp1 = true; status = 'win'; closeTime = fb.t; closePrice = tp1; closeReason = `Chạm TP1 (${tpLabel.split(' ')[0]})`; }
-          }
-          if (hitTp1) {
-            if (fb.h >= tp2) hitTp2 = true;
-            if (fb.h >= tp3) { hitTp3 = true; break; }
+      // 6. Quản lý lệnh đang mở: ĐÓNG NGAY khi hoàn thành SSL (cho SELL) / BSL (cho BUY), chạm SL, hoặc đảo chiều MSS ngược lại
+      if (active) {
+        if (active.side === 'short') {
+          if (b.h >= active.sl) {
+            finalizeActive(b.t, active.sl, 'Chạm SL', 'loss');
+          } else if (sslNow) {
+            finalizeActive(b.t, b.c, 'Hoàn thành SSL (chờ tín hiệu mới)');
+          } else if (b.l <= active.tp1) {
+            active.hitTp1 = true;
+            if (b.l <= active.tp2) active.hitTp2 = true;
+            if (b.l <= active.tp3) active.hitTp3 = true;
+            active.tpReachedPct = active.hitTp3 ? 100 : (active.hitTp2 ? 67 : 33);
+            finalizeActive(b.t, active.tp1, `Chạm TP1 (${active.tpLabel.split(' ')[0]})`, 'win');
+          } else if (bullMss) {
+            finalizeActive(b.t, b.c, 'Đảo chiều MSS Tăng');
           }
         } else {
-          if (!hitTp1 && !hitTp2) {
-            if (fb.h >= sl) { status = 'loss'; closeTime = fb.t; closePrice = sl; closeReason = 'Chạm SL'; break; }
-            if (fb.l <= tp1) { hitTp1 = true; status = 'win'; closeTime = fb.t; closePrice = tp1; closeReason = `Chạm TP1 (${tpLabel.split(' ')[0]})`; }
-          }
-          if (hitTp1) {
-            if (fb.l <= tp2) hitTp2 = true;
-            if (fb.l <= tp3) { hitTp3 = true; break; }
+          if (b.l <= active.sl) {
+            finalizeActive(b.t, active.sl, 'Chạm SL', 'loss');
+          } else if (bslNow) {
+            finalizeActive(b.t, b.c, 'Hoàn thành BSL (chờ tín hiệu mới)');
+          } else if (b.h >= active.tp1) {
+            active.hitTp1 = true;
+            if (b.h >= active.tp2) active.hitTp2 = true;
+            if (b.h >= active.tp3) active.hitTp3 = true;
+            active.tpReachedPct = active.hitTp3 ? 100 : (active.hitTp2 ? 67 : 33);
+            finalizeActive(b.t, active.tp1, `Chạm TP1 (${active.tpLabel.split(' ')[0]})`, 'win');
+          } else if (bearMss) {
+            finalizeActive(b.t, b.c, 'Đảo chiều MSS Giảm');
           }
         }
       }
 
-      const rr1 = +(rew1 / risk).toFixed(2);
-      const rr2 = +(Math.abs(tp2 - entry) / risk).toFixed(2);
-      const rr3 = +(Math.abs(tp3 - entry) / risk).toFixed(2);
-      signals.push({
-        id: `smcm15_${sym}_${b.t}`,
-        sym, tf: '15m', setup: 'smc_m15', atrTf: '15m',
-        side, entry: +entry.toFixed(dec), sl, tp1, tp2, tp3,
-        hitTp1, hitTp2, hitTp3, beMoved: false,
-        tpReachedPct: hitTp3 ? 100 : (hitTp2 ? 67 : (hitTp1 ? 33 : 0)),
-        tpLabel,
-        entryTrigger: trigger,
-        ictTag: 'SMC M15',
-        srcSetupLbl: 'SMC M15',
-        rr: rr1, rr1, rr2, rr3,
-        status,
-        session: getSessionNameUtc7(b.t),
-        grade: 'A+',
-        time: b.t, closeTime, closePrice, closeReason,
-        priceDelta: closePrice != null ? (side === 'long' ? closePrice - entry : entry - closePrice) : null,
-        source: isXau ? (state.candleSource[keyOf(sym, '15m')] || state.xauActiveSource || 'Twelve Data XAU/USD') : 'Binance BTCUSDT'
-      });
-      lastSigIdx = i;
+      // 7. Vào lệnh mới khi đang KHÔNG có lệnh mở: MSS Giảm (+ưu tiên sau quét BSL) -> SELL | MSS Tăng (+ưu tiên sau quét SSL) -> BUY
+      if (!active) {
+        const freshBsl = lastBsl && (i - lastBsl.idx) <= 40;
+        const freshSsl = lastSsl && (i - lastSsl.idx) <= 40;
+        let side = null, trigger = '', refExtreme = NaN;
+        if (bearMss && freshBsl) {
+          side = 'short'; trigger = 'Quét BSL + MSS Giảm'; refExtreme = Math.max(lastBsl.price, b.h); lastBsl = null;
+        } else if (bullMss && freshSsl) {
+          side = 'long'; trigger = 'Quét SSL + MSS Tăng'; refExtreme = Math.min(lastSsl.price, b.l); lastSsl = null;
+        } else if (bearMss) {
+          side = 'short'; trigger = 'Simple MSS Giảm (M15)'; refExtreme = Math.max(b.h, m15[i - 1].h, m15[Math.max(0, i - 2)].h);
+        } else if (bullMss) {
+          side = 'long'; trigger = 'Simple MSS Tăng (M15)'; refExtreme = Math.min(b.l, m15[i - 1].l, m15[Math.max(0, i - 2)].l);
+        }
+        if (!side) continue;
+
+        const pDay = prevDay[_utcDayKey(b.t)];
+        const pWk = prevWk[utcWeekKey(b.t)];
+        const entry = b.c;
+        let sl, tp1, tp2, tp3, tpLabel;
+
+        if (side === 'short') {
+          sl = +(refExtreme + atr * 0.25).toFixed(dec);
+          if (sl <= entry) sl = +(entry + atr * 1.2).toFixed(dec);
+          const pdl = pDay ? pDay.l : NaN;
+          const pwl = pWk ? pWk.l : NaN;
+          if (Number.isFinite(pdl) && pdl < entry) {
+            tp1 = +pdl.toFixed(dec);
+            tp2 = (Number.isFinite(pwl) && pwl < tp1) ? +pwl.toFixed(dec) : +(tp1 - Math.abs(entry - tp1) * 0.6).toFixed(dec);
+            tpLabel = 'PDL / PWL';
+          } else if (Number.isFinite(pwl) && pwl < entry) {
+            tp1 = +pwl.toFixed(dec);
+            tp2 = +(tp1 - Math.abs(entry - tp1) * 0.6).toFixed(dec);
+            tpLabel = 'PWL';
+          } else {
+            const rd = Math.abs(sl - entry);
+            tp1 = +(entry - rd * 1.5).toFixed(dec);
+            tp2 = +(entry - rd * 2.5).toFixed(dec);
+            tpLabel = '1.5R / 2.5R';
+          }
+          tp3 = +(tp2 - Math.abs(entry - tp1) * 0.5).toFixed(dec);
+        } else {
+          sl = +(refExtreme - atr * 0.25).toFixed(dec);
+          if (sl >= entry) sl = +(entry - atr * 1.2).toFixed(dec);
+          const pdh = pDay ? pDay.h : NaN;
+          const pwh = pWk ? pWk.h : NaN;
+          if (Number.isFinite(pdh) && pdh > entry) {
+            tp1 = +pdh.toFixed(dec);
+            tp2 = (Number.isFinite(pwh) && pwh > tp1) ? +pwh.toFixed(dec) : +(tp1 + Math.abs(tp1 - entry) * 0.6).toFixed(dec);
+            tpLabel = 'PDH / PWH';
+          } else if (Number.isFinite(pwh) && pwh > entry) {
+            tp1 = +pwh.toFixed(dec);
+            tp2 = +(tp1 + Math.abs(tp1 - entry) * 0.6).toFixed(dec);
+            tpLabel = 'PWH';
+          } else {
+            const rd = Math.abs(entry - sl);
+            tp1 = +(entry + rd * 1.5).toFixed(dec);
+            tp2 = +(entry + rd * 2.5).toFixed(dec);
+            tpLabel = '1.5R / 2.5R';
+          }
+          tp3 = +(tp2 + Math.abs(tp1 - entry) * 0.5).toFixed(dec);
+        }
+
+        const risk = Math.abs(entry - sl);
+        const rew1 = Math.abs(tp1 - entry);
+        if (risk <= 0) continue;
+        const rr1 = +(rew1 / risk).toFixed(2);
+        const rr2 = +(Math.abs(tp2 - entry) / risk).toFixed(2);
+        const rr3 = +(Math.abs(tp3 - entry) / risk).toFixed(2);
+        active = {
+          id: `smcm15_${sym}_${b.t}`,
+          sym, tf: '15m', setup: 'smc_m15', atrTf: '15m',
+          side, entry: +entry.toFixed(dec), sl, tp1, tp2, tp3,
+          hitTp1: false, hitTp2: false, hitTp3: false, beMoved: false,
+          tpReachedPct: 0,
+          tpLabel,
+          entryTrigger: trigger,
+          ictTag: 'SMC M15',
+          srcSetupLbl: 'SMC M15',
+          rr: rr1, rr1, rr2, rr3,
+          status: 'open',
+          session: getSessionNameUtc7(b.t),
+          grade: trigger.startsWith('Quét') ? 'A+' : 'A',
+          time: b.t, closeTime: null, closePrice: null, closeReason: 'Đang mở',
+          priceDelta: null,
+          source: isXau ? (state.candleSource[keyOf(sym, '15m')] || state.xauActiveSource || 'Twelve Data XAU/USD') : 'Binance BTCUSDT'
+        };
+      }
     }
+    if (active) signals.push(active);
 
-    // V6.2: SMC M15 KHÔNG cắt cuối tuần / KHÔNG bị huỷ bởi tuần — giữ cửa sổ 2 tuần liền kề (tuần hiện tại + tuần trước đó)
+    // Giữ cửa sổ 2 tuần liền kề (tuần hiện tại + tuần trước đó) + mọi lệnh đang mở (không cắt cuối tuần)
     const nowMs = m15[m15.length - 1].t;
     const curWk = utcWeekKey(nowMs);
     const prevWkKey = utcWeekKey(nowMs - 7 * 86400 * 1000);
@@ -5776,7 +5798,7 @@
     badge.textContent = closed > 0 ? `${symMeta(state.shSym).label} ${wr}% WR` : '--% WR';
 
     const tpr = calcTpRates(all);
-    const atrUseLbl = state.shSetup === 'intraday' ? 'Tối ưu (H4/M15 + 1H PK kép XAU · tách riêng SMC M15)' : (state.shSetup === 'h1_div' ? '1H PK kép RSI+MACD · Fib ≥ 0.5' : (state.shSetup === 'smc_m15' ? 'SMC M15 độc lập · 2 tuần liền kề · không cắt cuối tuần' : 'H4/M15 · ATR H4'));
+    const atrUseLbl = state.shSetup === 'intraday' ? 'Tối ưu (H4/M15 + 1H PK kép XAU · tách riêng SMC M15)' : (state.shSetup === 'h1_div' ? '1H PK kép RSI+MACD · Fib ≥ 0.5' : (state.shSetup === 'smc_m15' ? 'SMC M15 (TV: Swing 25 · MSS 3 Close) · đóng khi xong BSL/SSL' : 'H4/M15 · ATR H4'));
     const _dailyPnlClosed = all
       .filter(x => (x.status === 'win' || x.status === 'loss') && utc7DayKey(x.time || 0) === _todayKey)
       .reduce((acc, x) => {
