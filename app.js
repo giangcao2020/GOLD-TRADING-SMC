@@ -5785,7 +5785,7 @@
     if (!C || cPos < 2) return null;
 
     if (C.kind === 'H') {
-      // Tìm B (L gần nhất trước C có giá < C)
+      // Tìm B (đáy gần nhất ngay trước C có giá < C)
       let bPos = -1;
       for (let j = cPos - 1; j >= 0; j--) {
         if (pivs[j].kind === 'L' && pivs[j].price < C.price) { bPos = j; break; }
@@ -5793,33 +5793,23 @@
       if (bPos <= 0) return null;
       const B = pivs[bPos];
 
-      // Tìm A: ưu tiên điểm LH GẦN NHẤT ngay trước B (KHÔNG lấy HH cao hơn ở phía trên!)
+      // Tìm A: CHỈ lấy đỉnh gần nhất ngay trước B (KHÔNG bỏ qua sóng trung gian để nhảy ngược xa về quá khứ)
       let aPos = -1;
-      if (C.tag === 'LH' && B.tag === 'LL') {
-        for (let k = bPos - 1; k >= 0; k--) {
-          if (pivs[k].kind === 'H' && pivs[k].tag === 'LH' && pivs[k].price > C.price && pivs[k].price > B.price) {
-            aPos = k;
-            break;
-          }
-        }
-        if (aPos >= 0) {
-          const A = pivs[aPos];
-          return { side: 'short', pattern: 'LH–LL–LH', isStrict: true, A, B, C };
-        }
-      }
-      if (!allowFallback) return null;
-      // Fallback: lấy Swing High gần nhất ngay trước B (vẫn không nhảy lên đỉnh cao hơn nếu có LH ở giữa)
       for (let k = bPos - 1; k >= 0; k--) {
         if (pivs[k].kind === 'H' && pivs[k].price > B.price) { aPos = k; break; }
       }
       if (aPos < 0) return null;
       const A = pivs[aPos];
-      const pat = (A.tag === 'LH' && B.tag === 'LL' && C.tag === 'LH') ? 'LH–LL–LH' : 'Swing H–L–H';
-      return { side: 'short', pattern: pat, isStrict: pat === 'LH–LL–LH', A, B, C };
+      const isStrict = A.tag === 'LH' && B.tag === 'LL' && C.tag === 'LH' && A.price > C.price;
+      if (isStrict) {
+        return { side: 'short', pattern: 'LH–LL–LH', isStrict: true, A, B, C };
+      }
+      if (!allowFallback) return null;
+      return { side: 'short', pattern: 'Swing H–L–H', isStrict: false, A, B, C };
     }
 
     if (C.kind === 'L') {
-      // Tìm B (H gần nhất trước C có giá > C)
+      // Tìm B (đỉnh gần nhất ngay trước C có giá > C)
       let bPos = -1;
       for (let j = cPos - 1; j >= 0; j--) {
         if (pivs[j].kind === 'H' && pivs[j].price > C.price) { bPos = j; break; }
@@ -5827,28 +5817,19 @@
       if (bPos <= 0) return null;
       const B = pivs[bPos];
 
-      // Tìm A: ưu tiên điểm HL GẦN NHẤT ngay trước B (KHÔNG lấy LL thấp hơn ở phía dưới!)
+      // Tìm A: CHỈ lấy đáy gần nhất ngay trước B (KHÔNG bỏ qua sóng trung gian để nhảy ngược xa về quá khứ)
       let aPos = -1;
-      if (C.tag === 'HL' && B.tag === 'HH') {
-        for (let k = bPos - 1; k >= 0; k--) {
-          if (pivs[k].kind === 'L' && pivs[k].tag === 'HL' && pivs[k].price < C.price && pivs[k].price < B.price) {
-            aPos = k;
-            break;
-          }
-        }
-        if (aPos >= 0) {
-          const A = pivs[aPos];
-          return { side: 'long', pattern: 'HL–HH–HL', isStrict: true, A, B, C };
-        }
-      }
-      if (!allowFallback) return null;
       for (let k = bPos - 1; k >= 0; k--) {
         if (pivs[k].kind === 'L' && pivs[k].price < B.price) { aPos = k; break; }
       }
       if (aPos < 0) return null;
       const A = pivs[aPos];
-      const pat = (A.tag === 'HL' && B.tag === 'HH' && C.tag === 'HL') ? 'HL–HH–HL' : 'Swing L–H–L';
-      return { side: 'long', pattern: pat, isStrict: pat === 'HL–HH–HL', A, B, C };
+      const isStrict = A.tag === 'HL' && B.tag === 'HH' && C.tag === 'HL' && A.price < C.price;
+      if (isStrict) {
+        return { side: 'long', pattern: 'HL–HH–HL', isStrict: true, A, B, C };
+      }
+      if (!allowFallback) return null;
+      return { side: 'long', pattern: 'Swing L–H–L', isStrict: false, A, B, C };
     }
     return null;
   }
@@ -6354,7 +6335,13 @@
   function syncAutoBotFromAllSignals(botObj, sym) {
     const riskPct = botObj.riskPct || 1;
     const curWk = utcWeekKey(Date.now());
-    const allRaw = buildIntradaySignalsForSym(sym, 100).filter(x => x.status !== 'expired');
+    const _intradayRaw = buildIntradaySignalsForSym(sym, 100);
+    const _fibRaw = (typeof buildFibExtSignalsForSym === 'function' ? buildFibExtSignalsForSym(sym, 100) : []).map(x => ({
+      ...x,
+      setup: x.setup || 'fib_ext',
+      srcSetupLbl: x.srcSetupLbl || 'Fib'
+    }));
+    const allRaw = [..._intradayRaw, ..._fibRaw].filter(x => x.status !== 'expired');
     // Tự động lưu hiệu quả các tuần cũ trong lịch sử để so sánh với tuần hiện tại
     const prevWeeks = {};
     for (const s of allRaw) {
@@ -6454,10 +6441,11 @@
         });
       }
     }
+    openList.sort((a, b) => (a.status === 'pending' ? 1 : 0) - (b.status === 'pending' ? 1 : 0) || (b.openTime || 0) - (a.openTime || 0));
     botObj.balance = +bal.toFixed(2);
     botObj.hist = hist;
     botObj.openList = openList;
-    botObj.open = openList[0] || null;
+    botObj.open = openList.find(o => o.status !== 'pending') || null;
   }
 
   // V4.3: Quét đủ TOÀN BỘ 6 tháng nến 1H (≈4,320 nến) dùng ATR H4 chốt lãi để báo cáo Tuần/Tháng đủ ~26 tuần & 6 tháng
@@ -6847,22 +6835,30 @@
       const cur = state.ticker[sym]?.price || (bot.open?.entry ?? 0);
       const openList = Array.isArray(bot.openList) ? bot.openList : (bot.open ? [bot.open] : []);
       const openActive = openList.filter(o => o.status !== 'pending');
+      const openPending = openList.filter(o => o.status === 'pending');
       const unreal = openActive.reduce((acc, o) => acc + (o.side === 'long' ? cur - o.entry : o.entry - cur) * o.qty, 0);
       const wins = bot.hist.filter(h => h.pnl > 0).length;
       const tot = bot.hist.length;
       const wr = tot ? Math.round((wins / tot) * 100) : 0;
-      const openHtml = openList.length ? `<div class="bot-open-list">${openList.map(o => {
-        const uo = o.status === 'pending' ? 0 : (o.side === 'long' ? cur - o.entry : o.entry - cur) * o.qty;
-        const badgeLbl = o.status === 'pending' ? 'CHỜ KHỚP' : 'ĐANG MỞ';
-        return `<div class="bot-open">
+      const renderBotOrderCard = (o, isPend) => {
+        const uo = isPend ? 0 : (o.side === 'long' ? cur - o.entry : o.entry - cur) * o.qty;
+        const badgeLbl = isPend ? 'CHỜ KHỚP' : 'ĐANG MỞ';
+        return `<div class="bot-open" style="${isPend ? 'border-left:2px solid var(--gold);opacity:.95' : ''}">
           <div style="display:flex;justify-content:space-between;align-items:center">
-            <b><span class="bot-open-badge">${badgeLbl}</span><span class="${o.side === 'long' ? 'up' : 'down'}">${o.side.toUpperCase()}</span> ${TF_LBL[o.tf] || o.tf} <small style="color:var(--gold)">[${o.srcSetupLbl || ''}]</small> <small style="color:var(--text-3)">(${o.lot.toFixed(3)} lot)</small></b>
-            <b class="${uo >= 0 ? 'up' : 'down'} mono">${o.status === 'pending' ? 'Chờ' : ((uo >= 0 ? '+$' : '-$') + Math.abs(uo).toFixed(2))}</b>
+            <b><span class="bot-open-badge" style="${isPend ? 'background:rgba(234,179,8,.18);color:var(--gold)' : ''}">${badgeLbl}</span><span class="${o.side === 'long' ? 'up' : 'down'}">${o.side.toUpperCase()}</span> ${TF_LBL[o.tf] || o.tf} <small style="color:var(--gold)">[${o.srcSetupLbl || ''}]</small> <small style="color:var(--text-3)">(${o.lot.toFixed(3)} lot)</small></b>
+            <b class="${uo >= 0 ? 'up' : 'down'} mono">${isPend ? 'Chờ' : ((uo >= 0 ? '+$' : '-$') + Math.abs(uo).toFixed(2))}</b>
           </div>
-          <div style="font-size:9.8px;color:var(--text-2);margin:2px 0">Entry <b>${fmtP(o.entry, sym)}</b> · SL <b class="down">${fmtP(o.sl, sym)}</b> · TP1 <b class="up">${fmtP(o.tp1, sym)}</b></div>
+          <div style="font-size:9.8px;color:var(--text-2);margin:2px 0">Entry <b>${fmtP(o.entry, sym)}</b> · SL <b class="down">${fmtP(o.sl, sym)}</b> · TP1 <b class="up">${fmtP(o.tp1, sym)}</b>${o.tp2 ? ` · TP2 <b class="gold">${fmtP(o.tp2, sym)}</b>` : ''}</div>
           <div style="font-size:9.4px;color:var(--text-3)">🕒 ${fmtTimeUtc7(o.openTime || o.barT)}${o.ictTag ? ' · ' + o.ictTag : ''}</div>
         </div>`;
-      }).join('')}</div>` : `<div style="font-size:10.2px;color:var(--text-3);margin-bottom:4px">${bot.enabled ? 'Chưa có lệnh đang mở/chờ.' : 'Bot đang tạm dừng.'}</div>`;
+      };
+      const activeHtml = openActive.length
+        ? `<div class="bot-open-list">${openActive.map(o => renderBotOrderCard(o, false)).join('')}</div>`
+        : `<div style="font-size:10.2px;color:var(--text-3);margin-bottom:4px">${bot.enabled ? 'Chưa có lệnh đang mở.' : 'Bot đang tạm dừng.'}</div>`;
+      const pendingHtml = openPending.length
+        ? `<div style="font-size:10px;font-weight:700;color:var(--gold);margin:6px 0 3px">⏳ Lệnh chờ khớp (${openPending.length})</div><div class="bot-open-list">${openPending.map(o => renderBotOrderCard(o, true)).join('')}</div>`
+        : '';
+      const openHtml = activeHtml + pendingHtml;
 
       const bSt = calcPerfStats(bot.hist || []);
       const totalPnl = +bSt.totalPnl.toFixed(2);
@@ -7367,9 +7363,35 @@
   function renderPaper() {
     ensureAutoBots();
     let unreal = 0;
-    const botOpens = ['PAXGUSDT', 'BTCUSDT']
-      .map(sym => state.autoPaper[sym]?.open)
-      .filter(Boolean);
+    for (const bSym of ['PAXGUSDT', 'BTCUSDT']) {
+      if (state.candles[keyOf(bSym, '15m')]?.length >= 65 || state.candles[keyOf(bSym, '5m')]?.length >= 65) {
+        syncAutoBotFromAllSignals(state.autoPaper[bSym], bSym);
+      }
+    }
+    const botAllOrders = [];
+    const seenBotKey = new Set();
+    for (const bSym of ['PAXGUSDT', 'BTCUSDT']) {
+      const bList = Array.isArray(state.autoPaper[bSym]?.openList) ? state.autoPaper[bSym].openList : (state.autoPaper[bSym]?.open ? [state.autoPaper[bSym].open] : []);
+      const iList = (buildIntradaySignalsForSym(bSym, 50) || []).filter(x => x.status === 'open' || x.status === 'pending');
+      const fList = (typeof buildFibExtSignalsForSym === 'function' ? buildFibExtSignalsForSym(bSym, 50) : []).filter(x => x.status === 'open' || x.status === 'pending');
+      for (const s of [...bList, ...iList, ...fList]) {
+        const k = s.id || `${bSym}_${s.setup || ''}_${s.side}_${s.time || s.openTime || 0}`;
+        if (seenBotKey.has(k)) continue;
+        seenBotKey.add(k);
+        const contract = symMeta(bSym).contract || 1;
+        botAllOrders.push({
+          ...s,
+          sym: s.sym || bSym,
+          setup: s.setup || 'intraday',
+          srcSetupLbl: s.srcSetupLbl || (s.setup === 'fib_ext' ? 'Fib' : (s.setup === 'h1_div' ? '1H PK' : 'H4/M15')),
+          lot: s.lot || BOT_FIXED_LOT,
+          qty: s.qty || (BOT_FIXED_LOT * contract),
+          openTime: s.openTime || s.time || s.barT
+        });
+      }
+    }
+    const botOpens = botAllOrders.filter(o => o.status !== 'pending').sort((a, b) => (b.openTime || 0) - (a.openTime || 0));
+    const botPendings = botAllOrders.filter(o => o.status === 'pending').sort((a, b) => (b.openTime || 0) - (a.openTime || 0));
     $('#ptOpenCnt').textContent = state.paper.open.length + (botOpens.length ? ` (+${botOpens.length} Bot)` : '');
     const manualHtml = state.paper.open.map(o => {
       const cur = state.ticker[o.sym]?.price || o.entry;
@@ -7390,14 +7412,35 @@
       const pnl = (o.side === 'long' ? cur - o.entry : o.entry - cur) * o.qty; // Bot PnL kept separate from manual account
       return `<div class="pos-item">
         <div style="display:flex;justify-content:space-between;align-items:center">
-          <b><span class="bot-open-badge">BOT</span><span class="${o.side === 'long' ? 'up' : 'down'}">${o.side.toUpperCase()}</span> ${symMeta(o.sym).label} · ${TF_LBL[o.tf] || o.tf}</b>
+          <b><span class="bot-open-badge">BOT</span><span class="${o.side === 'long' ? 'up' : 'down'}">${o.side.toUpperCase()}</span> ${symMeta(o.sym).label} <small style="color:var(--gold)">[${o.srcSetupLbl}]</small></b>
           <b class="${pnl >= 0 ? 'up' : 'down'} mono">${pnl >= 0 ? '+$' : '-$'}${Math.abs(pnl).toFixed(2)}</b>
         </div>
-        <div style="color:var(--text-3);font-size:11px">Entry ${fmtP(o.entry, o.sym)} · SL ${fmtP(o.sl, o.sym)} · TP ${fmtP(o.tp1, o.sym)}</div>
-        <div style="color:var(--text-3);font-size:10px">🕒 Vào lệnh: ${fmtTimeUtc7(o.openTime || o.barT)}</div>
+        <div style="color:var(--text-3);font-size:11px">Entry ${fmtP(o.entry, o.sym)} · SL ${fmtP(o.sl, o.sym)} · TP1 ${fmtP(o.tp1, o.sym)}${o.tp2 ? ` · TP2 ${fmtP(o.tp2, o.sym)}` : ''}</div>
+        <div style="color:var(--text-3);font-size:10px">🕒 Vào lệnh: ${fmtTimeUtc7(o.openTime || o.barT)} · ${TF_LBL[o.tf] || o.tf}</div>
       </div>`;
     }).join('');
-    $('#ptOpenList').innerHTML = (manualHtml + botOpenHtml) || '<div style="font-size:11.5px;color:var(--text-3)">Chưa có lệnh đang mở.</div>';
+    const ptOpenListEl = $('#ptOpenList');
+    ptOpenListEl.innerHTML = (manualHtml + botOpenHtml) || '<div style="font-size:11.5px;color:var(--text-3)">Chưa có lệnh đang mở.</div>';
+
+    // Bổ sung khu vực ⏳ Lệnh chờ khớp ngay phía dưới #ptOpenList
+    let ptPendWrap = $('#ptPendingWrap');
+    if (!ptPendWrap && ptOpenListEl && ptOpenListEl.parentElement) {
+      ptPendWrap = document.createElement('div');
+      ptPendWrap.id = 'ptPendingWrap';
+      ptPendWrap.style.marginTop = '10px';
+      ptOpenListEl.insertAdjacentElement('afterend', ptPendWrap);
+    }
+    if (ptPendWrap) {
+      const pendHtml = botPendings.map(o => `<div class="pos-item" style="border-left:2px solid var(--gold)">
+        <div style="display:flex;justify-content:space-between;align-items:center">
+          <b><span class="bot-open-badge" style="background:rgba(234,179,8,.18);color:var(--gold)">CHỜ</span><span class="${o.side === 'long' ? 'up' : 'down'}">${o.side.toUpperCase()}</span> ${symMeta(o.sym).label} <small style="color:var(--gold)">[${o.srcSetupLbl}]</small></b>
+          <b class="gold mono" style="font-size:10.5px">Chờ khớp</b>
+        </div>
+        <div style="color:var(--text-3);font-size:11px">Entry ${fmtP(o.entry, o.sym)} · SL ${fmtP(o.sl, o.sym)} · TP1 ${fmtP(o.tp1, o.sym)}${o.tp2 ? ` · TP2 ${fmtP(o.tp2, o.sym)}` : ''}</div>
+        <div style="color:var(--text-3);font-size:10px">🕒 Tạo lúc: ${fmtTimeUtc7(o.openTime || o.barT)} · ${TF_LBL[o.tf] || o.tf}</div>
+      </div>`).join('');
+      ptPendWrap.innerHTML = `<div style="display:flex;justify-content:space-between;align-items:center;font-size:11px;font-weight:700;color:var(--gold);margin-bottom:5px"><span>⏳ Lệnh chờ khớp</span><span>${botPendings.length}</span></div>${pendHtml || '<div style="font-size:11px;color:var(--text-3)">Chưa có lệnh chờ khớp.</div>'}`;
+    }
 
     $$('#ptOpenList [data-close-pos]').forEach(b => b.addEventListener('click', () => closePaperOrder(b.dataset.closePos)));
 
@@ -7918,6 +7961,17 @@
     renderSmcEntryFilter();
   }));
   $$('.rev-flt-btn').forEach(b => b.addEventListener('click', () => { state.revFilter = b.dataset.revflt; renderReversalListCard(); }));
+  (() => {
+    const firstPtBtn = document.querySelector('.pt-all-setup-btn');
+    if (firstPtBtn && firstPtBtn.parentElement && !firstPtBtn.parentElement.querySelector('[data-ptsetup="fib_ext"]')) {
+      const fibPtBtn = document.createElement('button');
+      fibPtBtn.type = 'button';
+      fibPtBtn.className = 'pt-all-setup-btn';
+      fibPtBtn.dataset.ptsetup = 'fib_ext';
+      fibPtBtn.textContent = 'Fibonacci';
+      firstPtBtn.parentElement.appendChild(fibPtBtn);
+    }
+  })();
   $$('.pt-all-setup-btn').forEach(b => b.addEventListener('click', () => { state.ptAllSetup = b.dataset.ptsetup; renderPaperAllSummary(); }));
   $$('.sh-time-btn').forEach(b => b.addEventListener('click', () => {
     state.shTimeFilter = b.dataset.shtime;
@@ -8470,10 +8524,10 @@
   }, 15000);
   
   async function sendTelegramFullReport() {
-    const cfg = getTgCfg ? getTgCfg() : (state.tgCfg || {});
+    const cfg = typeof getTgConfig === 'function' ? getTgConfig() : (state.tgCfg || {});
     const token = (document.getElementById('tgBotToken')?.value || cfg.token || '').trim();
     const chatId = (document.getElementById('tgChatId')?.value || cfg.chatId || '').trim();
-    const msgEl = document.getElementById('tgStatusMsg');
+    const msgEl = document.getElementById('tgTestMsg') || document.getElementById('tgStatusMsg');
     if (!token || !chatId) {
       if (msgEl) msgEl.textContent = '⚠ Vui lòng nhập Bot Token và Chat ID trước.';
       return;
