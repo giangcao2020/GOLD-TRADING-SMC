@@ -650,13 +650,12 @@ async function main() {
     return;
   }
 
-  const tags = ['⏱ 15p'];
+  const tags = [];
   if (hasNewSignal) tags.push('🆕 Setup');
   if (hasNewClosed) tags.push('🔔 Đóng');
 
   const lines = [
-    `<b>📊 49TRADING · ${fmtVn(now)}</b>`,
-    tags.join(' · ')
+    `<b>📊 49TRADING · ${fmtVn(now)}</b>` + (tags.length ? `  <i>${tags.join(' · ')}</i>` : '')
   ];
 
   const shortSrc = (s) => {
@@ -667,18 +666,6 @@ async function main() {
     return s;
   };
   const shortTag = (t) => t === '1H PK kép' ? '1H PK' : (t === 'H4/M15' ? 'H4' : 'SMC');
-  const shortStatus = (L, qty) => {
-    if (L.status === 'open') return '🟡 MỞ';
-    const cUsd = (Number(L.priceDelta) || 0) * qty;
-    const icon = L.status === 'win' ? '✅' : '❌';
-    let lbl = L.status === 'win' ? 'TP' : 'SL';
-    if (L.closeReason?.includes('TP1')) lbl = 'TP1';
-    else if (L.closeReason?.includes('SL')) lbl = 'SL';
-    else if (L.closeReason?.includes('BSL')) lbl = 'BSL';
-    else if (L.closeReason?.includes('SSL')) lbl = 'SSL';
-    else if (L.closeReason?.includes('MSS')) lbl = 'MSS';
-    return `${icon} ${lbl} <b>${fmtSignedUsd(cUsd)}</b>`;
-  };
 
   let allW = 0, allL = 0, allClosedUsd = 0, allOpenCount = 0, allOpenUsd = 0;
   for (const r of results) {
@@ -690,9 +677,9 @@ async function main() {
     allOpenUsd += s.openUsd;
 
     const symIcon = r.label === 'XAUUSD' ? '🥇' : '₿';
+    const shortSym = r.label === 'XAUUSD' ? 'XAU' : 'BTC';
     lines.push('');
     lines.push(`<b>${symIcon} ${r.label}</b> · <code>${r.lastPrice?.toFixed(2) ?? '—'}</code> <i>(${shortSrc(r.src)})</i>`);
-    lines.push(`Chốt: <b>${s.totalClosed}</b> (${s.wins}W/${s.losses}L) · <b>${fmtSignedUsd(s.pnlUsd)}</b>`);
 
     const openOrders = r.allSignals.filter(x => x.status === 'open');
     if (openOrders.length > 0) {
@@ -710,19 +697,7 @@ async function main() {
       lines.push('Mở: 0');
     }
 
-    // Hiện TOÀN BỘ lệnh đã chốt hôm nay; nếu hôm nay chưa có thì hiện 2 lệnh gần nhất
-    const showList = r.closedToday.length ? r.closedToday : r.allSignals.filter(x => x.status !== 'open').slice(0, 2);
-    if (showList.length) {
-      lines.push('');
-      if (!r.closedToday.length) lines.push('<i>Gần nhất (hôm qua trở về trước):</i>');
-      for (const L of showList) {
-        const sd = L.side === 'long' ? '🟢 BUY' : '🔴 SELL';
-        lines.push(`• ${shortTag(L.setupTag)} · ${sd} ${fmtVn(L.time)}`);
-        lines.push(`  E <code>${L.entry}</code> | SL <code>${L.sl}</code>`);
-        lines.push(`  TP <code>${L.tp1}</code> · <code>${L.tp2 ?? '—'}</code> · <code>${L.tp3 ?? '—'}</code>`);
-        lines.push(`  → ${shortStatus(L, s.qty)}`);
-      }
-    }
+    lines.push(`Chốt ${shortSym}: <b>${s.totalClosed}</b> (${s.wins}W/${s.losses}L · ${s.wr}%) · <b>${fmtSignedUsd(s.pnlUsd)}</b>`);
   }
 
   const totalAll = allW + allL;
@@ -730,8 +705,8 @@ async function main() {
   const grandTotalUsd = allClosedUsd + allOpenUsd;
   lines.push('');
   lines.push('━━━━━━━━━━━━');
-  lines.push(`Chốt: <b>${totalAll}</b> (${allW}W/${allL}L · ${totalWr}%) · <b>${fmtSignedUsd(allClosedUsd)}</b>`);
   lines.push(`Mở: <b>${allOpenCount}</b> · <b>${fmtSignedUsd(allOpenUsd)}</b>`);
+  lines.push(`Chốt: <b>${totalAll}</b> (${allW}W/${allL}L · ${totalWr}%) · <b>${fmtSignedUsd(allClosedUsd)}</b>`);
   lines.push(`Tổng: <b>${fmtSignedUsd(grandTotalUsd)}</b> <i>(lot ${FIXED_LOT})</i>`);
 
   const ok = await sendTelegram(lines.join('\n'));
