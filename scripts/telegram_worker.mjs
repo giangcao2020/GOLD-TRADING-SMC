@@ -1,7 +1,9 @@
-// Standalone 24/7 SMC M15 Telegram Alert & Daily Report Worker (Node 20+, zero dependencies)
-// Runs on GitHub Actions even when your browser/phone is closed.
+// Standalone 24/7 Telegram Alert & Report Worker (Node 20+, zero dependencies)
+// Runs every 15 minutes via Google Apps Script (workflow_dispatch) or immediately on new signal / closed trade.
 // Required GitHub Secrets: TD_API_KEY, TG_BOT_TOKEN, TG_CHAT_ID
-// Sends every 15 minutes via Google Apps Script (workflow_dispatch) or immediately on new SMC M15 signal / closed trade.
+// Strategies synced with web 49Trading:
+//   - XAUUSD: SMC M15 + 1H PK kép (RSI 14 + MACD 12,26,9 + Fib >= 0.5 / min $10 @0.005)
+//   - BTCUSDT: SMC M15
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -12,6 +14,7 @@ const TG_TOKEN = (process.env.TG_BOT_TOKEN || '').trim();
 const TG_CHAT = (process.env.TG_CHAT_ID || '').trim();
 const EVENT_NAME = (process.env.GITHUB_EVENT_NAME || '').trim();
 const FIXED_LOT = 0.005;
+const BOT_MIN_PROFIT_USD = 10;
 const REPORT_INTERVAL_MS = 15 * 60 * 1000; // Gửi báo cáo + lệnh đang mở mỗi 15 phút
 
 if (!TG_TOKEN || !TG_CHAT) {
@@ -32,7 +35,7 @@ function loadState() {
   }
 }
 
-function trimMap(obj, max = 200) {
+function trimMap(obj, max = 250) {
   const keys = Object.keys(obj || {});
   if (keys.length <= max) return obj || {};
   keys.sort((a, b) => (obj[b] || 0) - (obj[a] || 0));
@@ -42,8 +45,8 @@ function trimMap(obj, max = 200) {
 }
 
 function saveState(st) {
-  st.sent = trimMap(st.sent, 200);
-  st.closedSent = trimMap(st.closedSent, 200);
+  st.sent = trimMap(st.sent, 250);
+  st.closedSent = trimMap(st.closedSent, 250);
   fs.writeFileSync(STATE_FILE, JSON.stringify(st, null, 2));
 }
 
@@ -78,49 +81,194 @@ function fmtSignedUsd(n) {
   return `${v >= 0 ? '+' : '-'}$${Math.abs(v).toFixed(2)}`;
 }
 
-async function fetchTwelveDataM15() {
+// ===== Indicators (100% synced with app.js) =====
+function calcEMA(arr, period) {
+  const out = new Array(arr.length).fill(null);
+  if (arr.length < period) return out;
+  const k = 2 / (period + 1);
+  let s = 0;
+  for (let i = 0; i < period; i++) s += arr[i].c;
+  out[period - 1] = s / period;
+  for (let i = period; i < arr.length; i++) {
+    out[i] = arr[i].c * k + out[i - 1] * (1 - k);
+  }
+  return out;
+}
+
+function calcATR(arr, period = 14) {
+  const out = new Array(arr.length).fill(null);
+  if (arr.length < period + 1) return out;
+  const tr = [arr[0].h - arr[0].l];
+  for (let i = 1; i < arr.length; i++) {
+    tr.push(Math.max(
+      arr[i].h - arr[i].l,
+      Math.abs(arr[i].h - arr[i - 1].c),
+      Math.abs(arr[i].l - arr[i - 1].c)
+    ));
+  }
+  let s = 0;
+  for (let i = 1; i <= period; i++) s += tr[i];
+  out[period] = s / period;
+  for (let i = period + 1; i < arr.length; i++) {
+    out[i] = (out[i - 1] * (period - 1) + tr[i]) / period;
+  }
+  return out;
+}
+
+function calcRSI(arr, period = 14) {
+  const out = new Array(arr.length).fill(null);
+  if (arr.length <= period) return out;
+  let gains = 0, losses = 0;
+  for (let i = 1; i <= period; i++) {
+    const d = arr[i].c - arr[i - 1].c;
+    if (d > 0) gains += d; else losses -= d;
+  }
+  let avgG = gains / period, avgL = losses / period;
+  out[period] = avgL === 0 ? 100 : 100 - 100 / (1 + avgG / avgL);
+  for (let i = period + 1; i < arr.length; i++) {
+    const d = arr[i].c - arr[i - 1].c;
+    avgG = (avgG * (period - 1) + (d > 0 ? d : 0)) / period;
+    avgL = (avgL * (period - 1) + (d < 0 ? -d : 0)) / period;
+    out[i] = avgL === 0 ? 100 : 100 - 100 / (1 + avgG / avgL);
+  }
+  return out;
+}
+
+function calcMACD(arr, fast = 12, slow = 26, sig = 9) {
+  const ef = calcEMA(arr, fast);
+  const es = calcEMA(arr, slow);
+  const macdLine = arr.map((_, i) => (ef[i] != null && es[i] != null) ? (ef[i] - es[i]) : 0);
+  const sigLine = calcEMA(macdLine.map(v => ({ c: v })), sig);
+  const hist = macdLine.map((m, i) => m - (sigLine[i] || 0));
+  return { macdLine, sigLine, hist };
+}
+
+function isReversalCandleDiv(arr, i, isLong) {
+  if (i < 1 || !arr[i] || !arr[i - 1]) return false;
+  const c = arr[i], p = arr[i - 1];
+  const rng = Math.max(1e-9, c.h - c.l);
+  const body = Math.abs(c.c - c.o);
+  const lw = (Math.min(c.o, c.c) - c.l) / rng;
+  const uw = (c.h - Math.max(c.o, c.c)) / rng;
+  if (isLong) {
+    return (lw >= 0.42 && c.c >= c.o - rng * 0.1) ||
+           (c.c > c.o && p.c < p.o && c.c >= p.o && body >= rng * 0.45) ||
+           (p.c < p.o && c.c > c.o && c.c > (p.o + p.c) / 2 && body / rng >= 0.45);
+  }
+  return (uw >= 0.42 && c.c <= c.o + rng * 0.1) ||
+         (c.c < c.o && p.c > p.o && c.c <= p.o && body >= rng * 0.45) ||
+         (p.c > p.o && c.c < c.o && c.c < (p.o + p.c) / 2 && body / rng >= 0.45);
+}
+
+function detectRsiMacdDivAt(arr, rsiArr, macdObj, i) {
+  if (i < 42 || !arr[i] || !rsiArr || !macdObj) return null;
+  const prevStart = Math.max(5, i - 45);
+  const prevEnd = i - 6;
+  let prevLowIdx = prevStart, prevHighIdx = prevStart;
+  for (let k = prevStart; k <= prevEnd; k++) {
+    if (arr[k].l < arr[prevLowIdx].l) prevLowIdx = k;
+    if (arr[k].h > arr[prevHighIdx].h) prevHighIdx = k;
+  }
+  const curWin = arr.slice(i - 3, i + 1);
+  const curLow = Math.min(...curWin.map(b => b.l));
+  const curHigh = Math.max(...curWin.map(b => b.h));
+  const ml = macdObj.macdLine, hs = macdObj.hist;
+
+  const priceLL = curLow <= arr[prevLowIdx].l * 1.002;
+  const rsiBull = priceLL && rsiArr[i] > (rsiArr[prevLowIdx] || 50) + 2 && (rsiArr[prevLowIdx] || 50) <= 42;
+  const macdBull = priceLL && (ml[i] > ml[prevLowIdx] || hs[i] > hs[prevLowIdx]);
+  if (isReversalCandleDiv(arr, i, true) && rsiBull && macdBull) {
+    return { isLong: true, swingExtreme: curLow, tag: 'Đảo chiều + PK RSI/MACD' };
+  }
+  const priceHH = curHigh >= arr[prevHighIdx].h * 0.998;
+  const rsiBear = priceHH && rsiArr[i] < (rsiArr[prevHighIdx] || 50) - 2 && (rsiArr[prevHighIdx] || 50) >= 58;
+  const macdBear = priceHH && (ml[i] < ml[prevHighIdx] || hs[i] < hs[prevHighIdx]);
+  if (isReversalCandleDiv(arr, i, false) && rsiBear && macdBear) {
+    return { isLong: false, swingExtreme: curHigh, tag: 'Đảo chiều + PK RSI/MACD' };
+  }
+  return null;
+}
+
+function getFibRetracementTargets(contract, arr, i, isLong, entry, minUsd = BOT_MIN_PROFIT_USD) {
+  const minDist = minUsd / Math.max(1e-9, FIXED_LOT * contract); // XAU: 20 giá | BTC: 2000 giá
+  const wArr = arr.slice(Math.max(0, i - 60), i + 1);
+  const sHi = Math.max(...wArr.map(b => b.h));
+  const sLo = Math.min(...wArr.map(b => b.l));
+  const span = Math.max(minDist, sHi - sLo);
+  const fib50 = isLong ? (sLo + span * 0.5) : (sHi - span * 0.5);
+  const fib618 = isLong ? (sLo + span * 0.618) : (sHi - span * 0.618);
+  const fib786 = isLong ? (sLo + span * 0.786) : (sHi - span * 0.786);
+  const minTp = isLong ? (entry + minDist) : (entry - minDist);
+
+  let tp1 = isLong ? Math.max(fib50, minTp) : Math.min(fib50, minTp);
+  let tpLabel = 'Fib 0.5';
+  if (isLong && fib50 < minTp && fib618 >= minTp) { tp1 = fib618; tpLabel = 'Fib 0.618'; }
+  else if (!isLong && fib50 > minTp && fib618 <= minTp) { tp1 = fib618; tpLabel = 'Fib 0.618'; }
+  else if (isLong && fib618 < minTp) { tp1 = minTp; tpLabel = `Fib 0.5+ ($${minUsd})`; }
+  else if (!isLong && fib618 > minTp) { tp1 = minTp; tpLabel = `Fib 0.5+ ($${minUsd})`; }
+
+  const tp2 = isLong ? Math.max(fib618, tp1 + minDist * 0.4) : Math.min(fib618, tp1 - minDist * 0.4);
+  const tp3 = isLong ? Math.max(fib786, tp2 + minDist * 0.5) : Math.min(fib786, tp2 - minDist * 0.5);
+  return { tp1, tp2, tp3, tpLabel };
+}
+
+// ===== Market data fetchers =====
+async function fetchTwelveData(interval, outputsize = 500) {
   if (!TD_KEY) return null;
   try {
-    const url = `https://api.twelvedata.com/time_series?symbol=XAU/USD&interval=15min&outputsize=500&timezone=UTC&apikey=${encodeURIComponent(TD_KEY)}`;
+    const url = `https://api.twelvedata.com/time_series?symbol=XAU/USD&interval=${interval}&outputsize=${outputsize}&timezone=UTC&apikey=${encodeURIComponent(TD_KEY)}`;
     const res = await fetch(url);
     const d = await res.json();
     if (!res.ok || d?.status === 'error' || !Array.isArray(d?.values)) {
-      console.error('Twelve Data error:', d?.message || res.status);
+      console.error(`Twelve Data (${interval}) error:`, d?.message || res.status);
       return null;
     }
     const bars = d.values.slice().reverse().map(r => {
       const dt = String(r.datetime || '').replace(' ', 'T');
       return { t: new Date(dt.endsWith('Z') ? dt : dt + 'Z').getTime(), o: +r.open, h: +r.high, l: +r.low, c: +r.close, v: +(r.volume || 1) };
     }).filter(b => Number.isFinite(b.t) && Number.isFinite(b.c));
-    return bars.length >= 80 ? { bars, src: 'Twelve Data' } : null;
+    return bars.length >= 80 ? bars : null;
   } catch (e) {
-    console.error('Twelve Data fetch exception:', e?.message || e);
+    console.error(`Twelve Data (${interval}) exception:`, e?.message || e);
     return null;
   }
 }
 
-async function fetchBinanceM15(sym) {
+async function fetchBinance(sym, interval, limit = 500) {
   try {
-    const url = `https://data-api.binance.vision/api/v3/klines?symbol=${sym}&interval=15m&limit=500`;
+    const url = `https://data-api.binance.vision/api/v3/klines?symbol=${sym}&interval=${interval}&limit=${limit}`;
     const res = await fetch(url);
     if (!res.ok) return null;
     const arr = await res.json();
     const bars = Array.isArray(arr) ? arr.map(r => ({ t: +r[0], o: +r[1], h: +r[2], l: +r[3], c: +r[4], v: +r[5] })) : [];
     return bars.length >= 80 ? bars : null;
   } catch (e) {
-    console.error(`Binance ${sym} fetch exception:`, e?.message || e);
+    console.error(`Binance ${sym} (${interval}) exception:`, e?.message || e);
     return null;
   }
 }
 
-async function fetchGoldM15() {
-  const td = await fetchTwelveDataM15();
-  if (td) return td;
+async function fetchGoldData() {
+  const m15 = await fetchTwelveData('15min', 500);
+  const h1 = await fetchTwelveData('1h', 300);
+  if (m15) {
+    let h1Bars = h1;
+    let src = 'Twelve Data';
+    if (!h1Bars) {
+      h1Bars = await fetchBinance('PAXGUSDT', '1h', 300);
+      if (h1Bars) src = 'Twelve Data M15 + PAXG 1H';
+    }
+    return { m15, h1: h1Bars, src };
+  }
   console.warn('Falling back to PAXGUSDT (Binance) for XAUUSD.');
-  const paxg = await fetchBinanceM15('PAXGUSDT');
-  return paxg ? { bars: paxg, src: 'PAXGUSDT (dự phòng)' } : null;
+  const [p15, p1h] = await Promise.all([
+    fetchBinance('PAXGUSDT', '15m', 500),
+    fetchBinance('PAXGUSDT', '1h', 300)
+  ]);
+  return p15 ? { m15: p15, h1: p1h, src: 'PAXGUSDT (dự phòng)' } : null;
 }
 
+// ===== Strategy 1: SMC M15 (TradingView Swing 25 · MSS 3 Close · FVG Filter) =====
 function analyzeSmcM15(symLabel, m15, dec = 2) {
   if (!Array.isArray(m15) || m15.length < 80) return { signals: [], lastPrice: null };
   const dayMap = new Map(), wkMap = new Map();
@@ -143,7 +291,6 @@ function analyzeSmcM15(symLabel, m15, dec = 2) {
     else atrArr[k] = (atrArr[k - 1] * 13 + tr) / 14;
   }
 
-  // Khớp đúng TradingView: LuxAlgo Swing = 25, Simple MSS Pivot = 3 (Close + FVG Filter)
   const SW_LEN = 25, PV_LEN = 3;
   let leg = 0, swingH = NaN, swingHCrossed = false, swingL = NaN, swingLCrossed = false;
   let lastMssH = NaN, lastMssL = NaN, simpleTrend = 0, lastBullFvg = -999, lastBearFvg = -999;
@@ -195,7 +342,6 @@ function analyzeSmcM15(symLabel, m15, dec = 2) {
     if (Number.isFinite(lastMssH) && b.c > lastMssH) { if (simpleTrend <= 0 && (i - lastBullFvg) <= 5) { bullMss = true; simpleTrend = 1; } else if (simpleTrend === 0) simpleTrend = 1; lastMssH = NaN; }
     if (Number.isFinite(lastMssL) && b.c < lastMssL) { if (simpleTrend >= 0 && (i - lastBearFvg) <= 5) { bearMss = true; simpleTrend = -1; } else if (simpleTrend === 0) simpleTrend = -1; lastMssL = NaN; }
 
-    // Đóng lệnh ngay khi hoàn thành BSL/SSL ngược lại, chạm SL, TP1, hoặc đảo chiều MSS
     if (active) {
       if (active.side === 'short') {
         if (b.h >= active.sl) closeActive(b.t, active.sl, 'Chạm SL', 'loss');
@@ -240,7 +386,7 @@ function analyzeSmcM15(symLabel, m15, dec = 2) {
       if (risk <= 0) continue;
       active = {
         id: `smcm15_${symLabel}_${b.t}`,
-        sym: symLabel, side, entry: +entry.toFixed(dec), sl, tp1, tp2, tpLabel,
+        sym: symLabel, setupTag: 'SMC M15', side, entry: +entry.toFixed(dec), sl, tp1, tp2, tpLabel,
         trigger, rr: +(rew / risk).toFixed(2), time: b.t,
         status: 'open', closeTime: null, closePrice: null, closeReason: 'Đang mở', priceDelta: null
       };
@@ -251,9 +397,57 @@ function analyzeSmcM15(symLabel, m15, dec = 2) {
   return { signals, lastPrice: m15[m15.length - 1].c };
 }
 
-function summarizeDay(signals, todayKey, lastPrice, contract) {
-  const closedToday = signals.filter(s => (s.status === 'win' || s.status === 'loss') && vnDayKey(s.closeTime || s.time) === todayKey);
-  const openNow = signals.filter(s => s.status === 'open');
+// ===== Strategy 2: 1H PK kép RSI(14) + MACD(12,26,9) + Fib >= 0.5 (XAUUSD) =====
+function analyzeH1Div(symLabel, h1, contract = 100, dec = 2) {
+  if (!Array.isArray(h1) || h1.length < 65) return [];
+  const rsi = calcRSI(h1, 14);
+  const macdObj = calcMACD(h1, 12, 26, 9);
+  const atr = calcATR(h1, 14);
+  const out = [];
+  let lastIdx = -99;
+  for (let i = 60; i < h1.length - 1; i++) {
+    if (i - lastIdx < 10) continue;
+    const div = detectRsiMacdDivAt(h1, rsi, macdObj, i);
+    if (!div) continue;
+    const c = h1[i];
+    const isLong = div.isLong;
+    const entry = c.c;
+    const a = atr[i] || entry * 0.004;
+    const buf = Math.max(a * 0.15, entry * 0.0006);
+    const sl = isLong ? (div.swingExtreme - buf) : (div.swingExtreme + buf);
+    const slDist = Math.abs(entry - sl);
+    if (slDist <= entry * 0.0008) continue;
+    const fib = getFibRetracementTargets(contract, h1, i, isLong, entry, BOT_MIN_PROFIT_USD);
+    let status = 'open', closeTime = null, closePrice = null, closeReason = 'Đang mở';
+    let hitTp1 = false;
+    for (let j = i + 1; j < Math.min(h1.length, i + 180); j++) {
+      if (isLong) {
+        if (!hitTp1 && h1[j].l <= sl) { status = 'loss'; closePrice = sl; closeTime = h1[j].t; closeReason = 'Chạm SL'; break; }
+        if (!hitTp1 && h1[j].h >= fib.tp1) { status = 'win'; hitTp1 = true; closePrice = fib.tp1; closeTime = h1[j].t; closeReason = 'Chạm TP1 (Fib)'; }
+        if (hitTp1 && h1[j].l <= sl) break;
+      } else {
+        if (!hitTp1 && h1[j].h >= sl) { status = 'loss'; closePrice = sl; closeTime = h1[j].t; closeReason = 'Chạm SL'; break; }
+        if (!hitTp1 && h1[j].l <= fib.tp1) { status = 'win'; hitTp1 = true; closePrice = fib.tp1; closeTime = h1[j].t; closeReason = 'Chạm TP1 (Fib)'; }
+        if (hitTp1 && h1[j].h >= sl) break;
+      }
+    }
+    const priceDelta = closePrice != null ? +(isLong ? closePrice - entry : entry - closePrice).toFixed(dec) : null;
+    out.push({
+      id: `h1div_${symLabel}_${c.t}`,
+      sym: symLabel, setupTag: '1H PK kép', side: isLong ? 'long' : 'short',
+      entry: +entry.toFixed(dec), sl: +sl.toFixed(dec), tp1: +fib.tp1.toFixed(dec), tp2: +fib.tp2.toFixed(dec),
+      tpLabel: fib.tpLabel, trigger: div.tag, rr: +(Math.abs(fib.tp1 - entry) / Math.max(1e-6, slDist)).toFixed(2),
+      time: c.t, status, closeTime, closePrice: closePrice != null ? +closePrice.toFixed(dec) : null, closeReason, priceDelta
+    });
+    lastIdx = i;
+  }
+  out.sort((a, b) => (b.time || 0) - (a.time || 0));
+  return out;
+}
+
+function summarizeDay(allSignals, todayKey, lastPrice, contract) {
+  const closedToday = allSignals.filter(s => (s.status === 'win' || s.status === 'loss') && vnDayKey(s.closeTime || s.time) === todayKey);
+  const openNow = allSignals.filter(s => s.status === 'open');
   const wins = closedToday.filter(s => s.status === 'win').length;
   const losses = closedToday.filter(s => s.status === 'loss').length;
   const totalClosed = wins + losses;
@@ -266,7 +460,7 @@ function summarizeDay(signals, todayKey, lastPrice, contract) {
     return acc + (s.side === 'long' ? (lastPrice - s.entry) : (s.entry - lastPrice));
   }, 0);
   const openUsd = openPts * qty;
-  return { wins, losses, totalClosed, openCount: openNow.length, wr, deltaPts, pnlUsd, openPts, openUsd, totalUsd: pnlUsd + openUsd, qty };
+  return { wins, losses, totalClosed, openCount: openNow.length, wr, deltaPts, pnlUsd, openPts, openUsd, qty };
 }
 
 async function sendTelegram(msg) {
@@ -285,32 +479,39 @@ async function main() {
   const st = loadState();
   const now = Date.now();
   const todayKey = vnDayKey(now);
-  const jobs = [
-    { label: 'XAUUSD', fetch: fetchGoldM15, dec: 2, contract: 100 },
-    { label: 'BTCUSDT', fetch: async () => {
-      const bars = await fetchBinanceM15('BTCUSDT');
-      return bars ? { bars, src: 'Binance' } : null;
-    }, dec: 2, contract: 1 }
-  ];
+
+  const [gold, btc15] = await Promise.all([
+    fetchGoldData(),
+    fetchBinance('BTCUSDT', '15m', 500)
+  ]);
 
   const results = [];
-  let hasNewSignal = false;
-  let hasNewClosed = false;
-  for (const j of jobs) {
-    const fetched = await j.fetch();
-    if (!fetched?.bars) continue;
-    const { signals, lastPrice } = analyzeSmcM15(j.label, fetched.bars, j.dec);
-    const latest = signals[0] || null;
-    if (latest && !st.sent[latest.id]) hasNewSignal = true;
-    const closedToday = signals.filter(s => (s.status === 'win' || s.status === 'loss') && vnDayKey(s.closeTime || s.time) === todayKey);
-    const newClosed = closedToday.filter(s => !st.closedSent[s.id]);
-    if (newClosed.length > 0) hasNewClosed = true;
-    results.push({ ...j, src: fetched.src, signals, latest, newClosed, closedToday, lastPrice, stat: summarizeDay(signals, todayKey, lastPrice, j.contract) });
+  if (gold?.m15) {
+    const smc = analyzeSmcM15('XAUUSD', gold.m15, 2);
+    const h1d = gold.h1 ? analyzeH1Div('XAUUSD', gold.h1, 100, 2) : [];
+    const combined = [...smc.signals, ...h1d].sort((a, b) => (b.time || 0) - (a.time || 0));
+    results.push({ label: 'XAUUSD', src: gold.src, contract: 100, lastPrice: smc.lastPrice, smcSignals: smc.signals, h1dSignals: h1d, allSignals: combined });
+  }
+  if (btc15) {
+    const smc = analyzeSmcM15('BTCUSDT', btc15, 2);
+    results.push({ label: 'BTCUSDT', src: 'Binance', contract: 1, lastPrice: smc.lastPrice, smcSignals: smc.signals, h1dSignals: [], allSignals: smc.signals });
   }
 
   if (!results.length) {
     console.log('No market data fetched — skip.');
     return;
+  }
+
+  let hasNewSignal = false;
+  let hasNewClosed = false;
+  for (const r of results) {
+    const latestSmc = r.smcSignals[0] || null;
+    const latestH1d = r.h1dSignals[0] || null;
+    if (latestSmc && !st.sent[latestSmc.id]) hasNewSignal = true;
+    if (latestH1d && !st.sent[latestH1d.id]) hasNewSignal = true;
+    r.closedToday = r.allSignals.filter(s => (s.status === 'win' || s.status === 'loss') && vnDayKey(s.closeTime || s.time) === todayKey);
+    if (r.closedToday.some(s => !st.closedSent[s.id])) hasNewClosed = true;
+    r.stat = summarizeDay(r.allSignals, todayKey, r.lastPrice, r.contract);
   }
 
   const isManual = EVENT_NAME === 'workflow_dispatch';
@@ -326,8 +527,8 @@ async function main() {
   if (!tags.length) tags.push('⏱ <b>Cập nhật định kỳ 15 phút</b>');
 
   const lines = [
-    `<b>📊 BÁO CÁO SMC M15 (${fmtVn(now)} UTC+7)</b>`,
-    tags.join(' · ')
+    `<b>📊 BÁO CÁO 49TRADING (${fmtVn(now)} UTC+7)</b>`,
+    `${tags.join(' · ')} · <i>SMC M15 + 1H PK kép</i>`
   ];
 
   let allW = 0, allL = 0, allClosedUsd = 0, allOpenCount = 0, allOpenUsd = 0;
@@ -343,23 +544,23 @@ async function main() {
     lines.push(`<b>▸ ${r.label}</b> (${r.src}) · Giá: <code>${r.lastPrice?.toFixed(2) ?? '—'}</code>`);
     lines.push(`• Hôm nay (đã chốt): <b>${s.totalClosed} lệnh (${s.wins}W/${s.losses}L)</b> · WR <b>${s.wr}%</b> · <b>${fmtSigned(s.deltaPts)} giá</b> (<b>${fmtSignedUsd(s.pnlUsd)}</b> @${FIXED_LOT})`);
 
-    const openOrders = r.signals.filter(x => x.status === 'open');
+    const openOrders = r.allSignals.filter(x => x.status === 'open');
     if (openOrders.length > 0) {
       lines.push(`• <b>Lệnh đang hoạt động (${openOrders.length}):</b> Tạm tính <b>${fmtSigned(s.openPts)} giá</b> (<b>${fmtSignedUsd(s.openUsd)}</b>)`);
       for (const o of openOrders) {
         const osd = o.side === 'long' ? '🟢 BUY' : '🔴 SELL';
         const fltPts = Number.isFinite(r.lastPrice) ? (o.side === 'long' ? r.lastPrice - o.entry : o.entry - r.lastPrice) : 0;
         const fltUsd = fltPts * s.qty;
-        lines.push(`  - ${osd} (${o.trigger}) ${fmtVn(o.time)} | E:<code>${o.entry}</code> SL:<code>${o.sl}</code> TP1:<code>${o.tp1}</code> | Lãi/lỗ: <b>${fmtSigned(fltPts)} giá</b> (<b>${fmtSignedUsd(fltUsd)}</b>)`);
+        lines.push(`  - [${o.setupTag}] ${osd} ${fmtVn(o.time)} | E:<code>${o.entry}</code> SL:<code>${o.sl}</code> TP1:<code>${o.tp1}</code> | Lãi/lỗ: <b>${fmtSigned(fltPts)} giá</b> (<b>${fmtSignedUsd(fltUsd)}</b>)`);
       }
     } else {
       lines.push('• Lệnh đang hoạt động: 0');
     }
 
-    const recent3 = r.signals.slice(0, 3);
-    if (recent3.length) {
-      lines.push(`• <b>${recent3.length} setup gần nhất:</b>`);
-      for (const L of recent3) {
+    const recentSmc = r.smcSignals.slice(0, 3);
+    if (recentSmc.length) {
+      lines.push(`• <b>SMC M15 gần nhất:</b>`);
+      for (const L of recentSmc) {
         const sideTxt = L.side === 'long' ? '🟢 BUY' : '🔴 SELL';
         let stTxt = 'Đang mở';
         if (L.status !== 'open') {
@@ -368,8 +569,20 @@ async function main() {
         }
         lines.push(`  - ${sideTxt} ${fmtVn(L.time)} | E:<code>${L.entry}</code> SL:<code>${L.sl}</code> TP1:<code>${L.tp1}</code> → <b>${stTxt}</b>`);
       }
-    } else {
-      lines.push('• Chưa có setup SMC M15.');
+    }
+
+    if (r.h1dSignals.length) {
+      const recentH1d = r.h1dSignals.slice(0, 2);
+      lines.push(`• <b>1H PK kép gần nhất:</b>`);
+      for (const L of recentH1d) {
+        const sideTxt = L.side === 'long' ? '🟢 BUY' : '🔴 SELL';
+        let stTxt = 'Đang mở';
+        if (L.status !== 'open') {
+          const cUsd = (Number(L.priceDelta) || 0) * s.qty;
+          stTxt = `${L.status.toUpperCase()} (${L.closeReason}) ${fmtSigned(L.priceDelta)} giá / ${fmtSignedUsd(cUsd)}`;
+        }
+        lines.push(`  - ${sideTxt} ${fmtVn(L.time)} | E:<code>${L.entry}</code> SL:<code>${L.sl}</code> TP1:<code>${L.tp1}</code> → <b>${stTxt}</b>`);
+      }
     }
   }
 
@@ -384,12 +597,13 @@ async function main() {
   const ok = await sendTelegram(lines.join('\n'));
   if (ok) {
     for (const r of results) {
-      if (r.latest) st.sent[r.latest.id] = now;
+      if (r.smcSignals[0]) st.sent[r.smcSignals[0].id] = now;
+      if (r.h1dSignals[0]) st.sent[r.h1dSignals[0].id] = now;
       for (const c of r.closedToday) st.closedSent[c.id] = now;
     }
     st.lastReportAt = now;
     saveState(st);
-    console.log('Sent SMC M15 report + active orders & PnL to Telegram!');
+    console.log('Sent synced 49Trading report (SMC M15 + 1H PK kép) to Telegram!');
   }
 }
 
