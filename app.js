@@ -3055,6 +3055,78 @@
           }
         });
       }
+
+      // V6.6: Vẽ SMC Fibonacci Extension khung H1 (LH-LL-LH / HL-HH-HL, TP1 = 1.0, TP2 = 1.272)
+      const h1ForExt = state.candles[keyOf(state.sym, '1h')] || [];
+      const extSetup = typeof detectH1FibExtension === 'function' ? detectH1FibExtension(h1ForExt, state.cfg?.fibLen || 5) : null;
+      if (extSetup) {
+        const nearestIdxByTime = (targetT) => {
+          let bestI = 0, bestD = Infinity;
+          for (let k = 0; k < arr.length; k++) {
+            const d = Math.abs((arr[k].t || 0) - targetT);
+            if (d < bestD) { bestD = d; bestI = k; }
+          }
+          return bestI;
+        };
+        const iA = nearestIdxByTime(extSetup.A.t);
+        const iB = nearestIdxByTime(extSetup.B.t);
+        const iC = nearestIdxByTime(extSetup.C.t);
+        const xA = xOf(Math.max(b.startIdx, iA)), yA = yOf(extSetup.A.price);
+        const xB = xOf(Math.max(b.startIdx, iB)), yB = yOf(extSetup.B.price);
+        const xC = xOf(Math.max(b.startIdx, iC)), yC = yOf(extSetup.C.price);
+        const xEndExt = PAD.left + layout.plotW;
+        const extCol = extSetup.side === 'long' ? '#0d9488' : '#e11d48';
+
+        ctx.save();
+        // Vẽ đường nối 3 điểm A -> B -> C
+        ctx.strokeStyle = extCol;
+        ctx.lineWidth = 1.6;
+        ctx.setLineDash([4, 3]);
+        ctx.beginPath();
+        ctx.moveTo(xA, yA);
+        ctx.lineTo(xB, yB);
+        ctx.lineTo(xC, yC);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        // Vẽ điểm và nhãn (LH/LL/LH hoặc HL/HH/HL hoặc Swing H/L)
+        const drawPt = (x, y, lbl, isTop) => {
+          ctx.fillStyle = extCol;
+          ctx.beginPath(); ctx.arc(x, y, 3, 0, Math.PI * 2); ctx.fill();
+          ctx.font = 'bold 9px monospace';
+          ctx.textAlign = 'center';
+          ctx.fillText(lbl, x, isTop ? y - 6 : y + 12);
+        };
+        drawPt(xA, yA, extSetup.A.label, extSetup.A.kind === 'H');
+        drawPt(xB, yB, extSetup.B.label, extSetup.B.kind === 'H');
+        drawPt(xC, yC, extSetup.C.label, extSetup.C.kind === 'H');
+
+        // Tô nhẹ vùng TP từ Ext 1.0 đến Ext 1.272
+        const yTp1 = yOf(extSetup.ext1);
+        const yTp2 = yOf(extSetup.ext1272);
+        const xStartExt = Math.min(xEndExt - 10, xC);
+        ctx.fillStyle = extSetup.side === 'long' ? 'rgba(13,148,136,0.08)' : 'rgba(225,29,72,0.08)';
+        ctx.fillRect(xStartExt, Math.min(yTp1, yTp2), xEndExt - xStartExt, Math.abs(yTp2 - yTp1));
+
+        // Vẽ 2 mốc Extension 1.0 (TP1) và 1.272 (TP2)
+        [
+          { price: extSetup.ext1, lbl: `H1 Ext 1.0 TP1 (${fmtP(extSetup.ext1)})` },
+          { price: extSetup.ext1272, lbl: `H1 Ext 1.272 TP2 (${fmtP(extSetup.ext1272)})` }
+        ].forEach(lv => {
+          const y = yOf(lv.price);
+          if (y < PAD.top - 4 || y > PAD.top + layout.plotH + 4) return;
+          ctx.strokeStyle = extCol;
+          ctx.lineWidth = 1.3;
+          ctx.setLineDash([6, 3]);
+          ctx.beginPath(); ctx.moveTo(xStartExt, y); ctx.lineTo(xEndExt, y); ctx.stroke();
+          ctx.setLineDash([]);
+          ctx.fillStyle = extCol;
+          ctx.font = 'bold 9.2px monospace';
+          ctx.textAlign = 'right';
+          ctx.fillText(lv.lbl, xEndExt - 6, y - 3);
+        });
+        ctx.restore();
+      }
     }
 
     // Auto BOS / CHoCH / MSS (Trend Continuation & Reversal)
@@ -5675,6 +5747,243 @@
     return twoWkSignals.slice(0, limit);
   }
 
+  // V6.6: Chỉ báo SMC Fibonacci Extension khung H1 (3 điểm LH-LL-LH / HL-HH-HL, fallback Swing H/L gần nhất)
+  // Vào lệnh tại vùng hồi M15 (0.618 - 0.786, ưu tiên OTE 0.705), TP1 = Ext 1.0, TP2 = Ext 1.272
+  function _getAlternatingPivots(arr, swingLen = 5) {
+    if (!arr || arr.length < Math.max(15, swingLen * 3)) return [];
+    const pv = detectPivots(arr, swingLen);
+    const comb = [
+      ...pv.highs.map(p => ({ ...p, kind: 'H', t: arr[p.idx]?.t || 0 })),
+      ...pv.lows.map(p => ({ ...p, kind: 'L', t: arr[p.idx]?.t || 0 }))
+    ].sort((a, b) => a.idx - b.idx);
+    const alt = [];
+    for (const p of comb) {
+      if (!alt.length) {
+        alt.push(p);
+      } else if (alt[alt.length - 1].kind === p.kind) {
+        if (p.kind === 'H' && p.price >= alt[alt.length - 1].price) alt[alt.length - 1] = p;
+        else if (p.kind === 'L' && p.price <= alt[alt.length - 1].price) alt[alt.length - 1] = p;
+      } else {
+        alt.push(p);
+      }
+    }
+    return alt;
+  }
+
+  function detectH1FibExtension(h1Arr, swingLen = 5) {
+    if (!h1Arr || h1Arr.length < Math.max(20, swingLen * 3)) return null;
+    const alt = _getAlternatingPivots(h1Arr, swingLen);
+    if (alt.length < 3) return null;
+    const atrArr = calcATR(h1Arr, 14);
+
+    // Ưu tiên tìm bộ 3 điểm chuẩn LH-LL-LH (giảm) hoặc HL-HH-HL (tăng) gần nhất
+    const makeSetup = (A, B, C, isStrict) => {
+      let side = null, pattern = '', lblA = '', lblB = '', lblC = '';
+      if (A.kind === 'H' && B.kind === 'L' && C.kind === 'H') {
+        side = 'short';
+        if (isStrict && C.price < A.price) {
+          pattern = 'LH–LL–LH'; lblA = 'LH'; lblB = 'LL'; lblC = 'LH';
+        } else {
+          pattern = C.price < A.price ? 'LH–LL–LH' : 'Swing H–L–H';
+          lblA = C.price < A.price ? 'LH' : 'Swing H';
+          lblB = C.price < A.price ? 'LL' : 'Swing L';
+          lblC = C.price < A.price ? 'LH' : 'Swing H';
+        }
+      } else if (A.kind === 'L' && B.kind === 'H' && C.kind === 'L') {
+        side = 'long';
+        if (isStrict && C.price > A.price) {
+          pattern = 'HL–HH–HL'; lblA = 'HL'; lblB = 'HH'; lblC = 'HL';
+        } else {
+          pattern = C.price > A.price ? 'HL–HH–HL' : 'Swing L–H–L';
+          lblA = C.price > A.price ? 'HL' : 'Swing L';
+          lblB = C.price > A.price ? 'HH' : 'Swing H';
+          lblC = C.price > A.price ? 'HL' : 'Swing L';
+        }
+      }
+      if (!side) return null;
+      const isLong = side === 'long';
+      const leg = Math.abs(B.price - A.price);
+      if (leg <= 0) return null;
+      const atrNow = atrArr[C.idx] || (C.price * 0.004);
+      const buf = Math.max(atrNow * 0.25, C.price * 0.0008);
+      const ext1 = isLong ? (C.price + leg * 1.0) : (C.price - leg * 1.0);
+      const ext1272 = isLong ? (C.price + leg * 1.272) : (C.price - leg * 1.272);
+      const ext1618 = isLong ? (C.price + leg * 1.618) : (C.price - leg * 1.618);
+      const sl = isLong ? (C.price - buf) : (C.price + buf);
+      return {
+        side, pattern, isStrict: pattern === 'LH–LL–LH' || pattern === 'HL–HH–HL',
+        A: { ...A, label: lblA }, B: { ...B, label: lblB }, C: { ...C, label: lblC },
+        leg, ext1, ext1272, ext1618, sl,
+        confirmIdx: Math.min(h1Arr.length - 1, C.idx + swingLen)
+      };
+    };
+
+    for (let i = alt.length - 1; i >= 2; i--) {
+      const A = alt[i - 2], B = alt[i - 1], C = alt[i];
+      if ((A.kind === 'H' && B.kind === 'L' && C.kind === 'H' && C.price < A.price) ||
+          (A.kind === 'L' && B.kind === 'H' && C.kind === 'L' && C.price > A.price)) {
+        // Chỉ ưu tiên nếu còn gần hiện tại (trong 2 điểm xoay cuối)
+        if (i >= alt.length - 2) {
+          const s = makeSetup(A, B, C, true);
+          if (s) return s;
+        }
+        break;
+      }
+    }
+    // Fallback: dùng 3 điểm Swing High / Swing Low xen kẽ gần nhất
+    return makeSetup(alt[alt.length - 3], alt[alt.length - 2], alt[alt.length - 1], false);
+  }
+
+  function buildFibExtSignalsForSym(sym, limit = 100) {
+    if (sym === 'PAXGUSDT' && !isXauSourceUnified()) return [];
+    const h1 = state.candles[keyOf(sym, '1h')] || [];
+    const m15 = state.candles[keyOf(sym, '15m')] || [];
+    const swingLen = state.cfg?.fibLen || 5;
+    if (h1.length < Math.max(25, swingLen * 3) || m15.length < 30) return [];
+    const dec = symMeta(sym).dec || 2;
+    const isXau = sym === 'PAXGUSDT';
+    const atr1h = calcATR(h1, 14);
+    const alt = _getAlternatingPivots(h1, swingLen);
+    if (alt.length < 3) return [];
+
+    const out = [];
+    for (let idx = 2; idx < alt.length; idx++) {
+      const A = alt[idx - 2], B = alt[idx - 1], C = alt[idx];
+      let side = null, pattern = '';
+      if (A.kind === 'H' && B.kind === 'L' && C.kind === 'H') {
+        side = 'short';
+        pattern = C.price < A.price ? 'LH–LL–LH' : 'Swing H–L–H';
+      } else if (A.kind === 'L' && B.kind === 'H' && C.kind === 'L') {
+        side = 'long';
+        pattern = C.price > A.price ? 'HL–HH–HL' : 'Swing L–H–L';
+      }
+      if (!side) continue;
+
+      const isLong = side === 'long';
+      const leg = Math.abs(B.price - A.price);
+      if (leg <= 0) continue;
+      const aVal = atr1h[C.idx] || (C.price * 0.004);
+      const buf = Math.max(aVal * 0.25, C.price * 0.0008);
+      const tp1 = +(isLong ? (C.price + leg * 1.0) : (C.price - leg * 1.0)).toFixed(dec);
+      const tp2 = +(isLong ? (C.price + leg * 1.272) : (C.price - leg * 1.272)).toFixed(dec);
+      const tp3 = +(isLong ? (C.price + leg * 1.618) : (C.price - leg * 1.618)).toFixed(dec);
+      const sl = +(isLong ? (C.price - buf) : (C.price + buf)).toFixed(dec);
+
+      const confIdx = C.idx + swingLen;
+      if (confIdx >= h1.length) continue;
+      const confT = h1[confIdx].t;
+
+      // Tìm chỉ số M15 tương ứng với điểm C và thời điểm xác nhận trên H1
+      let mC = -1, mConf = -1;
+      for (let k = 0; k < m15.length; k++) {
+        if (mC === -1 && m15[k].t >= C.t) mC = k;
+        if (mConf === -1 && m15[k].t >= confT) { mConf = k; break; }
+      }
+      if (mC < 0 || mConf < 0 || mC >= mConf) continue;
+
+      // Vùng hồi Fibonacci M15 (0.618 - 0.786, ưu tiên OTE 0.705)
+      let mExt = isLong ? -Infinity : Infinity;
+      for (let k = mC; k <= mConf; k++) {
+        if (isLong && m15[k].h > mExt) mExt = m15[k].h;
+        if (!isLong && m15[k].l < mExt) mExt = m15[k].l;
+      }
+      const mLeg = isLong ? (mExt - C.price) : (C.price - mExt);
+      if (mLeg <= 0) continue;
+
+      const z618 = isLong ? (mExt - mLeg * 0.618) : (mExt + mLeg * 0.618);
+      const ote705 = isLong ? (mExt - mLeg * 0.705) : (mExt + mLeg * 0.705);
+      const z786 = isLong ? (mExt - mLeg * 0.786) : (mExt + mLeg * 0.786);
+
+      let entry = null, entryIdx = -1, entryTag = '';
+      const scanEnd = Math.min(m15.length, mConf + 192);
+      for (let k = mConf; k < scanEnd; k++) {
+        const bar = m15[k];
+        if (isLong) {
+          if (bar.l <= sl || bar.h >= tp1) break;
+          if (bar.l <= ote705) { entry = ote705; entryIdx = k; entryTag = 'M15 OTE 0.705'; break; }
+          if (bar.l <= z618) { entry = z618; entryIdx = k; entryTag = 'M15 Fib 0.618'; break; }
+        } else {
+          if (bar.h >= sl || bar.l <= tp1) break;
+          if (bar.h >= ote705) { entry = ote705; entryIdx = k; entryTag = 'M15 OTE 0.705'; break; }
+          if (bar.h >= z618) { entry = z618; entryIdx = k; entryTag = 'M15 Fib 0.618'; break; }
+        }
+      }
+
+      if (entry == null) {
+        // Nếu setup là mới nhất chưa chạm vùng hồi, hiển thị lệnh chờ (pending)
+        if (idx === alt.length - 1) {
+          const pEntry = +ote705.toFixed(dec);
+          const risk = Math.max(1e-6, Math.abs(pEntry - sl));
+          out.push({
+            id: `fibext_${sym}_${C.t}`,
+            sym, tf: '15m', setup: 'fib_ext', atrTf: '1h',
+            side, entry: pEntry, sl, tp1, tp2, tp3,
+            hitTp1: false, hitTp2: false, hitTp3: false, beMoved: false, tpReachedPct: 0,
+            tpLabel: 'Ext 1.0 / 1.272',
+            entryTrigger: `${pattern} · Chờ M15 OTE (${fmtP(Math.min(z618, z786), sym)}–${fmtP(Math.max(z618, z786), sym)})`,
+            ictTag: 'Fib Ext H1',
+            srcSetupLbl: 'Fibonacci',
+            rr: +(Math.abs(tp1 - pEntry) / risk).toFixed(2),
+            rr1: +(Math.abs(tp1 - pEntry) / risk).toFixed(2),
+            rr2: +(Math.abs(tp2 - pEntry) / risk).toFixed(2),
+            rr3: +(Math.abs(tp3 - pEntry) / risk).toFixed(2),
+            status: 'pending',
+            session: getSessionNameUtc7(h1[confIdx].t),
+            grade: (pattern === 'LH–LL–LH' || pattern === 'HL–HH–HL') ? 'A+' : 'A',
+            time: h1[confIdx].t, closeTime: null, closePrice: null, closeReason: 'Chờ hồi M15 0.618–0.786',
+            priceDelta: null,
+            source: isXau ? (state.candleSource[keyOf(sym, '1h')] || state.xauActiveSource || 'Twelve Data XAU/USD') : 'Binance BTCUSDT'
+          });
+        }
+        continue;
+      }
+
+      entry = +entry.toFixed(dec);
+      const risk = Math.max(1e-6, Math.abs(entry - sl));
+      let status = 'open', closeTime = null, closePrice = null, closeReason = 'Đang mở';
+      let hitTp1 = false, hitTp2 = false, hitTp3 = false;
+      for (let j = entryIdx + 1; j < Math.min(m15.length, entryIdx + 384); j++) {
+        const bar = m15[j];
+        if (isLong) {
+          if (!hitTp1 && bar.l <= sl) { status = 'loss'; closePrice = sl; closeTime = bar.t; closeReason = 'Chạm SL'; break; }
+          if (!hitTp1 && bar.h >= tp1) { status = 'win'; hitTp1 = true; closePrice = tp1; closeTime = bar.t; closeReason = 'Chạm TP1 (Ext 1.0)'; }
+          if (hitTp1 && !hitTp2 && bar.h >= tp2) hitTp2 = true;
+          if (hitTp2 && !hitTp3 && bar.h >= tp3) { hitTp3 = true; break; }
+          if (hitTp1 && bar.l <= sl) break;
+        } else {
+          if (!hitTp1 && bar.h >= sl) { status = 'loss'; closePrice = sl; closeTime = bar.t; closeReason = 'Chạm SL'; break; }
+          if (!hitTp1 && bar.l <= tp1) { status = 'win'; hitTp1 = true; closePrice = tp1; closeTime = bar.t; closeReason = 'Chạm TP1 (Ext 1.0)'; }
+          if (hitTp1 && !hitTp2 && bar.l <= tp2) hitTp2 = true;
+          if (hitTp2 && !hitTp3 && bar.l <= tp3) { hitTp3 = true; break; }
+          if (hitTp1 && bar.h >= sl) break;
+        }
+      }
+      const priceDelta = closePrice != null ? +(isLong ? (closePrice - entry) : (entry - closePrice)).toFixed(dec) : null;
+      out.push({
+        id: `fibext_${sym}_${C.t}`,
+        sym, tf: '15m', setup: 'fib_ext', atrTf: '1h',
+        side, entry, sl, tp1, tp2, tp3,
+        hitTp1, hitTp2, hitTp3, beMoved: false,
+        tpReachedPct: hitTp3 ? 100 : (hitTp2 ? 67 : (hitTp1 ? 33 : 0)),
+        tpLabel: 'Ext 1.0 / 1.272',
+        entryTrigger: `${pattern} · ${entryTag}`,
+        ictTag: 'Fib Ext H1',
+        srcSetupLbl: 'Fibonacci',
+        rr: +(Math.abs(tp1 - entry) / risk).toFixed(2),
+        rr1: +(Math.abs(tp1 - entry) / risk).toFixed(2),
+        rr2: +(Math.abs(tp2 - entry) / risk).toFixed(2),
+        rr3: +(Math.abs(tp3 - entry) / risk).toFixed(2),
+        status,
+        session: getSessionNameUtc7(m15[entryIdx].t),
+        grade: (pattern === 'LH–LL–LH' || pattern === 'HL–HH–HL') ? 'A+' : 'A',
+        time: m15[entryIdx].t, closeTime, closePrice, closeReason, priceDelta,
+        source: isXau ? (state.candleSource[keyOf(sym, '1h')] || state.xauActiveSource || 'Twelve Data XAU/USD') : 'Binance BTCUSDT'
+      });
+    }
+    out.sort((a, b) => (b.time || 0) - (a.time || 0));
+    return out.slice(0, limit);
+  }
+
   function isXauSourceUnified() {
     const wantExt = state.xauFeed && state.xauFeed.provider !== 'paxg' && (state.xauFeed.apiKey || '').trim();
     if (!wantExt) return true;
@@ -5720,7 +6029,7 @@
     // Compute Winrate individually for each symbol tab
     $$('.sh-setup-btn').forEach(b => b.classList.toggle('active', b.dataset.shsetup === state.shSetup));
     const calcWr = (symId) => {
-      const list = (state.shSetup === 'intraday' ? buildIntradaySignalsForSym(symId, 100) : (state.shSetup === 'h1_div' ? buildH1DivSignalsForSym(symId, 100) : (state.shSetup === 'smc_m15' ? buildSmcM15SignalsForSym(symId, 100) : buildRecentSignalHistoryForSym(symId, 100, state.shSetup)))).filter(x => isSignalPriceSane(x));
+      const list = (state.shSetup === 'intraday' ? buildIntradaySignalsForSym(symId, 100) : (state.shSetup === 'h1_div' ? buildH1DivSignalsForSym(symId, 100) : (state.shSetup === 'smc_m15' ? buildSmcM15SignalsForSym(symId, 100) : (state.shSetup === 'fib_ext' ? buildFibExtSignalsForSym(symId, 100) : buildRecentSignalHistoryForSym(symId, 100, state.shSetup))))).filter(x => isSignalPriceSane(x));
       const w = list.filter(x => x.status === 'win').length;
       const l = list.filter(x => x.status === 'loss').length;
       const cl = w + l;
@@ -5756,7 +6065,7 @@
     badge.textContent = closed > 0 ? `${symMeta(state.shSym).label} ${wr}% WR` : '--% WR';
 
     const tpr = calcTpRates(all);
-    const atrUseLbl = state.shSetup === 'intraday' ? 'Tối ưu (H4/M15 + 1H PK kép XAU · tách riêng SMC M15)' : (state.shSetup === 'h1_div' ? '1H PK kép RSI+MACD · Fib ≥ 0.5' : (state.shSetup === 'smc_m15' ? 'SMC M15 (TV: Swing 25 · MSS 3 Close) · đóng khi xong BSL/SSL' : 'H4/M15 · ATR H4'));
+    const atrUseLbl = state.shSetup === 'intraday' ? 'Tối ưu (H4/M15 + 1H PK kép XAU · tách riêng SMC M15)' : (state.shSetup === 'h1_div' ? '1H PK kép RSI+MACD · Fib ≥ 0.5' : (state.shSetup === 'smc_m15' ? 'SMC M15 (TV: Swing 25 · MSS 3 Close) · đóng khi xong BSL/SSL' : (state.shSetup === 'fib_ext' ? 'Fibonacci Ext H1 (LH–LL–LH / HL–HH–HL) · TP1 1.0 · TP2 1.272' : 'H4/M15 · ATR H4')));
     const _dailyPnlClosed = all
       .filter(x => (x.status === 'win' || x.status === 'loss') && utc7DayKey(x.time || 0) === _todayKey)
       .reduce((acc, x) => {
@@ -5785,7 +6094,7 @@
         <div class="tp-rate-box"><span>TP Mục tiêu (0.005)</span><b class="gold">$${BOT_TP_USD[state.shSym] || 10}</b><small>${symMeta(state.shSym).label}</small></div>
         <div class="tp-rate-box"><span>Đạt TP2 / TP3</span><b style="color:#0ea5e9">${tpr.p2}% / ${tpr.p3}%</b><small>${tpr.t2}/${tpr.t3}</small></div>
       </div>
-      <div style="font-size:9.3px;color:var(--text-3);margin-bottom:4px">Vào lệnh: <b>${state.shSetup === 'intraday' ? 'M15 / 1H' : (state.shSetup === 'h1_div' ? '1H' : 'M15')}</b> · Biên độ SL/TP theo <b>${atrUseLbl}</b></div>
+      <div style="font-size:9.3px;color:var(--text-3);margin-bottom:4px">Vào lệnh: <b>${state.shSetup === 'intraday' ? 'M15 / 1H' : (state.shSetup === 'h1_div' ? '1H' : (state.shSetup === 'fib_ext' ? 'M15 (OTE 0.618–0.786 / 0.705)' : 'M15'))}</b> · Biên độ SL/TP theo <b>${atrUseLbl}</b></div>
       <div class="acc-meter"><i style="width:${wr}%;background:${wr >= 55 ? 'var(--up)' : (wr >= 45 ? 'var(--gold)' : 'var(--down)')}"></i></div>
     `;
 
@@ -6916,8 +7225,8 @@
         ? buildIntradaySignalsForSym(s.id, 100)
         : (state.ptAllSetup === 'h1_div'
             ? buildH1DivSignalsForSym(s.id, 100)
-            : (state.ptAllSetup === 'smc_m15' ? buildSmcM15SignalsForSym(s.id, 100) : []));
-      if (state.ptAllSetup !== 'intraday' && state.ptAllSetup !== 'h1_div' && state.ptAllSetup !== 'smc_m15') {
+            : (state.ptAllSetup === 'smc_m15' ? buildSmcM15SignalsForSym(s.id, 100) : (state.ptAllSetup === 'fib_ext' ? buildFibExtSignalsForSym(s.id, 100) : [])));
+      if (state.ptAllSetup !== 'intraday' && state.ptAllSetup !== 'h1_div' && state.ptAllSetup !== 'smc_m15' && state.ptAllSetup !== 'fib_ext') {
         for (const stp of setups) arrS = arrS.concat(buildRecentSignalHistoryForSym(s.id, 100, stp));
       }
       const w = arrS.filter(x => x.status === 'win').length;
@@ -7524,6 +7833,18 @@
     state.activeSetupReport = b.dataset.srep;
     renderSmcEntryFilter();
   }));
+  // V6.6: Tự động thêm nút tab "Fibonacci" vào thanh mục tín hiệu nếu HTML chưa có
+  (() => {
+    const firstShBtn = document.querySelector('.sh-setup-btn');
+    if (firstShBtn && firstShBtn.parentElement && !firstShBtn.parentElement.querySelector('[data-shsetup="fib_ext"]')) {
+      const fibBtn = document.createElement('button');
+      fibBtn.type = 'button';
+      fibBtn.className = 'sh-setup-btn';
+      fibBtn.dataset.shsetup = 'fib_ext';
+      fibBtn.textContent = 'Fibonacci';
+      firstShBtn.parentElement.appendChild(fibBtn);
+    }
+  })();
   $$('.sh-setup-btn').forEach(b => b.addEventListener('click', () => {
     state.shSetup = b.dataset.shsetup;
     renderSignalHistoryCard();
