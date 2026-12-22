@@ -8492,18 +8492,24 @@
       const v = Number(n) || 0;
       return `${v >= 0 ? '+' : '-'}$${Math.abs(v).toFixed(2)}`;
     };
-    const lines = [`<b>📊 BÁO CÁO ĐẦY ĐỦ 49TRADING (${fmtVnLocal(Date.now())} UTC+7)</b>`];
+    const lines = [`<b>📊 BÁO CÁO 49TRADING (${fmtVnLocal(Date.now())} UTC+7)</b>`];
     let totW = 0, totL = 0, totUsd = 0, totOpenCount = 0, totOpenUsd = 0;
+    const allPending = [];
 
     for (const sym of ['PAXGUSDT', 'BTCUSDT']) {
       const meta = symMeta(sym);
       const label = meta.label;
       const contract = meta.contract || 1;
       const qty = BOT_FIXED_LOT * contract;
-      const smcList = buildSmcM15SignalsForSym(sym, 50) || [];
-      const optList = buildIntradaySignalsForSym(sym, 50) || [];
-      const allOpen = [...smcList, ...optList].filter(x => x.status === 'open');
-      const closedToday = [...smcList, ...optList].filter(x => (x.status === 'win' || x.status === 'loss') && vnDay(x.closeTime || x.time) === todayK);
+      const optList = (buildIntradaySignalsForSym(sym, 60) || []).filter(x => isSignalPriceSane(x));
+      const fibList = (typeof buildFibExtSignalsForSym === 'function' ? buildFibExtSignalsForSym(sym, 50) : []).filter(x => isSignalPriceSane(x));
+      const combined = [...optList, ...fibList];
+
+      const allOpen = combined.filter(x => x.status === 'open');
+      const pendSym = combined.filter(x => x.status === 'pending').map(p => ({ ...p, _label: label }));
+      allPending.push(...pendSym);
+
+      const closedToday = combined.filter(x => (x.status === 'win' || x.status === 'loss') && vnDay(x.closeTime || x.time) === todayK);
       const w = closedToday.filter(x => x.status === 'win').length;
       const l = closedToday.filter(x => x.status === 'loss').length;
       const pts = closedToday.reduce((a, s) => a + (Number(s.priceDelta) || (s.status === 'win' ? Math.abs(s.tp1 - s.entry) : -Math.abs(s.entry - s.sl))), 0);
@@ -8518,44 +8524,61 @@
       totOpenUsd += openUsd;
 
       lines.push('');
-      lines.push(`<b>▸ ${label}</b> · Giá: <code>${Number.isFinite(lastPx) ? lastPx.toFixed(meta.dec || 2) : '—'}</code>`);
-      lines.push(`• Hôm nay (đã chốt): <b>${w + l} lệnh (${w}W/${l}L)</b> · WR <b>${wr}%</b> · <b>${pts >= 0 ? '+' : ''}${pts.toFixed(2)} giá</b> (<b>${fmtUsdSigned(usd)}</b>)`);
+      lines.push(`<b>▸ ${label}</b> · Giá: <code>${Number.isFinite(lastPx) ? fmtP(lastPx, sym) : '—'}</code>`);
+      lines.push(`• Hôm nay: <b>${w + l} lệnh (${w}W/${l}L)</b> · WR <b>${wr}%</b> · <b>${fmtUsdSigned(usd)}</b>`);
 
       if (allOpen.length) {
-        lines.push(`• <b>Đang hoạt động (${allOpen.length} lệnh):</b> Tạm tính <b>${openPts >= 0 ? '+' : ''}${openPts.toFixed(2)} giá</b> (<b>${fmtUsdSigned(openUsd)}</b>)`);
+        lines.push(`• <b>Đang mở (${allOpen.length}):</b> Tạm tính <b>${openPts >= 0 ? '+' : ''}${openPts.toFixed(2)} giá</b> (<b>${fmtUsdSigned(openUsd)}</b>)`);
         for (const o of allOpen.slice(0, 8)) {
           const sd = o.side === 'long' ? '🟢 BUY' : '🔴 SELL';
           const flt = Number.isFinite(lastPx) && lastPx > 0 ? (o.side === 'long' ? lastPx - o.entry : o.entry - lastPx) : 0;
           const fltUsd = flt * qty;
-          lines.push(`  - [${o.srcSetupLbl || o.setup}] ${sd} E:<code>${o.entry}</code> SL:<code>${o.sl}</code> TP1:<code>${o.tp1}</code> | Lãi/lỗ: <b>${flt >= 0 ? '+' : ''}${flt.toFixed(2)} giá</b> (<b>${fmtUsdSigned(fltUsd)}</b>)`);
+          lines.push(`  - [${o.srcSetupLbl || o.setup}] ${sd} E:<code>${fmtP(o.entry, sym)}</code> SL:<code>${fmtP(o.sl, sym)}</code> TP1:<code>${fmtP(o.tp1, sym)}</code> | <b>${fmtUsdSigned(fltUsd)}</b>`);
         }
       } else {
-        lines.push('• Đang hoạt động: 0 lệnh');
+        lines.push('• Đang mở: 0 lệnh');
       }
 
-      const recentSmc = smcList.slice(0, 3);
-      if (recentSmc.length) {
-        lines.push('• <b>SMC M15 gần nhất:</b>');
-        for (const s of recentSmc) {
-          const sd = s.side === 'long' ? '🟢 BUY' : '🔴 SELL';
-          lines.push(`  - ${sd} ${fmtVnLocal(s.time)} | E:<code>${s.entry}</code> SL:<code>${s.sl}</code> TP1:<code>${s.tp1}</code> → <b>${s.status.toUpperCase()}</b> (${s.closeReason || 'Đang mở'})`);
-        }
-      }
-      const recentOpt = optList.slice(0, 2);
+      const recentOpt = optList.filter(x => x.status !== 'pending').slice(0, 3);
       if (recentOpt.length) {
-        lines.push('• <b>H4/M15 & 1H PK kép gần nhất:</b>');
+        lines.push('• <b>H4/M15 & 1H PK gần nhất:</b>');
         for (const s of recentOpt) {
           const sd = s.side === 'long' ? '🟢 BUY' : '🔴 SELL';
-          lines.push(`  - [${s.srcSetupLbl || s.setup}] ${sd} ${fmtVnLocal(s.time)} | E:<code>${s.entry}</code> SL:<code>${s.sl}</code> TP1:<code>${s.tp1}</code> → <b>${s.status.toUpperCase()}</b>`);
+          lines.push(`  - [${s.srcSetupLbl || s.setup}] ${sd} ${fmtVnLocal(s.time)} | E:<code>${fmtP(s.entry, sym)}</code> TP1:<code>${fmtP(s.tp1, sym)}</code> → <b>${s.status.toUpperCase()}</b>`);
+        }
+      }
+
+      const recentFib = fibList.filter(x => x.status !== 'pending').slice(0, 3);
+      if (recentFib.length) {
+        lines.push('• <b>Fibonacci H1 gần nhất:</b>');
+        for (const s of recentFib) {
+          const sd = s.side === 'long' ? '🟢 BUY' : '🔴 SELL';
+          lines.push(`  - [Fib] ${sd} ${fmtVnLocal(s.time)} | E:<code>${fmtP(s.entry, sym)}</code> TP1:<code>${fmtP(s.tp1, sym)}</code> TP2:<code>${fmtP(s.tp2, sym)}</code> → <b>${s.status.toUpperCase()}</b>`);
         }
       }
     }
+
     const totN = totW + totL;
     const totWr = totN ? Math.round((totW / totN) * 100) : 0;
     lines.push('');
     lines.push(`<b>TỔNG ĐÃ CHỐT:</b> ${totN} lệnh (${totW}W/${totL}L) · WR <b>${totWr}%</b> · <b>${fmtUsdSigned(totUsd)}</b> (lot ${BOT_FIXED_LOT})`);
-    lines.push(`<b>ĐANG HOẠT ĐỘNG:</b> ${totOpenCount} lệnh · Lãi/lỗ tạm tính <b>${fmtUsdSigned(totOpenUsd)}</b>`);
-    lines.push(`<b>TỔNG CỘNG (CHỐT + TẠM TÍNH):</b> <b>${fmtUsdSigned(totUsd + totOpenUsd)}</b>`);
+    lines.push(`<b>ĐANG MỞ:</b> ${totOpenCount} lệnh · Tạm tính <b>${fmtUsdSigned(totOpenUsd)}</b>`);
+    lines.push(`<b>TỔNG CỘNG:</b> <b>${fmtUsdSigned(totUsd + totOpenUsd)}</b>`);
+
+    // Phần tách biệt phía dưới: toàn bộ lệnh chờ khớp (Pending)
+    lines.push('');
+    lines.push(`<b>⏳ LỆNH CHỜ KHỚP (${allPending.length})</b>`);
+    if (allPending.length) {
+      allPending.sort((a, b) => (b.time || 0) - (a.time || 0));
+      for (const p of allPending.slice(0, 12)) {
+        const sd = p.side === 'long' ? '🟢 BUY' : '🔴 SELL';
+        const tag = p.setup === 'fib_ext' ? 'Fib' : (p.srcSetupLbl || p.setup);
+        const tp2Txt = Number.isFinite(p.tp2) ? ` TP2:<code>${fmtP(p.tp2, p.sym)}</code>` : '';
+        lines.push(`• <b>${p._label}</b> [${tag}] ${sd} · ${fmtVnLocal(p.time)}\n  E:<code>${fmtP(p.entry, p.sym)}</code> SL:<code>${fmtP(p.sl, p.sym)}</code> TP1:<code>${fmtP(p.tp1, p.sym)}</code>${tp2Txt}`);
+      }
+    } else {
+      lines.push('• Hiện không có lệnh chờ khớp.');
+    }
 
     if (msgEl) msgEl.textContent = 'Đang gửi báo cáo đầy đủ...';
     try {
@@ -8566,7 +8589,7 @@
       });
       const d = await res.json();
       if (d?.ok) {
-        if (msgEl) msgEl.textContent = '✓ Đã gửi báo cáo đầy đủ + toàn bộ lệnh đang mở vào Telegram!';
+        if (msgEl) msgEl.textContent = '✓ Đã gửi báo cáo đầy đủ (gồm Fibonacci + lệnh chờ khớp) vào Telegram!';
       } else {
         if (msgEl) msgEl.textContent = '❌ Lỗi: ' + (d?.description || 'Không gửi được');
       }
