@@ -8103,8 +8103,12 @@
       return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')}`;
     };
     const todayK = vnDay(Date.now());
+    const fmtUsdSigned = (n) => {
+      const v = Number(n) || 0;
+      return `${v >= 0 ? '+' : '-'}$${Math.abs(v).toFixed(2)}`;
+    };
     const lines = [`<b>📊 BÁO CÁO ĐẦY ĐỦ 49TRADING (${fmtVnLocal(Date.now())} UTC+7)</b>`];
-    let totW = 0, totL = 0, totUsd = 0;
+    let totW = 0, totL = 0, totUsd = 0, totOpenCount = 0, totOpenUsd = 0;
 
     for (const sym of ['PAXGUSDT', 'BTCUSDT']) {
       const meta = symMeta(sym);
@@ -8123,19 +8127,25 @@
       totW += w; totL += l; totUsd += usd;
 
       const lastPx = state.ticker?.[sym]?.price;
+      const openPts = allOpen.reduce((a, o) => a + (Number.isFinite(lastPx) && lastPx > 0 ? (o.side === 'long' ? lastPx - o.entry : o.entry - lastPx) : 0), 0);
+      const openUsd = openPts * qty;
+      totOpenCount += allOpen.length;
+      totOpenUsd += openUsd;
+
       lines.push('');
       lines.push(`<b>▸ ${label}</b> · Giá: <code>${Number.isFinite(lastPx) ? lastPx.toFixed(meta.dec || 2) : '—'}</code>`);
-      lines.push(`• Hôm nay: <b>${w + l} lệnh (${w}W/${l}L)</b> · WR <b>${wr}%</b> · <b>${pts >= 0 ? '+' : ''}${pts.toFixed(2)} giá</b> (${usd >= 0 ? '+' : ''}$${usd.toFixed(2)})`);
+      lines.push(`• Hôm nay (đã chốt): <b>${w + l} lệnh (${w}W/${l}L)</b> · WR <b>${wr}%</b> · <b>${pts >= 0 ? '+' : ''}${pts.toFixed(2)} giá</b> (<b>${fmtUsdSigned(usd)}</b>)`);
 
       if (allOpen.length) {
-        lines.push(`• <b>Đang mở (${allOpen.length} lệnh):</b>`);
-        for (const o of allOpen.slice(0, 6)) {
+        lines.push(`• <b>Đang hoạt động (${allOpen.length} lệnh):</b> Tạm tính <b>${openPts >= 0 ? '+' : ''}${openPts.toFixed(2)} giá</b> (<b>${fmtUsdSigned(openUsd)}</b>)`);
+        for (const o of allOpen.slice(0, 8)) {
           const sd = o.side === 'long' ? '🟢 BUY' : '🔴 SELL';
           const flt = Number.isFinite(lastPx) && lastPx > 0 ? (o.side === 'long' ? lastPx - o.entry : o.entry - lastPx) : 0;
-          lines.push(`  - [${o.srcSetupLbl || o.setup}] ${sd} E:<code>${o.entry}</code> SL:<code>${o.sl}</code> TP1:<code>${o.tp1}</code> (${flt >= 0 ? '+' : ''}${flt.toFixed(2)} giá)`);
+          const fltUsd = flt * qty;
+          lines.push(`  - [${o.srcSetupLbl || o.setup}] ${sd} E:<code>${o.entry}</code> SL:<code>${o.sl}</code> TP1:<code>${o.tp1}</code> | Lãi/lỗ: <b>${flt >= 0 ? '+' : ''}${flt.toFixed(2)} giá</b> (<b>${fmtUsdSigned(fltUsd)}</b>)`);
         }
       } else {
-        lines.push('• Đang mở: 0 lệnh');
+        lines.push('• Đang hoạt động: 0 lệnh');
       }
 
       const recentSmc = smcList.slice(0, 3);
@@ -8158,7 +8168,9 @@
     const totN = totW + totL;
     const totWr = totN ? Math.round((totW / totN) * 100) : 0;
     lines.push('');
-    lines.push(`<b>TỔNG NGÀY:</b> ${totN} lệnh (${totW}W/${totL}L) · WR <b>${totWr}%</b> · <b>${totUsd >= 0 ? '+' : ''}$${totUsd.toFixed(2)}</b> (lot 0.005)`);
+    lines.push(`<b>TỔNG ĐÃ CHỐT:</b> ${totN} lệnh (${totW}W/${totL}L) · WR <b>${totWr}%</b> · <b>${fmtUsdSigned(totUsd)}</b> (lot ${BOT_FIXED_LOT})`);
+    lines.push(`<b>ĐANG HOẠT ĐỘNG:</b> ${totOpenCount} lệnh · Lãi/lỗ tạm tính <b>${fmtUsdSigned(totOpenUsd)}</b>`);
+    lines.push(`<b>TỔNG CỘNG (CHỐT + TẠM TÍNH):</b> <b>${fmtUsdSigned(totUsd + totOpenUsd)}</b>`);
 
     if (msgEl) msgEl.textContent = 'Đang gửi báo cáo đầy đủ...';
     try {
