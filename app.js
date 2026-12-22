@@ -3101,17 +3101,18 @@
         drawPt(xB, yB, extSetup.B.label, extSetup.B.kind === 'H');
         drawPt(xC, yC, extSetup.C.label, extSetup.C.kind === 'H');
 
-        // Tô nhẹ vùng TP từ Ext 1.0 đến Ext 1.272
-        const yTp1 = yOf(extSetup.ext1);
+        // Tô nhẹ vùng TP từ Ext 0.85 (TP1) đến Ext 1.272 (TP2)
+        const yTp1 = yOf(extSetup.ext085 ?? extSetup.ext1);
         const yTp2 = yOf(extSetup.ext1272);
         const xStartExt = Math.min(xEndExt - 10, xC);
         ctx.fillStyle = extSetup.side === 'long' ? 'rgba(13,148,136,0.08)' : 'rgba(225,29,72,0.08)';
         ctx.fillRect(xStartExt, Math.min(yTp1, yTp2), xEndExt - xStartExt, Math.abs(yTp2 - yTp1));
 
-        // Vẽ 2 mốc Extension 1.0 (TP1) và 1.272 (TP2)
+        // Vẽ 3 mốc Extension: 0.85 (TP1), 1.272 (TP2), 1.414 (TP3)
         [
-          { price: extSetup.ext1, lbl: `H1 Ext 1.0 TP1 (${fmtP(extSetup.ext1)})` },
-          { price: extSetup.ext1272, lbl: `H1 Ext 1.272 TP2 (${fmtP(extSetup.ext1272)})` }
+          { price: extSetup.ext085 ?? extSetup.ext1, lbl: `H1 Ext 0.85 TP1 (${fmtP(extSetup.ext085 ?? extSetup.ext1)})` },
+          { price: extSetup.ext1272, lbl: `H1 Ext 1.272 TP2 (${fmtP(extSetup.ext1272)})` },
+          { price: extSetup.ext1414 ?? extSetup.ext1618, lbl: `H1 Ext 1.414 TP3 (${fmtP(extSetup.ext1414 ?? extSetup.ext1618)})` }
         ].forEach(lv => {
           const y = yOf(lv.price);
           if (y < PAD.top - 4 || y > PAD.top + layout.plotH + 4) return;
@@ -5849,9 +5850,10 @@
       if (leg <= 0) return null;
       const atrNow = atrArr[C.idx] || (C.price * 0.004);
       const buf = Math.max(atrNow * 0.25, C.price * 0.0008);
+      const ext085 = isLong ? (C.price + leg * 0.85) : (C.price - leg * 0.85);
       const ext1 = isLong ? (C.price + leg * 1.0) : (C.price - leg * 1.0);
       const ext1272 = isLong ? (C.price + leg * 1.272) : (C.price - leg * 1.272);
-      const ext1618 = isLong ? (C.price + leg * 1.618) : (C.price - leg * 1.618);
+      const ext1414 = isLong ? (C.price + leg * 1.414) : (C.price - leg * 1.414);
       // V6.8: Đặt SL sau điểm A (LH/HL đầu tiên) ± 0.25 ATR1H để tránh quét râu quanh C
       const sl = isLong ? (Math.min(C.price, A.price) - buf) : (Math.max(C.price, A.price) + buf);
       return {
@@ -5859,7 +5861,7 @@
         A: { ...A, label: A.tag || (A.kind === 'H' ? 'SH' : 'SL') },
         B: { ...B, label: B.tag || (B.kind === 'H' ? 'SH' : 'SL') },
         C: { ...C, label: C.tag || (C.kind === 'H' ? 'SH' : 'SL') },
-        leg, ext1, ext1272, ext1618, sl,
+        leg, ext085, ext1, ext1272, ext1414, sl,
         confirmIdx: Math.min(h1Arr.length - 1, C.idx + L)
       };
     };
@@ -5906,9 +5908,10 @@
       if (leg <= 0) continue;
       const aVal = atr1h[C.idx] || (C.price * 0.004);
       const buf = Math.max(aVal * 0.25, C.price * 0.0008);
-      const tp1 = +(isLong ? (C.price + leg * 1.0) : (C.price - leg * 1.0)).toFixed(dec);
+      const tp1Full = isLong ? (C.price + leg * 1.0) : (C.price - leg * 1.0);
+      const tp1 = +tp1Full.toFixed(dec);
       const tp2 = +(isLong ? (C.price + leg * 1.272) : (C.price - leg * 1.272)).toFixed(dec);
-      const tp3 = +(isLong ? (C.price + leg * 1.618) : (C.price - leg * 1.618)).toFixed(dec);
+      const tp3 = +(isLong ? (C.price + leg * 1.414) : (C.price - leg * 1.414)).toFixed(dec);
       // V6.8: Đặt SL sau điểm A (LH/HL đầu tiên) ± 0.25 ATR1H để tránh quét râu quanh C
       const sl = +(isLong ? (Math.min(C.price, A.price) - buf) : (Math.max(C.price, A.price) + buf)).toFixed(dec);
 
@@ -5989,18 +5992,19 @@
       if (entry == null) {
         if (cPos === pivs.length - 1) {
           const pEntry = +ote705.toFixed(dec);
+          const pTp1 = +(pEntry + (tp1Full - pEntry) * 0.85).toFixed(dec);
           const risk = Math.max(1e-6, Math.abs(pEntry - sl));
           out.push({
             id: `fibext_${sym}_${C.t}`,
             sym, tf: '15m', setup: 'fib_ext', atrTf: '1h',
-            side, entry: pEntry, sl, tp1, tp2, tp3,
+            side, entry: pEntry, sl, tp1: pTp1, tp2, tp3,
             hitTp1: false, hitTp2: false, hitTp3: false, beMoved: false, tpReachedPct: 0,
-            tpLabel: 'Ext 1.0 / 1.272',
+            tpLabel: '0.85 TP1 / 1.272 / 1.414',
             entryTrigger: `${pattern} (${A.tag}→${B.tag}→${C.tag}) · ${_rsiTag} · Chờ M15 OTE (${fmtP(Math.min(z618, z786), sym)}–${fmtP(Math.max(z618, z786), sym)})`,
             ictTag: 'Fib Ext H1',
             srcSetupLbl: 'Fibonacci',
-            rr: +(Math.abs(tp1 - pEntry) / risk).toFixed(2),
-            rr1: +(Math.abs(tp1 - pEntry) / risk).toFixed(2),
+            rr: +(Math.abs(pTp1 - pEntry) / risk).toFixed(2),
+            rr1: +(Math.abs(pTp1 - pEntry) / risk).toFixed(2),
             rr2: +(Math.abs(tp2 - pEntry) / risk).toFixed(2),
             rr3: +(Math.abs(tp3 - pEntry) / risk).toFixed(2),
             status: 'pending',
@@ -6016,6 +6020,7 @@
       }
 
       entry = +entry.toFixed(dec);
+      const tp1Eff = +(entry + (tp1Full - entry) * 0.85).toFixed(dec);
       const risk = Math.max(1e-6, Math.abs(entry - sl));
       let status = 'open', closeTime = null, closePrice = null, closeReason = 'Đang mở';
       let hitTp1 = false, hitTp2 = false, hitTp3 = false;
@@ -6023,13 +6028,13 @@
         const bar = m15[j];
         if (isLong) {
           if (!hitTp1 && bar.l <= sl) { status = 'loss'; closePrice = sl; closeTime = bar.t; closeReason = 'Chạm SL'; break; }
-          if (!hitTp1 && bar.h >= tp1) { status = 'win'; hitTp1 = true; closePrice = tp1; closeTime = bar.t; closeReason = 'Chạm TP1 (Ext 1.0)'; }
+          if (!hitTp1 && bar.h >= tp1Eff) { status = 'win'; hitTp1 = true; closePrice = tp1Eff; closeTime = bar.t; closeReason = 'Chạm TP1 (0.85)'; }
           if (hitTp1 && !hitTp2 && bar.h >= tp2) hitTp2 = true;
           if (hitTp2 && !hitTp3 && bar.h >= tp3) { hitTp3 = true; break; }
           if (hitTp1 && bar.l <= sl) break;
         } else {
           if (!hitTp1 && bar.h >= sl) { status = 'loss'; closePrice = sl; closeTime = bar.t; closeReason = 'Chạm SL'; break; }
-          if (!hitTp1 && bar.l <= tp1) { status = 'win'; hitTp1 = true; closePrice = tp1; closeTime = bar.t; closeReason = 'Chạm TP1 (Ext 1.0)'; }
+          if (!hitTp1 && bar.l <= tp1Eff) { status = 'win'; hitTp1 = true; closePrice = tp1Eff; closeTime = bar.t; closeReason = 'Chạm TP1 (0.85)'; }
           if (hitTp1 && !hitTp2 && bar.l <= tp2) hitTp2 = true;
           if (hitTp2 && !hitTp3 && bar.l <= tp3) { hitTp3 = true; break; }
           if (hitTp1 && bar.h >= sl) break;
@@ -6039,15 +6044,15 @@
       out.push({
         id: `fibext_${sym}_${C.t}`,
         sym, tf: '15m', setup: 'fib_ext', atrTf: '1h',
-        side, entry, sl, tp1, tp2, tp3,
+        side, entry, sl, tp1: tp1Eff, tp2, tp3,
         hitTp1, hitTp2, hitTp3, beMoved: false,
         tpReachedPct: hitTp3 ? 100 : (hitTp2 ? 67 : (hitTp1 ? 33 : 0)),
-        tpLabel: 'Ext 1.0 / 1.272',
+        tpLabel: '0.85 TP1 / 1.272 / 1.414',
         entryTrigger: `${pattern} (${A.tag}→${B.tag}→${C.tag}) · ${_rsiTag} · ${entryTag}`,
         ictTag: 'Fib Ext H1',
         srcSetupLbl: 'Fibonacci',
-        rr: +(Math.abs(tp1 - entry) / risk).toFixed(2),
-        rr1: +(Math.abs(tp1 - entry) / risk).toFixed(2),
+        rr: +(Math.abs(tp1Eff - entry) / risk).toFixed(2),
+        rr1: +(Math.abs(tp1Eff - entry) / risk).toFixed(2),
         rr2: +(Math.abs(tp2 - entry) / risk).toFixed(2),
         rr3: +(Math.abs(tp3 - entry) / risk).toFixed(2),
         status,
