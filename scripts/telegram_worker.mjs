@@ -1,7 +1,7 @@
 // Standalone 24/7 SMC M15 Telegram Alert & Daily Report Worker (Node 20+, zero dependencies)
 // Runs on GitHub Actions even when your browser/phone is closed.
 // Required GitHub Secrets: TD_API_KEY, TG_BOT_TOKEN, TG_CHAT_ID
-// Sends immediately on: (1) new SMC M15 signal, (2) closed trade update, (3) manual Run workflow, or (4) every 2 hours periodic report.
+// Sends every 15 minutes via Google Apps Script (workflow_dispatch) or immediately on new SMC M15 signal / closed trade.
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -12,7 +12,7 @@ const TG_TOKEN = (process.env.TG_BOT_TOKEN || '').trim();
 const TG_CHAT = (process.env.TG_CHAT_ID || '').trim();
 const EVENT_NAME = (process.env.GITHUB_EVENT_NAME || '').trim();
 const FIXED_LOT = 0.005;
-const REPORT_INTERVAL_MS = 2 * 3600 * 1000; // Gửi báo cáo + lệnh đang mở mỗi 2 giờ
+const REPORT_INTERVAL_MS = 15 * 60 * 1000; // Gửi báo cáo + lệnh đang mở mỗi 15 phút
 
 if (!TG_TOKEN || !TG_CHAT) {
   console.log('Missing TG_BOT_TOKEN or TG_CHAT_ID — exiting cleanly.');
@@ -314,7 +314,7 @@ async function main() {
   }
 
   const isManual = EVENT_NAME === 'workflow_dispatch';
-  const dueReport = (now - (st.lastReportAt || 0)) >= REPORT_INTERVAL_MS;
+  const dueReport = (now - (st.lastReportAt || 0)) >= (REPORT_INTERVAL_MS - 60 * 1000);
   if (!isManual && !hasNewSignal && !hasNewClosed && !dueReport) {
     console.log('No new signal, no newly closed trade, and report interval not reached — skip.');
     return;
@@ -323,7 +323,7 @@ async function main() {
   const tags = [];
   if (hasNewSignal) tags.push('🆕 <b>Có setup mới!</b>');
   if (hasNewClosed) tags.push('🔔 <b>Có lệnh vừa đóng!</b>');
-  if (!tags.length) tags.push(isManual ? '🔄 <b>Cập nhật thủ công</b>' : '⏱ <b>Cập nhật định kỳ 2 giờ</b>');
+  if (!tags.length) tags.push('⏱ <b>Cập nhật định kỳ 15 phút</b>');
 
   const lines = [
     `<b>📊 BÁO CÁO SMC M15 (${fmtVn(now)} UTC+7)</b>`,
