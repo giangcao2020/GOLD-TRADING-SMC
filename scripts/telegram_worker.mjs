@@ -2,8 +2,8 @@
 // Runs every 15 minutes via Google Apps Script (workflow_dispatch) or immediately on new signal / closed trade.
 // Required GitHub Secrets: TD_API_KEY, TG_BOT_TOKEN, TG_CHAT_ID
 // Strategies synced with web 49Trading:
-//   - XAUUSD: SMC M15 + 1H PK kép (RSI 14 + MACD 12,26,9 + Fib >= 0.5 / min $10 @0.005)
-//   - BTCUSDT: SMC M15
+//   - XAUUSD (100% Twelve Data XAU/USD — không trộn PAXGUSDT): SMC M15 + 1H PK kép + H4/M15
+//   - BTCUSDT (100% Binance): SMC M15 + H4/M15
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -249,23 +249,15 @@ async function fetchBinance(sym, interval, limit = 500) {
 }
 
 async function fetchGoldData() {
+  // Toàn bộ tín hiệu XAUUSD dùng DUY NHẤT nguồn Twelve Data (không trộn PAXGUSDT)
   const m15 = await fetchTwelveData('15min', 500);
   const h1 = await fetchTwelveData('1h', 300);
-  if (m15) {
-    let h1Bars = h1;
-    let src = 'Twelve Data';
-    if (!h1Bars) {
-      h1Bars = await fetchBinance('PAXGUSDT', '1h', 300);
-      if (h1Bars) src = 'Twelve Data M15 + PAXG 1H';
-    }
-    return { m15, h1: h1Bars, src };
+  const h4 = await fetchTwelveData('4h', 200);
+  if (!m15 || !h1 || !h4) {
+    console.error('Twelve Data incomplete (m15/h1/h4) — skipping XAUUSD to avoid mixing feeds.');
+    return null;
   }
-  console.warn('Falling back to PAXGUSDT (Binance) for XAUUSD.');
-  const [p15, p1h] = await Promise.all([
-    fetchBinance('PAXGUSDT', '15m', 500),
-    fetchBinance('PAXGUSDT', '1h', 300)
-  ]);
-  return p15 ? { m15: p15, h1: p1h, src: 'PAXGUSDT (dự phòng)' } : null;
+  return { m15, h1, h4, src: 'Twelve Data' };
 }
 
 // ===== Strategy 1: SMC M15 (TradingView Swing 25 · MSS 3 Close · FVG Filter) =====
@@ -368,25 +360,25 @@ function analyzeSmcM15(symLabel, m15, dec = 2) {
 
       const pD = prevDay[utcDayKey(b.t)], pW = prevWk[utcWeekKey(b.t)];
       const entry = b.c;
-      let sl, tp1, tp2, tpLabel;
+      let sl, tp1, tp2, tp3, tpLabel;
       if (side === 'short') {
         sl = +(refExtreme + atr * 0.25).toFixed(dec);
         if (sl <= entry) sl = +(entry + atr * 1.2).toFixed(dec);
-        if (pD && pD.l < entry) { tp1 = +pD.l.toFixed(dec); tp2 = (pW && pW.l < tp1) ? +pW.l.toFixed(dec) : +(tp1 - Math.abs(entry - tp1) * 0.6).toFixed(dec); tpLabel = 'PDL / PWL'; }
-        else if (pW && pW.l < entry) { tp1 = +pW.l.toFixed(dec); tp2 = +(tp1 - Math.abs(entry - tp1) * 0.6).toFixed(dec); tpLabel = 'PWL'; }
-        else { const rd = Math.abs(sl - entry); tp1 = +(entry - rd * 1.5).toFixed(dec); tp2 = +(entry - rd * 2.5).toFixed(dec); tpLabel = '1.5R / 2.5R'; }
+        if (pD && pD.l < entry) { tp1 = +pD.l.toFixed(dec); tp2 = (pW && pW.l < tp1) ? +pW.l.toFixed(dec) : +(tp1 - Math.abs(entry - tp1) * 0.6).toFixed(dec); tp3 = +(tp2 - Math.abs(tp1 - tp2) * 0.8).toFixed(dec); tpLabel = 'PDL / PWL'; }
+        else if (pW && pW.l < entry) { tp1 = +pW.l.toFixed(dec); tp2 = +(tp1 - Math.abs(entry - tp1) * 0.6).toFixed(dec); tp3 = +(tp2 - Math.abs(tp1 - tp2) * 0.8).toFixed(dec); tpLabel = 'PWL'; }
+        else { const rd = Math.abs(sl - entry); tp1 = +(entry - rd * 1.5).toFixed(dec); tp2 = +(entry - rd * 2.5).toFixed(dec); tp3 = +(entry - rd * 3.5).toFixed(dec); tpLabel = '1.5R / 2.5R'; }
       } else {
         sl = +(refExtreme - atr * 0.25).toFixed(dec);
         if (sl >= entry) sl = +(entry - atr * 1.2).toFixed(dec);
-        if (pD && pD.h > entry) { tp1 = +pD.h.toFixed(dec); tp2 = (pW && pW.h > tp1) ? +pW.h.toFixed(dec) : +(tp1 + Math.abs(tp1 - entry) * 0.6).toFixed(dec); tpLabel = 'PDH / PWH'; }
-        else if (pW && pW.h > entry) { tp1 = +pW.h.toFixed(dec); tp2 = +(tp1 + Math.abs(tp1 - entry) * 0.6).toFixed(dec); tpLabel = 'PWH'; }
-        else { const rd = Math.abs(entry - sl); tp1 = +(entry + rd * 1.5).toFixed(dec); tp2 = +(entry + rd * 2.5).toFixed(dec); tpLabel = '1.5R / 2.5R'; }
+        if (pD && pD.h > entry) { tp1 = +pD.h.toFixed(dec); tp2 = (pW && pW.h > tp1) ? +pW.h.toFixed(dec) : +(tp1 + Math.abs(tp1 - entry) * 0.6).toFixed(dec); tp3 = +(tp2 + Math.abs(tp2 - tp1) * 0.8).toFixed(dec); tpLabel = 'PDH / PWH'; }
+        else if (pW && pW.h > entry) { tp1 = +pW.h.toFixed(dec); tp2 = +(tp1 + Math.abs(tp1 - entry) * 0.6).toFixed(dec); tp3 = +(tp2 + Math.abs(tp2 - tp1) * 0.8).toFixed(dec); tpLabel = 'PWH'; }
+        else { const rd = Math.abs(entry - sl); tp1 = +(entry + rd * 1.5).toFixed(dec); tp2 = +(entry + rd * 2.5).toFixed(dec); tp3 = +(entry + rd * 3.5).toFixed(dec); tpLabel = '1.5R / 2.5R'; }
       }
       const risk = Math.abs(entry - sl), rew = Math.abs(tp1 - entry);
       if (risk <= 0) continue;
       active = {
         id: `smcm15_${symLabel}_${b.t}`,
-        sym: symLabel, setupTag: 'SMC M15', side, entry: +entry.toFixed(dec), sl, tp1, tp2, tpLabel,
+        sym: symLabel, setupTag: 'SMC M15', side, entry: +entry.toFixed(dec), sl, tp1, tp2, tp3, tpLabel,
         trigger, rr: +(rew / risk).toFixed(2), time: b.t,
         status: 'open', closeTime: null, closePrice: null, closeReason: 'Đang mở', priceDelta: null
       };
@@ -435,11 +427,142 @@ function analyzeH1Div(symLabel, h1, contract = 100, dec = 2) {
     out.push({
       id: `h1div_${symLabel}_${c.t}`,
       sym: symLabel, setupTag: '1H PK kép', side: isLong ? 'long' : 'short',
-      entry: +entry.toFixed(dec), sl: +sl.toFixed(dec), tp1: +fib.tp1.toFixed(dec), tp2: +fib.tp2.toFixed(dec),
+      entry: +entry.toFixed(dec), sl: +sl.toFixed(dec), tp1: +fib.tp1.toFixed(dec), tp2: +fib.tp2.toFixed(dec), tp3: +fib.tp3.toFixed(dec),
       tpLabel: fib.tpLabel, trigger: div.tag, rr: +(Math.abs(fib.tp1 - entry) / Math.max(1e-6, slDist)).toFixed(2),
       time: c.t, status, closeTime, closePrice: closePrice != null ? +closePrice.toFixed(dec) : null, closeReason, priceDelta
     });
     lastIdx = i;
+  }
+  out.sort((a, b) => (b.time || 0) - (a.time || 0));
+  return out;
+}
+
+
+// ===== Strategy 3: H4/M15 (cùng nguồn dữ liệu với SMC M15 & 1H PK kép) =====
+function getHtfBiasAt(htfArr, targetT) {
+  if (!Array.isArray(htfArr) || htfArr.length < 25) return 'flat';
+  let idx = -1;
+  for (let i = 0; i < htfArr.length; i++) {
+    if (htfArr[i].t <= targetT) idx = i;
+    else break;
+  }
+  if (idx < 20) return 'flat';
+  const sub = htfArr.slice(0, idx + 1);
+  const e20 = calcEMA(sub, 20);
+  const e50 = calcEMA(sub, 50);
+  const lastE20 = e20[idx], lastE50 = e50[idx];
+  const lastC = sub[idx].c;
+  if (lastE20 != null && lastE50 != null) {
+    if (lastC > lastE50 && lastE20 >= lastE50) return 'up';
+    if (lastC < lastE50 && lastE20 <= lastE50) return 'dn';
+  }
+  return lastE20 != null ? (lastC >= lastE20 ? 'up' : 'dn') : 'flat';
+}
+
+function analyzeH4M15(symLabel, m15, h4, contract = 100, dec = 2) {
+  if (!Array.isArray(m15) || m15.length < 65 || !Array.isArray(h4) || h4.length < 25) return [];
+  const atrArr = calcATR(m15, 14);
+  const h4AtrArr = calcATR(h4, 14).filter(v => Number.isFinite(v) && v > 0);
+  const h4Atr = h4AtrArr.length ? h4AtrArr[h4AtrArr.length - 1] : 0;
+  const ema50 = calcEMA(m15, 50);
+  const ema20 = calcEMA(m15, 20);
+  const rsiArr = calcRSI(m15, 14);
+  const macdObj = calcMACD(m15, 12, 26, 9);
+  const out = [];
+  let lastEntryIdx = -99;
+  let hasOpen = false;
+
+  for (let i = 52; i < m15.length - 1; i++) {
+    if (i - lastEntryIdx < 6) continue;
+    const c = m15[i], p = m15[i - 1];
+    // Chặn giờ chết 01:00–06:59 UTC+7 như web
+    const hrUtc7 = new Date(c.t + 7 * 3600 * 1000).getUTCHours();
+    if (hrUtc7 >= 1 && hrUtc7 < 7) continue;
+
+    const atr = atrArr[i] || (c.c * 0.004);
+    const e50 = ema50[i] || c.c;
+    const e50Prev = ema50[i - 8] || e50;
+    const e20 = ema20[i] || c.c;
+    const rsi = rsiArr[i] || 50;
+    const body = Math.abs(c.c - c.o);
+    const rng = Math.max(1e-6, c.h - c.l);
+
+    const htfBias = getHtfBiasAt(h4, c.t);
+    let isLong = e20 >= e50;
+    if (htfBias === 'up' && !isLong) continue;
+    if (htfBias === 'dn' && isLong) continue;
+
+    const divSig = detectRsiMacdDivAt(m15, rsiArr, macdObj, i);
+    if (divSig) isLong = divSig.isLong;
+
+    const pastWin = m15.slice(Math.max(0, i - 20), i - 2);
+    const prevHigh20 = pastWin.length ? Math.max(...pastWin.map(b => b.h)) : c.h;
+    const prevLow20 = pastWin.length ? Math.min(...pastWin.map(b => b.l)) : c.l;
+    const mid20 = (prevHigh20 + prevLow20) / 2;
+    const slopeOk = isLong ? (e50 >= e50Prev) : (e50 <= e50Prev);
+    const trendOk = slopeOk && (isLong ? (c.c >= e50 && c.c >= mid20 * 0.996) : (c.c <= e50 && c.c <= mid20 * 1.004));
+    const rsiOk = isLong ? (rsi >= 36 && rsi <= 68) : (rsi <= 64 && rsi >= 32);
+    const pullbackOk = Math.abs(c.c - e20) <= atr * 2.0;
+    const prevHighs = Math.max(m15[i - 2].h, m15[i - 3].h, m15[i - 4].h, p.h);
+    const prevLows = Math.min(m15[i - 2].l, m15[i - 3].l, m15[i - 4].l, p.l);
+    const sweepLike = isLong ? (c.l < prevLows && c.c > p.l) : (c.h > prevHighs && c.c < p.h);
+    const dispLike = isLong ? (c.c > c.o && body >= atr * 0.7) : (c.c < c.o && body >= atr * 0.7);
+    const lw = (Math.min(c.o, c.c) - c.l) / rng;
+    const uw = (c.h - Math.max(c.o, c.c)) / rng;
+    const confirmCandle = isLong
+      ? ((c.c > c.o && p.c < p.o && c.c >= p.o) || (lw >= 0.4 && c.c >= c.o) || (c.c > c.o && body / rng >= 0.52))
+      : ((c.c < c.o && p.c > p.o && c.c <= p.o) || (uw >= 0.4 && c.c <= c.o) || (c.c < c.o && body / rng >= 0.52));
+
+    const stdOk = trendOk && rsiOk && pullbackOk && confirmCandle && (sweepLike || dispLike);
+    if (!divSig && !stdOk) continue;
+
+    const entry = c.c;
+    const effAtr = Math.max(h4Atr || atr, atr);
+    const slDistRaw = Math.max(effAtr * 1.45, entry * (symLabel === 'XAUUSD' ? 0.004 : 0.0065));
+    const sl = divSig
+      ? +(isLong ? (divSig.swingExtreme - Math.max(atr * 0.15, entry * 0.0006)) : (divSig.swingExtreme + Math.max(atr * 0.15, entry * 0.0006))).toFixed(dec)
+      : +(isLong ? entry - slDistRaw : entry + slDistRaw).toFixed(dec);
+    const slDist = Math.max(entry * 0.0008, Math.abs(entry - sl));
+    const fib = getFibRetracementTargets(contract, m15, i, isLong, entry, BOT_MIN_PROFIT_USD);
+    const tp1 = +fib.tp1.toFixed(dec), tp2 = +fib.tp2.toFixed(dec), tp3 = +fib.tp3.toFixed(dec);
+
+    let status = 'open', closeTime = null, closePrice = null, closeReason = 'Đang mở';
+    let hitTp1 = false;
+    const endScan = Math.min(m15.length - 1, i + 576);
+    for (let j = i + 1; j <= endScan; j++) {
+      if (isLong) {
+        if (!hitTp1 && m15[j].l <= sl) { status = 'loss'; closePrice = sl; closeTime = m15[j].t; closeReason = 'Chạm SL'; break; }
+        if (!hitTp1 && m15[j].h >= tp1) { hitTp1 = true; closePrice = tp1; closeTime = m15[j].t; closeReason = 'Chạm TP1'; status = 'win'; }
+        if (hitTp1 && m15[j].l <= sl) break;
+      } else {
+        if (!hitTp1 && m15[j].h >= sl) { status = 'loss'; closePrice = sl; closeTime = m15[j].t; closeReason = 'Chạm SL'; break; }
+        if (!hitTp1 && m15[j].l <= tp1) { hitTp1 = true; closePrice = tp1; closeTime = m15[j].t; closeReason = 'Chạm TP1'; status = 'win'; }
+        if (hitTp1 && m15[j].h >= sl) break;
+      }
+      if (utcWeekKey(m15[j].t) !== utcWeekKey(c.t)) {
+        const eowP = m15[j - 1] ? m15[j - 1].c : m15[j].o;
+        const eowD = isLong ? (eowP - entry) : (entry - eowP);
+        closePrice = eowP;
+        closeTime = m15[j - 1] ? m15[j - 1].t : m15[j].t;
+        status = (hitTp1 || eowD >= 0) ? 'win' : 'loss';
+        closeReason = 'Đóng cuối tuần';
+        break;
+      }
+    }
+    if (status === 'open') {
+      if (hasOpen) continue;
+      hasOpen = true;
+    }
+    const priceDelta = closePrice != null ? +(isLong ? closePrice - entry : entry - closePrice).toFixed(dec) : null;
+    out.push({
+      id: `h4m15_${symLabel}_${c.t}`,
+      sym: symLabel, setupTag: 'H4/M15', side: isLong ? 'long' : 'short',
+      entry: +entry.toFixed(dec), sl, tp1, tp2, tp3,
+      tpLabel: fib.tpLabel, trigger: divSig ? divSig.tag : 'H4/M15 Pullback',
+      rr: +(Math.abs(tp1 - entry) / Math.max(1e-6, slDist)).toFixed(2),
+      time: c.t, status, closeTime, closePrice: closePrice != null ? +closePrice.toFixed(dec) : null, closeReason, priceDelta
+    });
+    lastEntryIdx = i;
   }
   out.sort((a, b) => (b.time || 0) - (a.time || 0));
   return out;
@@ -480,21 +603,25 @@ async function main() {
   const now = Date.now();
   const todayKey = vnDayKey(now);
 
-  const [gold, btc15] = await Promise.all([
+  const [gold, btc15, btc4h] = await Promise.all([
     fetchGoldData(),
-    fetchBinance('BTCUSDT', '15m', 500)
+    fetchBinance('BTCUSDT', '15m', 500),
+    fetchBinance('BTCUSDT', '4h', 200)
   ]);
 
   const results = [];
   if (gold?.m15) {
     const smc = analyzeSmcM15('XAUUSD', gold.m15, 2);
     const h1d = gold.h1 ? analyzeH1Div('XAUUSD', gold.h1, 100, 2) : [];
-    const combined = [...smc.signals, ...h1d].sort((a, b) => (b.time || 0) - (a.time || 0));
-    results.push({ label: 'XAUUSD', src: gold.src, contract: 100, lastPrice: smc.lastPrice, smcSignals: smc.signals, h1dSignals: h1d, allSignals: combined });
+    const h4m15 = gold.h4 ? analyzeH4M15('XAUUSD', gold.m15, gold.h4, 100, 2) : [];
+    const combined = [...smc.signals, ...h1d, ...h4m15].sort((a, b) => (b.time || 0) - (a.time || 0));
+    results.push({ label: 'XAUUSD', src: gold.src, contract: 100, lastPrice: smc.lastPrice, smcSignals: smc.signals, h1dSignals: h1d, h4Signals: h4m15, allSignals: combined });
   }
   if (btc15) {
     const smc = analyzeSmcM15('BTCUSDT', btc15, 2);
-    results.push({ label: 'BTCUSDT', src: 'Binance', contract: 1, lastPrice: smc.lastPrice, smcSignals: smc.signals, h1dSignals: [], allSignals: smc.signals });
+    const h4m15 = btc4h ? analyzeH4M15('BTCUSDT', btc15, btc4h, 1, 2) : [];
+    const combined = [...smc.signals, ...h4m15].sort((a, b) => (b.time || 0) - (a.time || 0));
+    results.push({ label: 'BTCUSDT', src: 'Binance', contract: 1, lastPrice: smc.lastPrice, smcSignals: smc.signals, h1dSignals: [], h4Signals: h4m15, allSignals: combined });
   }
 
   if (!results.length) {
@@ -507,8 +634,10 @@ async function main() {
   for (const r of results) {
     const latestSmc = r.smcSignals[0] || null;
     const latestH1d = r.h1dSignals[0] || null;
+    const latestH4 = r.h4Signals[0] || null;
     if (latestSmc && !st.sent[latestSmc.id]) hasNewSignal = true;
     if (latestH1d && !st.sent[latestH1d.id]) hasNewSignal = true;
+    if (latestH4 && !st.sent[latestH4.id]) hasNewSignal = true;
     r.closedToday = r.allSignals.filter(s => (s.status === 'win' || s.status === 'loss') && vnDayKey(s.closeTime || s.time) === todayKey);
     if (r.closedToday.some(s => !st.closedSent[s.id])) hasNewClosed = true;
     r.stat = summarizeDay(r.allSignals, todayKey, r.lastPrice, r.contract);
@@ -521,15 +650,35 @@ async function main() {
     return;
   }
 
-  const tags = [];
-  if (hasNewSignal) tags.push('🆕 <b>Có setup mới!</b>');
-  if (hasNewClosed) tags.push('🔔 <b>Có lệnh vừa đóng!</b>');
-  if (!tags.length) tags.push('⏱ <b>Cập nhật định kỳ 15 phút</b>');
+  const tags = ['⏱ 15p'];
+  if (hasNewSignal) tags.push('🆕 Setup');
+  if (hasNewClosed) tags.push('🔔 Đóng');
 
   const lines = [
-    `<b>📊 BÁO CÁO 49TRADING (${fmtVn(now)} UTC+7)</b>`,
-    `${tags.join(' · ')} · <i>SMC M15 + 1H PK kép</i>`
+    `<b>📊 49TRADING · ${fmtVn(now)}</b>`,
+    tags.join(' · ')
   ];
+
+  const shortSrc = (s) => {
+    if (!s) return '';
+    if (s.includes('Twelve Data')) return s.includes('PAXG') ? 'TD+PX' : 'TD';
+    if (s.includes('PAXG')) return 'PX';
+    if (s.includes('Binance')) return 'BN';
+    return s;
+  };
+  const shortTag = (t) => t === '1H PK kép' ? '1H PK' : (t === 'H4/M15' ? 'H4' : 'SMC');
+  const shortStatus = (L, qty) => {
+    if (L.status === 'open') return '🟡 MỞ';
+    const cUsd = (Number(L.priceDelta) || 0) * qty;
+    const icon = L.status === 'win' ? '✅' : '❌';
+    let lbl = L.status === 'win' ? 'TP' : 'SL';
+    if (L.closeReason?.includes('TP1')) lbl = 'TP1';
+    else if (L.closeReason?.includes('SL')) lbl = 'SL';
+    else if (L.closeReason?.includes('BSL')) lbl = 'BSL';
+    else if (L.closeReason?.includes('SSL')) lbl = 'SSL';
+    else if (L.closeReason?.includes('MSS')) lbl = 'MSS';
+    return `${icon} ${lbl} <b>${fmtSignedUsd(cUsd)}</b>`;
+  };
 
   let allW = 0, allL = 0, allClosedUsd = 0, allOpenCount = 0, allOpenUsd = 0;
   for (const r of results) {
@@ -540,48 +689,38 @@ async function main() {
     allOpenCount += s.openCount;
     allOpenUsd += s.openUsd;
 
+    const symIcon = r.label === 'XAUUSD' ? '🥇' : '₿';
     lines.push('');
-    lines.push(`<b>▸ ${r.label}</b> (${r.src}) · Giá: <code>${r.lastPrice?.toFixed(2) ?? '—'}</code>`);
-    lines.push(`• Hôm nay (đã chốt): <b>${s.totalClosed} lệnh (${s.wins}W/${s.losses}L)</b> · WR <b>${s.wr}%</b> · <b>${fmtSigned(s.deltaPts)} giá</b> (<b>${fmtSignedUsd(s.pnlUsd)}</b> @${FIXED_LOT})`);
+    lines.push(`<b>${symIcon} ${r.label}</b> · <code>${r.lastPrice?.toFixed(2) ?? '—'}</code> <i>(${shortSrc(r.src)})</i>`);
+    lines.push(`Chốt: <b>${s.totalClosed}</b> (${s.wins}W/${s.losses}L) · <b>${fmtSignedUsd(s.pnlUsd)}</b>`);
 
     const openOrders = r.allSignals.filter(x => x.status === 'open');
     if (openOrders.length > 0) {
-      lines.push(`• <b>Lệnh đang hoạt động (${openOrders.length}):</b> Tạm tính <b>${fmtSigned(s.openPts)} giá</b> (<b>${fmtSignedUsd(s.openUsd)}</b>)`);
+      lines.push(`🟡 <b>Mở (${openOrders.length})</b> · <b>${fmtSignedUsd(s.openUsd)}</b>`);
       for (const o of openOrders) {
         const osd = o.side === 'long' ? '🟢 BUY' : '🔴 SELL';
         const fltPts = Number.isFinite(r.lastPrice) ? (o.side === 'long' ? r.lastPrice - o.entry : o.entry - r.lastPrice) : 0;
         const fltUsd = fltPts * s.qty;
-        lines.push(`  - [${o.setupTag}] ${osd} ${fmtVn(o.time)} | E:<code>${o.entry}</code> SL:<code>${o.sl}</code> TP1:<code>${o.tp1}</code> | Lãi/lỗ: <b>${fmtSigned(fltPts)} giá</b> (<b>${fmtSignedUsd(fltUsd)}</b>)`);
+        lines.push(`• ${shortTag(o.setupTag)} · ${osd} ${fmtVn(o.time)}`);
+        lines.push(`  E <code>${o.entry}</code> | SL <code>${o.sl}</code>`);
+        lines.push(`  TP <code>${o.tp1}</code> · <code>${o.tp2 ?? '—'}</code> · <code>${o.tp3 ?? '—'}</code>`);
+        lines.push(`  PnL: <b>${fmtSigned(fltPts)}</b> (<b>${fmtSignedUsd(fltUsd)}</b>)`);
       }
     } else {
-      lines.push('• Lệnh đang hoạt động: 0');
+      lines.push('Mở: 0');
     }
 
-    const recentSmc = r.smcSignals.slice(0, 3);
-    if (recentSmc.length) {
-      lines.push(`• <b>SMC M15 gần nhất:</b>`);
-      for (const L of recentSmc) {
-        const sideTxt = L.side === 'long' ? '🟢 BUY' : '🔴 SELL';
-        let stTxt = 'Đang mở';
-        if (L.status !== 'open') {
-          const cUsd = (Number(L.priceDelta) || 0) * s.qty;
-          stTxt = `${L.status.toUpperCase()} (${L.closeReason}) ${fmtSigned(L.priceDelta)} giá / ${fmtSignedUsd(cUsd)}`;
-        }
-        lines.push(`  - ${sideTxt} ${fmtVn(L.time)} | E:<code>${L.entry}</code> SL:<code>${L.sl}</code> TP1:<code>${L.tp1}</code> → <b>${stTxt}</b>`);
-      }
-    }
-
-    if (r.h1dSignals.length) {
-      const recentH1d = r.h1dSignals.slice(0, 2);
-      lines.push(`• <b>1H PK kép gần nhất:</b>`);
-      for (const L of recentH1d) {
-        const sideTxt = L.side === 'long' ? '🟢 BUY' : '🔴 SELL';
-        let stTxt = 'Đang mở';
-        if (L.status !== 'open') {
-          const cUsd = (Number(L.priceDelta) || 0) * s.qty;
-          stTxt = `${L.status.toUpperCase()} (${L.closeReason}) ${fmtSigned(L.priceDelta)} giá / ${fmtSignedUsd(cUsd)}`;
-        }
-        lines.push(`  - ${sideTxt} ${fmtVn(L.time)} | E:<code>${L.entry}</code> SL:<code>${L.sl}</code> TP1:<code>${L.tp1}</code> → <b>${stTxt}</b>`);
+    // Hiện TOÀN BỘ lệnh đã chốt hôm nay; nếu hôm nay chưa có thì hiện 2 lệnh gần nhất
+    const showList = r.closedToday.length ? r.closedToday : r.allSignals.filter(x => x.status !== 'open').slice(0, 2);
+    if (showList.length) {
+      lines.push('');
+      if (!r.closedToday.length) lines.push('<i>Gần nhất (hôm qua trở về trước):</i>');
+      for (const L of showList) {
+        const sd = L.side === 'long' ? '🟢 BUY' : '🔴 SELL';
+        lines.push(`• ${shortTag(L.setupTag)} · ${sd} ${fmtVn(L.time)}`);
+        lines.push(`  E <code>${L.entry}</code> | SL <code>${L.sl}</code>`);
+        lines.push(`  TP <code>${L.tp1}</code> · <code>${L.tp2 ?? '—'}</code> · <code>${L.tp3 ?? '—'}</code>`);
+        lines.push(`  → ${shortStatus(L, s.qty)}`);
       }
     }
   }
@@ -590,15 +729,17 @@ async function main() {
   const totalWr = totalAll ? Math.round((allW / totalAll) * 100) : 0;
   const grandTotalUsd = allClosedUsd + allOpenUsd;
   lines.push('');
-  lines.push(`<b>TỔNG ĐÃ CHỐT:</b> ${totalAll} lệnh (${allW}W/${allL}L) · WR <b>${totalWr}%</b> · <b>${fmtSignedUsd(allClosedUsd)}</b> (lot ${FIXED_LOT})`);
-  lines.push(`<b>ĐANG HOẠT ĐỘNG:</b> ${allOpenCount} lệnh · Lãi/lỗ tạm tính <b>${fmtSignedUsd(allOpenUsd)}</b>`);
-  lines.push(`<b>TỔNG CỘNG (CHỐT + TẠM TÍNH):</b> <b>${fmtSignedUsd(grandTotalUsd)}</b>`);
+  lines.push('━━━━━━━━━━━━');
+  lines.push(`Chốt: <b>${totalAll}</b> (${allW}W/${allL}L · ${totalWr}%) · <b>${fmtSignedUsd(allClosedUsd)}</b>`);
+  lines.push(`Mở: <b>${allOpenCount}</b> · <b>${fmtSignedUsd(allOpenUsd)}</b>`);
+  lines.push(`Tổng: <b>${fmtSignedUsd(grandTotalUsd)}</b> <i>(lot ${FIXED_LOT})</i>`);
 
   const ok = await sendTelegram(lines.join('\n'));
   if (ok) {
     for (const r of results) {
       if (r.smcSignals[0]) st.sent[r.smcSignals[0].id] = now;
       if (r.h1dSignals[0]) st.sent[r.h1dSignals[0].id] = now;
+      if (r.h4Signals[0]) st.sent[r.h4Signals[0].id] = now;
       for (const c of r.closedToday) st.closedSent[c.id] = now;
     }
     st.lastReportAt = now;
