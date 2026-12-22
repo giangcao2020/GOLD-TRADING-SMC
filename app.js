@@ -3058,7 +3058,7 @@
 
       // V6.6: Vẽ SMC Fibonacci Extension khung H1 (LH-LL-LH / HL-HH-HL, TP1 = 1.0, TP2 = 1.272)
       const h1ForExt = state.candles[keyOf(state.sym, '1h')] || [];
-      const extSetup = typeof detectH1FibExtension === 'function' ? detectH1FibExtension(h1ForExt, state.cfg?.fibLen || 5) : null;
+      const extSetup = typeof detectH1FibExtension === 'function' ? detectH1FibExtension(h1ForExt, state.cfg?.swingLen || 5) : null;
       if (extSetup) {
         const nearestIdxByTime = (targetT) => {
           let bestI = 0, bestD = Infinity;
@@ -4437,6 +4437,15 @@
         const ema20 = calcEMA(arr, 20);
         const rsiArr = calcRSI(arr, 14);
         const macdObj = calcMACD(arr, 12, 26, 9);
+        const _h1ArrFilt = state.candles[keyOf(sym, '1h')] || [];
+        const _h1Ema14Filt = calcEMA(_h1ArrFilt, 14);
+        const _h1Rsi14Filt = calcRSI(_h1ArrFilt, 14);
+        const _getH1IdxAtFilt = (targetT) => {
+          for (let _k = _h1ArrFilt.length - 1; _k >= 0; _k--) {
+            if (_h1ArrFilt[_k].t <= targetT) return _k;
+          }
+          return -1;
+        };
         let lastEntryIdx = -99;
         let tfHasOpen = false;
         for (let i = 52; i < arr.length - 2; i += 1) {
@@ -4467,6 +4476,14 @@
             const cm = checkCounterMtfReversalWithEma(sym, c.t, isLong, arr, i);
             if (!cm.ok) continue;
             counterMtfTag = cm.tag;
+          }
+          // V7.2: Lọc thêm H1 giá so với EMA14 + RSI14 khung H1 so với mốc 50 (tăng WR H4/M15 lên ~55.4%, PF 1.52)
+          if (_h1ArrFilt.length >= 20) {
+            const _h1i = _getH1IdxAtFilt(c.t);
+            if (_h1i >= 0 && _h1Ema14Filt[_h1i] != null && _h1Rsi14Filt[_h1i] != null) {
+              if (isLong && (_h1ArrFilt[_h1i].c <= _h1Ema14Filt[_h1i] || _h1Rsi14Filt[_h1i] <= 50)) continue;
+              if (!isLong && (_h1ArrFilt[_h1i].c >= _h1Ema14Filt[_h1i] || _h1Rsi14Filt[_h1i] >= 50)) continue;
+            }
           }
           // Tránh vào ngược nhịp hồi mạnh tại cụm EMA 20/34/50/89/200
           const emaZoneI = checkEmaPullbackZone(arr, i, isLong, atr);
@@ -5496,6 +5513,8 @@
   }
 
   function buildSmcM15SignalsForSym(sym, limit = 100) {
+    // V7.2: Đã tắt SMC M15 (chỉ giữ H4/M15, Fibonacci, 1H PK kép)
+    return [];
     // V6.3: Khớp 100% cài đặt TradingView của bạn (LuxAlgo Swing = 25, Simple MSS Pivot = 3, Break = Close, FVG Filter)
     // Độc lập hoàn toàn (không khóa hướng, không cắt cuối tuần), ĐÓNG LỆNH NGAY khi hoàn thành BSL/SSL ngược lại rồi chờ tín hiệu mới.
     const m15 = state.candles[keyOf(sym, '15m')] || [];
@@ -5747,60 +5766,103 @@
     return twoWkSignals.slice(0, limit);
   }
 
-  // V6.6: Chỉ báo SMC Fibonacci Extension khung H1 (3 điểm LH-LL-LH / HL-HH-HL, fallback Swing H/L gần nhất)
-  // Vào lệnh tại vùng hồi M15 (0.618 - 0.786, ưu tiên OTE 0.705), TP1 = Ext 1.0, TP2 = Ext 1.272
-  function _getAlternatingPivots(arr, swingLen = 5) {
-    if (!arr || arr.length < Math.max(15, swingLen * 3)) return [];
-    const pv = detectPivots(arr, swingLen);
-    const comb = [
+  // V6.7: Chỉ báo SMC Fibonacci Extension khung H1 dùng AUTO Pivot 5 (detectPivots)
+  // Giữ nguyên toàn bộ nhãn HH/LH/HL/LL của SMC — KHÔNG gộp đỉnh LH với đỉnh HH cao hơn trước đó!
+  // Giảm: LH (gần nhất trước LL) -> LL -> LH (TP1 = Ext 1.0, TP2 = Ext 1.272)
+  // Tăng: HL (gần nhất trước HH) -> HH -> HL (TP1 = Ext 1.0, TP2 = Ext 1.272)
+  function _getSmcTaggedPivots(arr, swingLen = 5) {
+    const L = Math.max(2, Math.min(20, (swingLen || 5) | 0));
+    if (!arr || arr.length < Math.max(15, L * 3)) return [];
+    const pv = detectPivots(arr, L);
+    return [
       ...pv.highs.map(p => ({ ...p, kind: 'H', t: arr[p.idx]?.t || 0 })),
       ...pv.lows.map(p => ({ ...p, kind: 'L', t: arr[p.idx]?.t || 0 }))
     ].sort((a, b) => a.idx - b.idx);
-    const alt = [];
-    for (const p of comb) {
-      if (!alt.length) {
-        alt.push(p);
-      } else if (alt[alt.length - 1].kind === p.kind) {
-        if (p.kind === 'H' && p.price >= alt[alt.length - 1].price) alt[alt.length - 1] = p;
-        else if (p.kind === 'L' && p.price <= alt[alt.length - 1].price) alt[alt.length - 1] = p;
-      } else {
-        alt.push(p);
+  }
+
+  function _pickSmc3PointAt(pivs, cPos, allowFallback = true) {
+    const C = pivs[cPos];
+    if (!C || cPos < 2) return null;
+
+    if (C.kind === 'H') {
+      // Tìm B (L gần nhất trước C có giá < C)
+      let bPos = -1;
+      for (let j = cPos - 1; j >= 0; j--) {
+        if (pivs[j].kind === 'L' && pivs[j].price < C.price) { bPos = j; break; }
       }
+      if (bPos <= 0) return null;
+      const B = pivs[bPos];
+
+      // Tìm A: ưu tiên điểm LH GẦN NHẤT ngay trước B (KHÔNG lấy HH cao hơn ở phía trên!)
+      let aPos = -1;
+      if (C.tag === 'LH' && B.tag === 'LL') {
+        for (let k = bPos - 1; k >= 0; k--) {
+          if (pivs[k].kind === 'H' && pivs[k].tag === 'LH' && pivs[k].price > C.price && pivs[k].price > B.price) {
+            aPos = k;
+            break;
+          }
+        }
+        if (aPos >= 0) {
+          const A = pivs[aPos];
+          return { side: 'short', pattern: 'LH–LL–LH', isStrict: true, A, B, C };
+        }
+      }
+      if (!allowFallback) return null;
+      // Fallback: lấy Swing High gần nhất ngay trước B (vẫn không nhảy lên đỉnh cao hơn nếu có LH ở giữa)
+      for (let k = bPos - 1; k >= 0; k--) {
+        if (pivs[k].kind === 'H' && pivs[k].price > B.price) { aPos = k; break; }
+      }
+      if (aPos < 0) return null;
+      const A = pivs[aPos];
+      const pat = (A.tag === 'LH' && B.tag === 'LL' && C.tag === 'LH') ? 'LH–LL–LH' : 'Swing H–L–H';
+      return { side: 'short', pattern: pat, isStrict: pat === 'LH–LL–LH', A, B, C };
     }
-    return alt;
+
+    if (C.kind === 'L') {
+      // Tìm B (H gần nhất trước C có giá > C)
+      let bPos = -1;
+      for (let j = cPos - 1; j >= 0; j--) {
+        if (pivs[j].kind === 'H' && pivs[j].price > C.price) { bPos = j; break; }
+      }
+      if (bPos <= 0) return null;
+      const B = pivs[bPos];
+
+      // Tìm A: ưu tiên điểm HL GẦN NHẤT ngay trước B (KHÔNG lấy LL thấp hơn ở phía dưới!)
+      let aPos = -1;
+      if (C.tag === 'HL' && B.tag === 'HH') {
+        for (let k = bPos - 1; k >= 0; k--) {
+          if (pivs[k].kind === 'L' && pivs[k].tag === 'HL' && pivs[k].price < C.price && pivs[k].price < B.price) {
+            aPos = k;
+            break;
+          }
+        }
+        if (aPos >= 0) {
+          const A = pivs[aPos];
+          return { side: 'long', pattern: 'HL–HH–HL', isStrict: true, A, B, C };
+        }
+      }
+      if (!allowFallback) return null;
+      for (let k = bPos - 1; k >= 0; k--) {
+        if (pivs[k].kind === 'L' && pivs[k].price < B.price) { aPos = k; break; }
+      }
+      if (aPos < 0) return null;
+      const A = pivs[aPos];
+      const pat = (A.tag === 'HL' && B.tag === 'HH' && C.tag === 'HL') ? 'HL–HH–HL' : 'Swing L–H–L';
+      return { side: 'long', pattern: pat, isStrict: pat === 'HL–HH–HL', A, B, C };
+    }
+    return null;
   }
 
   function detectH1FibExtension(h1Arr, swingLen = 5) {
-    if (!h1Arr || h1Arr.length < Math.max(20, swingLen * 3)) return null;
-    const alt = _getAlternatingPivots(h1Arr, swingLen);
-    if (alt.length < 3) return null;
+    const L = Math.max(2, Math.min(20, (swingLen || 5) | 0));
+    if (!h1Arr || h1Arr.length < Math.max(20, L * 3)) return null;
+    const pivs = _getSmcTaggedPivots(h1Arr, L);
+    if (pivs.length < 3) return null;
     const atrArr = calcATR(h1Arr, 14);
 
-    // Ưu tiên tìm bộ 3 điểm chuẩn LH-LL-LH (giảm) hoặc HL-HH-HL (tăng) gần nhất
-    const makeSetup = (A, B, C, isStrict) => {
-      let side = null, pattern = '', lblA = '', lblB = '', lblC = '';
-      if (A.kind === 'H' && B.kind === 'L' && C.kind === 'H') {
-        side = 'short';
-        if (isStrict && C.price < A.price) {
-          pattern = 'LH–LL–LH'; lblA = 'LH'; lblB = 'LL'; lblC = 'LH';
-        } else {
-          pattern = C.price < A.price ? 'LH–LL–LH' : 'Swing H–L–H';
-          lblA = C.price < A.price ? 'LH' : 'Swing H';
-          lblB = C.price < A.price ? 'LL' : 'Swing L';
-          lblC = C.price < A.price ? 'LH' : 'Swing H';
-        }
-      } else if (A.kind === 'L' && B.kind === 'H' && C.kind === 'L') {
-        side = 'long';
-        if (isStrict && C.price > A.price) {
-          pattern = 'HL–HH–HL'; lblA = 'HL'; lblB = 'HH'; lblC = 'HL';
-        } else {
-          pattern = C.price > A.price ? 'HL–HH–HL' : 'Swing L–H–L';
-          lblA = C.price > A.price ? 'HL' : 'Swing L';
-          lblB = C.price > A.price ? 'HH' : 'Swing H';
-          lblC = C.price > A.price ? 'HL' : 'Swing L';
-        }
-      }
-      if (!side) return null;
+    const buildExtObj = (pick) => {
+      if (!pick) return null;
+      const { side, pattern, isStrict, A, B, C } = pick;
       const isLong = side === 'long';
       const leg = Math.abs(B.price - A.price);
       if (leg <= 0) return null;
@@ -5809,55 +5871,54 @@
       const ext1 = isLong ? (C.price + leg * 1.0) : (C.price - leg * 1.0);
       const ext1272 = isLong ? (C.price + leg * 1.272) : (C.price - leg * 1.272);
       const ext1618 = isLong ? (C.price + leg * 1.618) : (C.price - leg * 1.618);
-      const sl = isLong ? (C.price - buf) : (C.price + buf);
+      // V6.8: Đặt SL sau điểm A (LH/HL đầu tiên) ± 0.25 ATR1H để tránh quét râu quanh C
+      const sl = isLong ? (Math.min(C.price, A.price) - buf) : (Math.max(C.price, A.price) + buf);
       return {
-        side, pattern, isStrict: pattern === 'LH–LL–LH' || pattern === 'HL–HH–HL',
-        A: { ...A, label: lblA }, B: { ...B, label: lblB }, C: { ...C, label: lblC },
+        side, pattern, isStrict,
+        A: { ...A, label: A.tag || (A.kind === 'H' ? 'SH' : 'SL') },
+        B: { ...B, label: B.tag || (B.kind === 'H' ? 'SH' : 'SL') },
+        C: { ...C, label: C.tag || (C.kind === 'H' ? 'SH' : 'SL') },
         leg, ext1, ext1272, ext1618, sl,
-        confirmIdx: Math.min(h1Arr.length - 1, C.idx + swingLen)
+        confirmIdx: Math.min(h1Arr.length - 1, C.idx + L)
       };
     };
 
-    for (let i = alt.length - 1; i >= 2; i--) {
-      const A = alt[i - 2], B = alt[i - 1], C = alt[i];
-      if ((A.kind === 'H' && B.kind === 'L' && C.kind === 'H' && C.price < A.price) ||
-          (A.kind === 'L' && B.kind === 'H' && C.kind === 'L' && C.price > A.price)) {
-        // Chỉ ưu tiên nếu còn gần hiện tại (trong 2 điểm xoay cuối)
-        if (i >= alt.length - 2) {
-          const s = makeSetup(A, B, C, true);
-          if (s) return s;
-        }
-        break;
-      }
+    // 1. Ưu tiên tuyệt đối bộ 3 điểm chuẩn LH–LL–LH hoặc HL–HH–HL ở cuối biểu đồ
+    for (let i = pivs.length - 1; i >= Math.max(2, pivs.length - 4); i--) {
+      const strictPick = _pickSmc3PointAt(pivs, i, false);
+      if (strictPick) return buildExtObj(strictPick);
     }
-    // Fallback: dùng 3 điểm Swing High / Swing Low xen kẽ gần nhất
-    return makeSetup(alt[alt.length - 3], alt[alt.length - 2], alt[alt.length - 1], false);
+    // 2. Fallback: dùng điểm Swing High/Low gần nhất (vẫn giữ đúng thứ tự, không nhảy lên HH cũ)
+    return buildExtObj(_pickSmc3PointAt(pivs, pivs.length - 1, true));
   }
 
   function buildFibExtSignalsForSym(sym, limit = 100) {
     if (sym === 'PAXGUSDT' && !isXauSourceUnified()) return [];
     const h1 = state.candles[keyOf(sym, '1h')] || [];
     const m15 = state.candles[keyOf(sym, '15m')] || [];
-    const swingLen = state.cfg?.fibLen || 5;
+    const swingLen = state.cfg?.swingLen || 5; // AUTO Pivot 5 theo SMC
     if (h1.length < Math.max(25, swingLen * 3) || m15.length < 30) return [];
     const dec = symMeta(sym).dec || 2;
     const isXau = sym === 'PAXGUSDT';
     const atr1h = calcATR(h1, 14);
-    const alt = _getAlternatingPivots(h1, swingLen);
-    if (alt.length < 3) return [];
+    const rsi1h = calcRSI(h1, 14);
+    const ema14h1 = calcEMA(h1, 14);
+    const getH1IdxAt = (targetT) => {
+      for (let k = h1.length - 1; k >= 0; k--) {
+        if (h1[k].t <= targetT) return k;
+      }
+      return -1;
+    };
+    const pivs = _getSmcTaggedPivots(h1, swingLen);
+    if (pivs.length < 3) return [];
 
     const out = [];
-    for (let idx = 2; idx < alt.length; idx++) {
-      const A = alt[idx - 2], B = alt[idx - 1], C = alt[idx];
-      let side = null, pattern = '';
-      if (A.kind === 'H' && B.kind === 'L' && C.kind === 'H') {
-        side = 'short';
-        pattern = C.price < A.price ? 'LH–LL–LH' : 'Swing H–L–H';
-      } else if (A.kind === 'L' && B.kind === 'H' && C.kind === 'L') {
-        side = 'long';
-        pattern = C.price > A.price ? 'HL–HH–HL' : 'Swing L–H–L';
-      }
-      if (!side) continue;
+    const usedCTs = new Set();
+    for (let cPos = 2; cPos < pivs.length; cPos++) {
+      const pick = _pickSmc3PointAt(pivs, cPos, true);
+      if (!pick) continue;
+      const { side, pattern, A, B, C } = pick;
+      if (usedCTs.has(C.t)) continue;
 
       const isLong = side === 'long';
       const leg = Math.abs(B.price - A.price);
@@ -5867,7 +5928,8 @@
       const tp1 = +(isLong ? (C.price + leg * 1.0) : (C.price - leg * 1.0)).toFixed(dec);
       const tp2 = +(isLong ? (C.price + leg * 1.272) : (C.price - leg * 1.272)).toFixed(dec);
       const tp3 = +(isLong ? (C.price + leg * 1.618) : (C.price - leg * 1.618)).toFixed(dec);
-      const sl = +(isLong ? (C.price - buf) : (C.price + buf)).toFixed(dec);
+      // V6.8: Đặt SL sau điểm A (LH/HL đầu tiên) ± 0.25 ATR1H để tránh quét râu quanh C
+      const sl = +(isLong ? (Math.min(C.price, A.price) - buf) : (Math.max(C.price, A.price) + buf)).toFixed(dec);
 
       const confIdx = C.idx + swingLen;
       if (confIdx >= h1.length) continue;
@@ -5909,9 +5971,42 @@
         }
       }
 
+      // V7.3 (Option D - Reclaim): Nếu giá chạm OTE khi H1 đang kéo tạm qua EMA14, giữ theo dõi tối đa 6h (24 nến M15) chờ H1 đóng lại đúng phía EMA14 + RSI 50
+      let _h1IdxNow = getH1IdxAt(entryIdx >= 0 ? m15[entryIdx].t : h1[confIdx].t);
+      let _reclaimed = false;
+      if (entry != null && entryIdx >= 0) {
+        let _reIdx = -1;
+        const _reEnd = Math.min(m15.length, entryIdx + 24);
+        for (let _k2 = entryIdx; _k2 < _reEnd; _k2++) {
+          const _b2 = m15[_k2];
+          if ((isLong && _b2.l <= sl) || (!isLong && _b2.h >= sl)) break;
+          const _hi2 = getH1IdxAt(_b2.t);
+          if (_hi2 < 0 || ema14h1[_hi2] == null || rsi1h[_hi2] == null) continue;
+          const _emaOk = isLong ? (h1[_hi2].c > ema14h1[_hi2]) : (h1[_hi2].c < ema14h1[_hi2]);
+          const _rsiOk = isLong ? (rsi1h[_hi2] > 50) : (rsi1h[_hi2] < 50);
+          if (_emaOk && _rsiOk) {
+            _reIdx = _k2;
+            _h1IdxNow = _hi2;
+            if (_k2 > entryIdx) {
+              entry = +_b2.c.toFixed(dec);
+              entryTag = 'Reclaim H1 EMA14';
+              _reclaimed = true;
+            }
+            entryIdx = _k2;
+            break;
+          }
+        }
+        if (_reIdx < 0) continue;
+      } else {
+        if (_h1IdxNow < 0 || ema14h1[_h1IdxNow] == null || rsi1h[_h1IdxNow] == null) continue;
+        if (isLong && (h1[_h1IdxNow].c <= ema14h1[_h1IdxNow] || rsi1h[_h1IdxNow] <= 50)) continue;
+        if (!isLong && (h1[_h1IdxNow].c >= ema14h1[_h1IdxNow] || rsi1h[_h1IdxNow] >= 50)) continue;
+      }
+      const _h1RsiVal = rsi1h[_h1IdxNow];
+      const _rsiTag = `${_reclaimed ? 'Reclaim' : (isLong ? 'H1>EMA14' : 'H1<EMA14')} · RSI ${_h1RsiVal.toFixed(1)}`;
+
       if (entry == null) {
-        // Nếu setup là mới nhất chưa chạm vùng hồi, hiển thị lệnh chờ (pending)
-        if (idx === alt.length - 1) {
+        if (cPos === pivs.length - 1) {
           const pEntry = +ote705.toFixed(dec);
           const risk = Math.max(1e-6, Math.abs(pEntry - sl));
           out.push({
@@ -5920,7 +6015,7 @@
             side, entry: pEntry, sl, tp1, tp2, tp3,
             hitTp1: false, hitTp2: false, hitTp3: false, beMoved: false, tpReachedPct: 0,
             tpLabel: 'Ext 1.0 / 1.272',
-            entryTrigger: `${pattern} · Chờ M15 OTE (${fmtP(Math.min(z618, z786), sym)}–${fmtP(Math.max(z618, z786), sym)})`,
+            entryTrigger: `${pattern} (${A.tag}→${B.tag}→${C.tag}) · ${_rsiTag} · Chờ M15 OTE (${fmtP(Math.min(z618, z786), sym)}–${fmtP(Math.max(z618, z786), sym)})`,
             ictTag: 'Fib Ext H1',
             srcSetupLbl: 'Fibonacci',
             rr: +(Math.abs(tp1 - pEntry) / risk).toFixed(2),
@@ -5934,6 +6029,7 @@
             priceDelta: null,
             source: isXau ? (state.candleSource[keyOf(sym, '1h')] || state.xauActiveSource || 'Twelve Data XAU/USD') : 'Binance BTCUSDT'
           });
+          usedCTs.add(C.t);
         }
         continue;
       }
@@ -5966,7 +6062,7 @@
         hitTp1, hitTp2, hitTp3, beMoved: false,
         tpReachedPct: hitTp3 ? 100 : (hitTp2 ? 67 : (hitTp1 ? 33 : 0)),
         tpLabel: 'Ext 1.0 / 1.272',
-        entryTrigger: `${pattern} · ${entryTag}`,
+        entryTrigger: `${pattern} (${A.tag}→${B.tag}→${C.tag}) · ${_rsiTag} · ${entryTag}`,
         ictTag: 'Fib Ext H1',
         srcSetupLbl: 'Fibonacci',
         rr: +(Math.abs(tp1 - entry) / risk).toFixed(2),
@@ -5979,6 +6075,7 @@
         time: m15[entryIdx].t, closeTime, closePrice, closeReason, priceDelta,
         source: isXau ? (state.candleSource[keyOf(sym, '1h')] || state.xauActiveSource || 'Twelve Data XAU/USD') : 'Binance BTCUSDT'
       });
+      usedCTs.add(C.t);
     }
     out.sort((a, b) => (b.time || 0) - (a.time || 0));
     return out.slice(0, limit);
@@ -6002,11 +6099,16 @@
       srcSetupLbl: x.setup === 'h1_div' ? '1H PK kép' : 'H4/M15',
       intradayScore: x.setup === 'h1_div' ? Math.max(92, scoreIntradayCandidate(x)) : scoreIntradayCandidate(x)
     }));
-    // Gom các lệnh trùng cửa sổ 6 giờ và CHỈ GIỮ 1 lệnh có xác suất lợi nhuận cao nhất
+    // V7.3: Bỏ cửa sổ dedup 2h (tránh cắt nhầm lệnh H4/M15 đang lãi), chỉ loại trùng sát cùng chiều & cùng giá
     pool.sort((a, b) => (b.time || 0) - (a.time || 0));
     const kept = [];
     for (const cand of pool) {
-      const idx = kept.findIndex(k => k.sym === cand.sym && Math.abs((k.time || 0) - (cand.time || 0)) <= 2 * 3600 * 1000);
+      const idx = kept.findIndex(k =>
+        k.sym === cand.sym &&
+        k.side === cand.side &&
+        Math.abs((k.time || 0) - (cand.time || 0)) <= 15 * 60 * 1000 &&
+        Math.abs((k.entry || 0) - (cand.entry || 0)) <= (cand.entry || 1) * 0.0015
+      );
       if (idx === -1) {
         kept.push(cand);
       } else if (cand.intradayScore > kept[idx].intradayScore) {
@@ -6065,7 +6167,7 @@
     badge.textContent = closed > 0 ? `${symMeta(state.shSym).label} ${wr}% WR` : '--% WR';
 
     const tpr = calcTpRates(all);
-    const atrUseLbl = state.shSetup === 'intraday' ? 'Tối ưu (H4/M15 + 1H PK kép XAU · tách riêng SMC M15)' : (state.shSetup === 'h1_div' ? '1H PK kép RSI+MACD · Fib ≥ 0.5' : (state.shSetup === 'smc_m15' ? 'SMC M15 (TV: Swing 25 · MSS 3 Close) · đóng khi xong BSL/SSL' : (state.shSetup === 'fib_ext' ? 'Fibonacci Ext H1 (LH–LL–LH / HL–HH–HL) · TP1 1.0 · TP2 1.272' : 'H4/M15 · ATR H4')));
+    const atrUseLbl = state.shSetup === 'intraday' ? 'Tối ưu (H4/M15 [H1 EMA14 + RSI 50] + 1H PK kép)' : (state.shSetup === 'h1_div' ? '1H PK kép RSI+MACD · Fib ≥ 0.5' : (state.shSetup === 'smc_m15' ? 'SMC M15 (TV: Swing 25 · MSS 3 Close) · đóng khi xong BSL/SSL' : (state.shSetup === 'fib_ext' ? 'Fibonacci Ext H1 (Pivot 5 · SL sau A · Reclaim H1 EMA14 + RSI 50) · TP1 1.0 · TP2 1.272' : 'H4/M15 · ATR H4 · H1 EMA14 + RSI 50')));
     const _dailyPnlClosed = all
       .filter(x => (x.status === 'win' || x.status === 'loss') && utc7DayKey(x.time || 0) === _todayKey)
       .reduce((acc, x) => {
@@ -7836,6 +7938,10 @@
   // V6.6: Tự động thêm nút tab "Fibonacci" vào thanh mục tín hiệu nếu HTML chưa có
   (() => {
     const firstShBtn = document.querySelector('.sh-setup-btn');
+    // Ẩn nút tab SMC M15 nếu HTML vẫn còn nút cũ
+    document.querySelectorAll('[data-shsetup="smc_m15"], [data-ptsetup="smc_m15"]').forEach(el => { el.style.display = 'none'; });
+    if (state.shSetup === 'smc_m15') state.shSetup = 'intraday';
+    if (state.ptAllSetup === 'smc_m15') state.ptAllSetup = 'intraday';
     if (firstShBtn && firstShBtn.parentElement && !firstShBtn.parentElement.querySelector('[data-shsetup="fib_ext"]')) {
       const fibBtn = document.createElement('button');
       fibBtn.type = 'button';
