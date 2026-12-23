@@ -6009,24 +6009,26 @@
       const confIdx = C.idx + swingLen;
       if (confIdx >= h1.length) continue;
 
-      let mC = -1, mConf = -1;
+      let mB = -1, mC = -1, mConf = -1;
       for (let k = 0; k < m15.length; k++) {
+        if (mB === -1 && m15[k].t >= B.t) mB = k;
         if (mC === -1 && m15[k].t >= C.t) mC = k;
         if (mConf === -1 && m15[k].t >= h1[confIdx].t) { mConf = k; break; }
       }
       if (mC < 0 || mConf < 0) continue;
 
-      // Giữ setup tối đa 10 nến H1 (= 40 nến M15) kể từ khi C được xác nhận
+      // Dò OB M15 mới nhất từ điểm B của sóng (không bỏ sót OB ngay trước C) và quét entry 48H (= 192 nến M15) sau khi C xác nhận
       let activeOb = null;
       let entry = null, entryIdx = -1, entryTag = '';
+      const scanStart = Math.max(3, mB >= 0 ? mB : (mC + 1));
       const scanEnd = Math.min(m15.length, mConf + 192);
-      for (let k = Math.max(3, mC + 1); k < scanEnd; k++) {
+      for (let k = scanStart; k < scanEnd; k++) {
         const prev = m15[k - 1], cur = m15[k];
         const atr = atr15[k] || (cur.c * 0.004);
         if ((isLong && cur.l <= sl) || (!isLong && cur.h >= sl)) break;
 
-        // Phát hiện Swing OB M15 mới hình thành (xung lực >= 1.15 ATR15, không look-ahead)
-        if (Math.abs(cur.c - cur.o) >= atr * 1.15) {
+        // Phát hiện Swing OB M15 gần nhất (xung lực >= 0.9 ATR15, không look-ahead)
+        if (Math.abs(cur.c - cur.o) >= atr * 0.9) {
           if (isLong && prev.c < prev.o && cur.c > cur.o && cur.c > prev.h) {
             activeOb = { top: prev.h, bot: prev.l, mid: (prev.h + prev.l) / 2, bornIdx: k };
           } else if (!isLong && prev.c > prev.o && cur.c < cur.o && cur.c < prev.l) {
@@ -6040,19 +6042,16 @@
 
         let candEntry = null, candTag = '';
         const hitOb = isLong ? (cur.l <= activeOb.top) : (cur.h >= activeOb.bot);
+        const distToOb = isLong ? Math.max(0, cur.l - activeOb.top) : Math.max(0, activeOb.bot - cur.h);
         if (hitOb) {
           candEntry = isLong ? Math.min(cur.o, activeOb.top) : Math.max(cur.o, activeOb.bot);
           if (isLong && candEntry < activeOb.bot) candEntry = activeOb.mid;
           if (!isLong && candEntry > activeOb.top) candEntry = activeOb.mid;
-          candTag = 'M15 Swing OB Retest';
-        } else {
-          const distToOb = isLong ? Math.max(0, cur.l - activeOb.top) : Math.max(0, activeOb.bot - cur.h);
-          const evs = structByBar.get(k) || [];
-          const hitStruct = evs.find(e => e.dir === (isLong ? 'up' : 'dn'));
-          if (distToOb <= atr * 1.0 && hitStruct) {
-            candEntry = cur.c;
-            candTag = `Gần OB + ${hitStruct.tag || 'MSS'}`;
-          }
+          candTag = 'M15 OB Retest';
+        } else if (distToOb <= atr * 0.35) {
+          // Giá gần chạm sát biên OB M15 -> vào trực tiếp tại giá đóng cửa (không cần đợi MSS trùng nến)
+          candEntry = cur.c;
+          candTag = 'Gần sát biên OB';
         }
         if (candEntry != null) {
           const validGeom = isLong ? (candEntry > sl && candEntry < tp1) : (candEntry < sl && candEntry > tp1);
@@ -6096,7 +6095,7 @@
               status: 'pending',
               session: getSessionNameUtc7(h1[confIdx].t),
               grade: (pattern === 'LH–LL–LH' || pattern === 'HL–HH–HL' || pattern === 'HH–HL–LH' || pattern === 'LL–LH–HL') ? 'A+' : 'A',
-              time: h1[confIdx].t, closeTime: null, closePrice: null, closeReason: 'Giữ 48H · Chờ OB / MSS',
+              time: h1[confIdx].t, closeTime: null, closePrice: null, closeReason: 'Giữ 48H · Chờ OB / gần sát biên',
               priceDelta: null,
               source: 'Binance BTCUSDT'
             };
