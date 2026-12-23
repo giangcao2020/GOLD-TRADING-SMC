@@ -661,7 +661,7 @@ function _pick3Tw(pivs, cPos) {
   if (!C || cPos < 2) return null;
   if (C.kind === 'H') {
     let bPos = -1;
-    for (let j = cPos - 1; j >= 0; j--) if (pivs[j].kind === 'L' && pivs[j].price < C.price && (C.idx - pivs[j].idx) >= 5) { bPos = j; break; }
+    for (let j = cPos - 1; j >= 0; j--) if (pivs[j].kind === 'L' && pivs[j].price < C.price && (C.idx - pivs[j].idx) >= 3) { bPos = j; break; }
     if (bPos <= 0) return null;
     const B = pivs[bPos];
     let aPos = -1;
@@ -670,11 +670,12 @@ function _pick3Tw(pivs, cPos) {
     const A = pivs[aPos];
     const isTrendShort = A.tag === 'LH' && B.tag === 'LL' && C.tag === 'LH' && A.price > C.price;
     const isRevShort = A.tag === 'HH' && B.tag === 'HL' && C.tag === 'LH' && A.price > C.price;
-    if (!isTrendShort && !isRevShort) return null;
+    const isContShort = C.tag === 'LH' && A.price > C.price && B.price < C.price && B.price < A.price;
+    if (!isTrendShort && !isRevShort && !isContShort) return null;
     return { side: 'short', A, B, C };
   }
   let bPos = -1;
-  for (let j = cPos - 1; j >= 0; j--) if (pivs[j].kind === 'H' && pivs[j].price > C.price && (C.idx - pivs[j].idx) >= 5) { bPos = j; break; }
+  for (let j = cPos - 1; j >= 0; j--) if (pivs[j].kind === 'H' && pivs[j].price > C.price && (C.idx - pivs[j].idx) >= 3) { bPos = j; break; }
   if (bPos <= 0) return null;
   const B = pivs[bPos];
   let aPos = -1;
@@ -683,7 +684,8 @@ function _pick3Tw(pivs, cPos) {
   const A = pivs[aPos];
   const isTrendLong = A.tag === 'HL' && B.tag === 'HH' && C.tag === 'HL' && A.price < C.price;
   const isRevLong = A.tag === 'LL' && B.tag === 'LH' && C.tag === 'HL' && A.price < C.price;
-  if (!isTrendLong && !isRevLong) return null;
+  const isContLong = C.tag === 'HL' && A.price < C.price && B.price > C.price && B.price > A.price;
+  if (!isTrendLong && !isRevLong && !isContLong) return null;
   return { side: 'long', A, B, C };
 }
 
