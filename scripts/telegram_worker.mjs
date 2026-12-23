@@ -28,10 +28,14 @@ function loadState() {
     return {
       sent: raw && typeof raw.sent === 'object' && raw.sent ? raw.sent : {},
       closedSent: raw && typeof raw.closedSent === 'object' && raw.closedSent ? raw.closedSent : {},
+      msgIds: raw && typeof raw.msgIds === 'object' && raw.msgIds ? raw.msgIds : {},
+      tp1Sent: raw && typeof raw.tp1Sent === 'object' && raw.tp1Sent ? raw.tp1Sent : {},
+      pendingMsgIds: raw && typeof raw.pendingMsgIds === 'object' && raw.pendingMsgIds ? raw.pendingMsgIds : {},
+      activatedSent: raw && typeof raw.activatedSent === 'object' && raw.activatedSent ? raw.activatedSent : {},
       lastReportAt: Number(raw?.lastReportAt) || 0
     };
   } catch {
-    return { sent: {}, closedSent: {}, lastReportAt: 0 };
+    return { sent: {}, closedSent: {}, msgIds: {}, tp1Sent: {}, pendingMsgIds: {}, activatedSent: {}, lastReportAt: 0 };
   }
 }
 
@@ -47,6 +51,10 @@ function trimMap(obj, max = 250) {
 function saveState(st) {
   st.sent = trimMap(st.sent, 250);
   st.closedSent = trimMap(st.closedSent, 250);
+  st.msgIds = trimMap(st.msgIds, 250);
+  st.tp1Sent = trimMap(st.tp1Sent, 250);
+  st.pendingMsgIds = trimMap(st.pendingMsgIds, 250);
+  st.activatedSent = trimMap(st.activatedSent, 250);
   fs.writeFileSync(STATE_FILE, JSON.stringify(st, null, 2));
 }
 
@@ -428,7 +436,7 @@ function analyzeH1Div(symLabel, h1, contract = 100, dec = 2) {
       id: `h1div_${symLabel}_${c.t}`,
       sym: symLabel, setupTag: '1H PK kép', side: isLong ? 'long' : 'short',
       entry: +entry.toFixed(dec), sl: +sl.toFixed(dec), tp1: +fib.tp1.toFixed(dec), tp2: +fib.tp2.toFixed(dec), tp3: +fib.tp3.toFixed(dec),
-      tpLabel: fib.tpLabel, trigger: div.tag, rr: +(Math.abs(fib.tp1 - entry) / Math.max(1e-6, slDist)).toFixed(2),
+      hitTp1, tpLabel: fib.tpLabel, trigger: div.tag, rr: +(Math.abs(fib.tp1 - entry) / Math.max(1e-6, slDist)).toFixed(2),
       time: c.t, status, closeTime, closePrice: closePrice != null ? +closePrice.toFixed(dec) : null, closeReason, priceDelta
     });
     lastIdx = i;
@@ -477,7 +485,7 @@ function analyzeH4M15(symLabel, m15, h4, contract = 100, dec = 2) {
     const c = m15[i], p = m15[i - 1];
     // Chặn giờ chết 01:00–06:59 UTC+7 như web
     const hrUtc7 = new Date(c.t + 7 * 3600 * 1000).getUTCHours();
-    if (hrUtc7 >= 1 && hrUtc7 < 7) continue;
+    if (hrUtc7 >= 2 && hrUtc7 < 7) continue;
 
     const atr = atrArr[i] || (c.c * 0.004);
     const e50 = ema50[i] || c.c;
@@ -586,16 +594,24 @@ function summarizeDay(allSignals, todayKey, lastPrice, contract) {
   return { wins, losses, totalClosed, openCount: openNow.length, wr, deltaPts, pnlUsd, openPts, openUsd, qty };
 }
 
-async function sendTelegram(msg) {
+async function sendTelegram(msg, replyToMessageId = null) {
   const url = `https://api.telegram.org/bot${TG_TOKEN}/sendMessage`;
+  const payload = { chat_id: TG_CHAT, text: msg, parse_mode: 'HTML', disable_web_page_preview: true };
+  if (replyToMessageId) {
+    payload.reply_to_message_id = replyToMessageId;
+    payload.allow_sending_without_reply = true;
+  }
   const res = await fetch(url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ chat_id: TG_CHAT, text: msg, parse_mode: 'HTML', disable_web_page_preview: true })
+    body: JSON.stringify(payload)
   });
   const d = await res.json();
-  if (!d?.ok) console.error('Telegram send failed:', d);
-  return Boolean(d?.ok);
+  if (!d?.ok) {
+    console.error('Telegram send failed:', d);
+    return null;
+  }
+  return d?.result?.message_id ?? true;
 }
 
 // ===== Strategy BTC-only: Fibonacci Extension H1 + M15 Swing OB (tối đa 1 lệnh, chờ Đáy+Đỉnh xác nhận sau sóng cũ/HH/LL) =====
@@ -941,129 +957,314 @@ function analyzeBtcFibExt(symLabel, m15, h1, dec = 2) {
   return out.sort((a, b) => (b.time || 0) - (a.time || 0));
 }
 
+function analyzeXauFibExt(symLabel, m15, h1, dec = 2) {
+  const swingLen = 5;
+  if (!h1 || h1.length < 25 || !m15 || m15.length < 30) return [];
+  const atr1h = _calcAtrTw(h1, 14);
+  const pivs = _detectPivotsTw(h1, swingLen);
+  if (pivs.length < 3) return [];
+  const out = [];
+  const usedCTs = new Set();
+  for (let cPos = 2; cPos < pivs.length; cPos++) {
+    const pick = _pick3Tw(pivs, cPos);
+    if (!pick) continue;
+    const { side, A, B, C } = pick;
+    if (usedCTs.has(C.t)) continue;
+    const isLong = side === 'long';
+    const leg = Math.abs(B.price - A.price);
+    if (leg <= 0) continue;
+    const aVal = atr1h[C.idx] || (C.price * 0.004);
+    const buf = Math.max(aVal * 0.25, C.price * 0.0008);
+    const tp1 = +(isLong ? (C.price + leg * 1.0) : (C.price - leg * 1.0)).toFixed(dec);
+    const tp2 = +(isLong ? (C.price + leg * 1.272) : (C.price - leg * 1.272)).toFixed(dec);
+    const tp3 = +(isLong ? (C.price + leg * 1.414) : (C.price - leg * 1.414)).toFixed(dec);
+    const sl = +(isLong ? (Math.min(C.price, A.price) - buf) : (Math.max(C.price, A.price) + buf)).toFixed(dec);
+    const confIdx = C.idx + swingLen;
+    if (confIdx >= h1.length) continue;
+    const confT = h1[confIdx].t;
+    let mC = -1, mConf = -1;
+    for (let k = 0; k < m15.length; k++) {
+      if (mC === -1 && m15[k].t >= C.t) mC = k;
+      if (mConf === -1 && m15[k].t >= confT) { mConf = k; break; }
+    }
+    if (mC < 0 || mConf < 0 || mC >= mConf) continue;
+    let mExt = isLong ? -Infinity : Infinity;
+    for (let k = mC; k <= mConf; k++) {
+      if (isLong && m15[k].h > mExt) mExt = m15[k].h;
+      if (!isLong && m15[k].l < mExt) mExt = m15[k].l;
+    }
+    const mLeg = isLong ? (mExt - C.price) : (C.price - mExt);
+    if (mLeg <= 0) continue;
+    const z618 = isLong ? (mExt - mLeg * 0.618) : (mExt + mLeg * 0.618);
+    const z705 = isLong ? (mExt - mLeg * 0.705) : (mExt + mLeg * 0.705);
+    const z786 = isLong ? (mExt - mLeg * 0.786) : (mExt + mLeg * 0.786);
+    const zTop = Math.max(z618, z786), zBot = Math.min(z618, z786);
+    let entry = null, entryIdx = -1;
+    const scanEnd = Math.min(m15.length, mConf + 96);
+    for (let k = mConf + 1; k < scanEnd; k++) {
+      const b = m15[k];
+      if ((isLong && b.l <= sl) || (!isLong && b.h >= sl)) break;
+      const hit = b.l <= zTop && b.h >= zBot;
+      if (hit) {
+        entry = +z705.toFixed(dec);
+        entryIdx = k;
+        break;
+      }
+    }
+    const id = `xaufib_${symLabel}_${C.t}`;
+    if (entry == null) {
+      if ((m15.length - 1 - mConf) <= 48) {
+        out.push({
+          id, sym: symLabel, setupTag: 'Fib Ext', side,
+          entry: +z705.toFixed(dec), sl, tp1, tp2, tp3,
+          hitTp1: false, status: 'pending', time: confT,
+          closeTime: null, closePrice: null, closeReason: 'Chờ hồi vùng 0.618–0.786', priceDelta: null
+        });
+        usedCTs.add(C.t);
+      }
+      continue;
+    }
+    let status = 'open', closeTime = null, closePrice = null, closeReason = 'Đang mở';
+    let hitTp1 = false, hitTp2 = false, hitTp3 = false;
+    for (let j = entryIdx + 1; j < Math.min(m15.length, entryIdx + 240); j++) {
+      const b = m15[j];
+      if (isLong) {
+        if (!hitTp1 && b.l <= sl) { status = 'loss'; closePrice = sl; closeTime = b.t; closeReason = 'Chạm SL'; break; }
+        if (!hitTp1 && b.h >= tp1) { status = 'win'; hitTp1 = true; closePrice = tp1; closeTime = b.t; closeReason = 'Chạm TP1 (Fib Ext)'; }
+        if (hitTp1 && !hitTp2 && b.h >= tp2) hitTp2 = true;
+        if (hitTp2 && !hitTp3 && b.h >= tp3) { hitTp3 = true; break; }
+        if (hitTp1 && b.l <= sl) break;
+      } else {
+        if (!hitTp1 && b.h >= sl) { status = 'loss'; closePrice = sl; closeTime = b.t; closeReason = 'Chạm SL'; break; }
+        if (!hitTp1 && b.l <= tp1) { status = 'win'; hitTp1 = true; closePrice = tp1; closeTime = b.t; closeReason = 'Chạm TP1 (Fib Ext)'; }
+        if (hitTp1 && !hitTp2 && b.l <= tp2) hitTp2 = true;
+        if (hitTp2 && !hitTp3 && b.l <= tp3) { hitTp3 = true; break; }
+        if (hitTp1 && b.h >= sl) break;
+      }
+    }
+    const priceDelta = closePrice != null ? +(isLong ? closePrice - entry : entry - closePrice).toFixed(dec) : null;
+    out.push({
+      id, sym: symLabel, setupTag: 'Fib Ext', side,
+      entry, sl, tp1, tp2, tp3,
+      hitTp1, status, time: m15[entryIdx].t,
+      closeTime, closePrice, closeReason, priceDelta
+    });
+    usedCTs.add(C.t);
+  }
+  return out.sort((a, b) => (b.time || 0) - (a.time || 0));
+}
+
+function _calcXauConfluence(sig, h1, h4, allSignals) {
+  let score = 45;
+  const factors = [];
+  const isLong = sig.side === 'long';
+  const t = sig.time || Date.now();
+
+  // 1. H4 Trend Bias (EMA20 vs EMA50)
+  if (Array.isArray(h4) && h4.length >= 30) {
+    let idx = -1;
+    for (let k = h4.length - 1; k >= 0; k--) { if (h4[k].t <= t) { idx = k; break; } }
+    if (idx >= 25) {
+      const sub = h4.slice(Math.max(0, idx - 60), idx + 1);
+      const e20 = _calcEmaTw(sub, 20);
+      const e50 = _calcEmaTw(sub, 50);
+      const n = sub.length - 1;
+      if (e20[n] != null && e50[n] != null) {
+        const up = e20[n] > e50[n] && sub[n].c >= e50[n] * 0.998;
+        const dn = e20[n] < e50[n] && sub[n].c <= e50[n] * 1.002;
+        if ((isLong && up) || (!isLong && dn)) { score += 15; factors.push('H4 cùng trend'); }
+        else if ((isLong && dn) || (!isLong && up)) { score -= 10; factors.push('Ngược H4'); }
+      }
+    }
+  }
+
+  // 2. H1 Momentum (EMA14 + RSI14 vs 50)
+  if (Array.isArray(h1) && h1.length >= 25) {
+    let idx = -1;
+    for (let k = h1.length - 1; k >= 0; k--) { if (h1[k].t <= t) { idx = k; break; } }
+    if (idx >= 20) {
+      const sub = h1.slice(Math.max(0, idx - 40), idx + 1);
+      const e14 = _calcEmaTw(sub, 14);
+      const rsi = calcRSI(sub, 14);
+      const n = sub.length - 1;
+      const emaOk = e14[n] != null && (isLong ? sub[n].c > e14[n] : sub[n].c < e14[n]);
+      const rsiOk = rsi && rsi[n] != null ? (isLong ? rsi[n] > 50 : rsi[n] < 50) : true;
+      if (emaOk && rsiOk) { score += 12; factors.push('H1 EMA14+RSI'); }
+    }
+  }
+
+  // 3. Setup quality
+  if (sig.setupTag === '1H PK kép') { score += 12; factors.push('PK kép RSI/MACD'); }
+  else if (sig.setupTag === 'Fib Ext') { score += 10; factors.push('Fib A→B→C'); }
+  else { score += 8; factors.push('SMC Pullback'); }
+
+  // 4. Peak session (London / NY overlap UTC+7)
+  const hr = new Date(t + 7 * 3600 * 1000).getUTCHours();
+  if ((hr >= 14 && hr <= 17) || (hr >= 19 && hr <= 22)) { score += 5; factors.push('Phiên chính'); }
+
+  // 5. RR1 quality
+  const risk = Math.max(1e-6, Math.abs(sig.entry - sig.sl));
+  const rr1 = Math.abs(sig.tp1 - sig.entry) / risk;
+  if (rr1 >= 1.2) { score += 5; factors.push(`RR1 ${rr1.toFixed(2)}`); }
+  else if (rr1 >= 0.9) { score += 2; factors.push(`RR1 ${rr1.toFixed(2)}`); }
+
+  // 6. Multi-signal confluence within 4 hours
+  const sameDirNearby = (allSignals || []).some(other =>
+    other.id !== sig.id &&
+    other.side === sig.side &&
+    other.setupTag !== sig.setupTag &&
+    Math.abs((other.time || 0) - t) <= 4 * 3600 * 1000
+  );
+  if (sameDirNearby) { score += 5; factors.push('Đồng thuận đa setup'); }
+
+  const pct = Math.max(35, Math.min(92, Math.round(score)));
+  const tier = pct >= 75 ? 'Mạnh' : (pct >= 60 ? 'Khá' : 'Trung bình');
+  return { pct, tier, text: `${pct}% (${tier}${factors.length ? ' · ' + factors.join(', ') : ''})` };
+}
+
 async function main() {
   const st = loadState();
   const now = Date.now();
   const todayKey = vnDayKey(now);
 
-  const [gold, btc15, btc1h] = await Promise.all([
-    fetchGoldData(),
-    fetchBinance('BTCUSDT', '15m', 1000),
-    fetchBinance('BTCUSDT', '1h', 500)
-  ]);
-
-  const results = [];
-  if (gold?.m15) {
-    const smc = analyzeSmcM15('XAUUSD', gold.m15, 2);
-    const h1d = gold.h1 ? analyzeH1Div('XAUUSD', gold.h1, 100, 2) : [];
-    const h4m15 = gold.h4 ? analyzeH4M15('XAUUSD', gold.m15, gold.h4, 100, 2) : [];
-    const combined = [...smc.signals, ...h1d, ...h4m15].sort((a, b) => (b.time || 0) - (a.time || 0));
-    results.push({ label: 'XAUUSD', src: gold.src, contract: 100, lastPrice: smc.lastPrice, smcSignals: smc.signals, h1dSignals: h1d, h4Signals: h4m15, allSignals: combined });
-  }
-  if (btc15 && btc1h) {
-    const lastPx = btc15[btc15.length - 1]?.c ?? null;
-    const fib = analyzeBtcFibExt('BTCUSDT', btc15, btc1h, 2);
-    results.push({ label: 'BTCUSDT', src: 'Binance', contract: 1, lastPrice: lastPx, smcSignals: [], h1dSignals: [], h4Signals: [], fibSignals: fib, allSignals: fib });
-  }
-
-  if (!results.length) {
-    console.log('No market data fetched — skip.');
+  // V120: Chỉ lấy và gửi tín hiệu XAU/USD (đã bỏ BTCUSDT)
+  const gold = await fetchGoldData();
+  if (!gold?.m15) {
+    console.log('No XAU market data fetched — skip.');
     return;
   }
 
-  let hasNewSignal = false;
-  let hasNewClosed = false;
-  for (const r of results) {
-    const latestSmc = r.smcSignals[0] || null;
-    const latestH1d = r.h1dSignals[0] || null;
-    const latestH4 = r.h4Signals[0] || null;
-    const latestFib = (r.fibSignals || [])[0] || null;
-    if (latestFib && !st.sent[latestFib.id]) hasNewSignal = true;
-    if (latestSmc && !st.sent[latestSmc.id]) hasNewSignal = true;
-    if (latestH1d && !st.sent[latestH1d.id]) hasNewSignal = true;
-    if (latestH4 && !st.sent[latestH4.id]) hasNewSignal = true;
-    r.closedToday = r.allSignals.filter(s => (s.status === 'win' || s.status === 'loss') && vnDayKey(s.closeTime || s.time) === todayKey);
-    if (r.closedToday.some(s => !st.closedSent[s.id])) hasNewClosed = true;
-    r.stat = summarizeDay(r.allSignals, todayKey, r.lastPrice, r.contract);
+  const lastPx = gold.m15[gold.m15.length - 1]?.c ?? null;
+  const h1d = gold.h1 ? analyzeH1Div('XAUUSD', gold.h1, 100, 2) : [];
+  const h4Raw = gold.h4 ? analyzeH4M15('XAUUSD', gold.m15, gold.h4, 100, 2) : [];
+  // V120 Kịch bản 4: Bỏ OB mới + MSS & OTE trong H4/M15, gộp Fib Ext XAU
+  const h4Clean = h4Raw.filter(x => {
+    const trig = String(x.trigger || x.entryTrigger || '');
+    return !trig.includes('OTE') && !trig.includes('OB mới + MSS');
+  });
+  const fibXau = gold.h1 ? analyzeXauFibExt('XAUUSD', gold.m15, gold.h1, 2) : [];
+  const allSignals = [...h4Clean, ...h1d, ...fibXau].sort((a, b) => (b.time || 0) - (a.time || 0));
+
+  const sideLbl = (s) => s === 'long' ? '🟢 BUY' : '🔴 SELL';
+  let sentAnything = false;
+
+  // 1. Lệnh đang chờ mới xuất hiện (lưu message_id để reply khi khớp)
+  const pendingOrders = allSignals.filter(x => x.status === 'pending');
+  for (const p of pendingOrders) {
+    if (st.pendingMsgIds[p.id]) continue;
+    const prob = _calcXauConfluence(p, gold.h1, gold.h4, allSignals);
+    const msg = [
+      `<b>⏳ LỆNH ĐANG CHỜ · XAUUSD [${p.setupTag}]</b> <i>(Twelve Data)</i>`,
+      `${sideLbl(p.side)} · ${fmtVn(p.time)}`,
+      `Entry: <code>${p.entry}</code>`,
+      `SL: <code>${p.sl}</code>`,
+      `TP1: <code>${p.tp1}</code> | TP2: <code>${p.tp2 ?? '—'}</code> | TP3: <code>${p.tp3 ?? '—'}</code>`,
+      `Xác suất đồng thuận: <b>${prob.text}</b>`,
+      `<i>Trạng thái: Đang chờ khớp</i>`
+    ].join('\n');
+    const mid = await sendTelegram(msg);
+    if (mid) {
+      st.pendingMsgIds[p.id] = mid;
+      sentAnything = true;
+    }
   }
 
+  // 2. Lệnh mở mới (hoặc lệnh đang chờ vừa kích hoạt -> ghi chú "Đã khớp lệnh và chuyển sang đang mở")
+  const activeOrRecent = allSignals.filter(x => x.status !== 'pending');
+  for (const o of activeOrRecent) {
+    const wasPending = Boolean(st.pendingMsgIds[o.id]);
+    const isOpen = o.status === 'open';
+    const isToday = vnDayKey(o.time) === todayKey;
+
+    if (wasPending && !st.activatedSent[o.id]) {
+      const replyId = typeof st.pendingMsgIds[o.id] === 'number' ? st.pendingMsgIds[o.id] : null;
+      const prob = _calcXauConfluence(o, gold.h1, gold.h4, allSignals);
+      const msg = [
+        `<b>✅ ĐÃ KHỚP LỆNH · XAUUSD [${o.setupTag}]</b> <i>(Twelve Data)</i>`,
+        `${sideLbl(o.side)} · ${fmtVn(o.time)}`,
+        `Entry: <code>${o.entry}</code>`,
+        `SL: <code>${o.sl}</code>`,
+        `TP1: <code>${o.tp1}</code> | TP2: <code>${o.tp2 ?? '—'}</code> | TP3: <code>${o.tp3 ?? '—'}</code>`,
+        `Xác suất đồng thuận: <b>${prob.text}</b>`,
+        `<i>Đã khớp lệnh và chuyển sang đang mở</i>`
+      ].join('\n');
+      const mid = await sendTelegram(msg, replyId);
+      if (mid) {
+        st.activatedSent[o.id] = now;
+        st.sent[o.id] = now;
+        if (typeof mid === 'number') st.msgIds[o.id] = mid;
+        sentAnything = true;
+      }
+      continue;
+    }
+
+    if ((isOpen || isToday) && !st.sent[o.id]) {
+      const prob = _calcXauConfluence(o, gold.h1, gold.h4, allSignals);
+      const msg = [
+        `<b>📌 LỆNH MỞ · XAUUSD [${o.setupTag}]</b> <i>(Twelve Data)</i>`,
+        `${sideLbl(o.side)} · ${fmtVn(o.time)}`,
+        `Entry: <code>${o.entry}</code>`,
+        `SL: <code>${o.sl}</code>`,
+        `TP1: <code>${o.tp1}</code> | TP2: <code>${o.tp2 ?? '—'}</code> | TP3: <code>${o.tp3 ?? '—'}</code>`,
+        `Xác suất đồng thuận: <b>${prob.text}</b>`
+      ].join('\n');
+      const mid = await sendTelegram(msg);
+      if (mid) {
+        st.sent[o.id] = now;
+        if (typeof mid === 'number') st.msgIds[o.id] = mid;
+        sentAnything = true;
+      }
+    }
+  }
+
+  // 3. Nếu giá đạt TP1 -> gửi reply ngay vào tin lệnh đó: "Đạt TP1, Chốt 1/2"
+  for (const o of activeOrRecent) {
+    const hitTp1 = Boolean(o.hitTp1 || o.status === 'win');
+    if (!hitTp1 || st.tp1Sent[o.id] || !st.sent[o.id]) continue;
+    const replyId = typeof st.msgIds[o.id] === 'number' ? st.msgIds[o.id] : null;
+    const msg = [
+      `<b>🎯 Đạt TP1, Chốt 1/2</b>`,
+      `XAUUSD [${o.setupTag}] · ${sideLbl(o.side)} · TP1 <code>${o.tp1}</code>`
+    ].join('\n');
+    const mid = await sendTelegram(msg, replyId);
+    if (mid) {
+      st.tp1Sent[o.id] = now;
+      sentAnything = true;
+    }
+  }
+
+  // 4. Tổng kết cuối kỳ / khi có lệnh đóng mới / khi chạy thủ công
+  const closedToday = allSignals.filter(s => (s.status === 'win' || s.status === 'loss') && vnDayKey(s.closeTime || s.time) === todayKey);
+  const hasNewClosed = closedToday.some(s => !st.closedSent[s.id]);
   const isManual = EVENT_NAME === 'workflow_dispatch';
   const dueReport = (now - (st.lastReportAt || 0)) >= (REPORT_INTERVAL_MS - 60 * 1000);
-  if (!isManual && !hasNewSignal && !hasNewClosed && !dueReport) {
-    console.log('No new signal, no newly closed trade, and report interval not reached — skip.');
-    return;
+
+  if (isManual || hasNewClosed || dueReport) {
+    const wins = closedToday.filter(s => s.status === 'win').length;
+    const losses = closedToday.filter(s => s.status === 'loss').length;
+    const totalClosed = wins + losses;
+    const totalToday = totalClosed + allSignals.filter(s => s.status === 'open' && vnDayKey(s.time) === todayKey).length;
+    const wr = totalClosed ? Math.round((wins / totalClosed) * 100) : 0;
+
+    const sumLines = [
+      `<b>📊 TỔNG KẾT XAUUSD · ${fmtVn(now)}</b> <i>(Twelve Data)</i>`,
+      `Giá hiện tại: <code>${lastPx != null ? lastPx.toFixed(2) : '—'}</code>`,
+      `Tổng lệnh trong ngày: <b>${totalToday}</b> (Đã đóng: ${totalClosed} · Đang mở: ${allSignals.filter(s => s.status === 'open').length})`,
+      `Win/Loss: <b>${wins}W / ${losses}L (${wr}%)</b>`
+    ];
+    const mid = await sendTelegram(sumLines.join('\n'));
+    if (mid) {
+      for (const c of closedToday) st.closedSent[c.id] = now;
+      st.lastReportAt = now;
+      sentAnything = true;
+    }
   }
 
-  const tags = [];
-  if (hasNewSignal) tags.push('🆕 Setup');
-  if (hasNewClosed) tags.push('🔔 Đóng');
-
-  const lines = [
-    `<b>📊 XAUPRO · ${fmtVn(now)}</b>` + (tags.length ? `  <i>${tags.join(' · ')}</i>` : '')
-  ];
-
-  const shortSrc = (s) => {
-    if (!s) return '';
-    if (s.includes('Twelve Data')) return s.includes('PAXG') ? 'TD+PX' : 'TD';
-    if (s.includes('PAXG')) return 'PX';
-    if (s.includes('Binance')) return 'BN';
-    return s;
-  };
-  const shortTag = (t) => t === 'Fibonacci' ? 'Fib' : (t === '1H PK kép' ? '1H PK' : (t === 'H4/M15' ? 'H4' : 'SMC'));
-
-  let allW = 0, allL = 0, allClosedUsd = 0, allOpenCount = 0, allOpenUsd = 0;
-  for (const r of results) {
-    const s = r.stat;
-    allW += s.wins;
-    allL += s.losses;
-    allClosedUsd += s.pnlUsd;
-    allOpenCount += s.openCount;
-    allOpenUsd += s.openUsd;
-
-    const symIcon = r.label === 'XAUUSD' ? '🥇' : '₿';
-    const shortSym = r.label === 'XAUUSD' ? 'XAU' : 'BTC';
-    lines.push('');
-    lines.push(`<b>${symIcon} ${r.label}</b> · <code>${r.lastPrice?.toFixed(2) ?? '—'}</code> <i>(${shortSrc(r.src)})</i>`);
-
-    const openOrders = r.allSignals.filter(x => x.status === 'open');
-    if (openOrders.length > 0) {
-      lines.push(`🟡 <b>Mở (${openOrders.length})</b> · <b>${fmtSignedUsd(s.openUsd)}</b>`);
-      for (const o of openOrders) {
-        const osd = o.side === 'long' ? '🟢 BUY' : '🔴 SELL';
-        const fltPts = Number.isFinite(r.lastPrice) ? (o.side === 'long' ? r.lastPrice - o.entry : o.entry - r.lastPrice) : 0;
-        const fltUsd = fltPts * s.qty;
-        lines.push(`• ${shortTag(o.setupTag)} · ${osd} ${fmtVn(o.time)}`);
-        lines.push(`  E <code>${o.entry}</code> | SL <code>${o.sl}</code>`);
-        lines.push(`  TP <code>${o.tp1}</code> · <code>${o.tp2 ?? '—'}</code> · <code>${o.tp3 ?? '—'}</code>`);
-        lines.push(`  PnL: <b>${fmtSigned(fltPts)}</b> (<b>${fmtSignedUsd(fltUsd)}</b>)`);
-      }
-    } else {
-      lines.push('Mở: 0');
-    }
-
-    lines.push(`Chốt ${shortSym}: <b>${s.totalClosed}</b> (${s.wins}W/${s.losses}L · ${s.wr}%) · <b>${fmtSignedUsd(s.pnlUsd)}</b>`);
-  }
-
-  const totalAll = allW + allL;
-  const totalWr = totalAll ? Math.round((allW / totalAll) * 100) : 0;
-  const grandTotalUsd = allClosedUsd + allOpenUsd;
-  lines.push('');
-  lines.push('━━━━━━━━━━━━');
-  lines.push(`Mở: <b>${allOpenCount}</b> · <b>${fmtSignedUsd(allOpenUsd)}</b>`);
-  lines.push(`Chốt: <b>${totalAll}</b> (${allW}W/${allL}L · ${totalWr}%) · <b>${fmtSignedUsd(allClosedUsd)}</b>`);
-  lines.push(`Tổng: <b>${fmtSignedUsd(grandTotalUsd)}</b> <i>(lot ${FIXED_LOT})</i>`);
-
-  const ok = await sendTelegram(lines.join('\n'));
-  if (ok) {
-    for (const r of results) {
-      if (r.smcSignals[0]) st.sent[r.smcSignals[0].id] = now;
-      if (r.h1dSignals[0]) st.sent[r.h1dSignals[0].id] = now;
-      if (r.h4Signals[0]) st.sent[r.h4Signals[0].id] = now;
-      for (const c of r.closedToday) st.closedSent[c.id] = now;
-    }
-    st.lastReportAt = now;
+  if (sentAnything) {
     saveState(st);
-    console.log('Sent synced 49Trading report (SMC M15 + 1H PK kép) to Telegram!');
+    console.log('Sent XAU-only v120 Telegram updates!');
+  } else {
+    console.log('No new XAU signal, TP1 hit, pending activation, or summary due — skip.');
   }
 }
 
