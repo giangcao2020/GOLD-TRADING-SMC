@@ -702,20 +702,22 @@ function analyzeBtcFibExt(symLabel, m15, h1, dec = 2) {
     const tp3 = +(isLong ? (C.price + leg * 2.618) : (C.price - leg * 2.618)).toFixed(dec);
     const sl = +(isLong ? (Math.min(C.price, A.price) - buf) : (Math.max(C.price, A.price) + buf)).toFixed(dec);
     const confIdx = C.idx + swingLen;
-    let mC = -1, mConf = -1;
+    let mB = -1, mC = -1, mConf = -1;
     for (let k = 0; k < m15.length; k++) {
+      if (mB === -1 && m15[k].t >= B.t) mB = k;
       if (mC === -1 && m15[k].t >= C.t) mC = k;
       if (mConf === -1 && m15[k].t >= h1[confIdx].t) { mConf = k; break; }
     }
     if (mC < 0 || mConf < 0) continue;
 
     let activeOb = null, entry = null, entryIdx = -1;
-    const scanEnd = Math.min(m15.length, mConf + 192); // Giữ 48 nến H1 (= 192 nến M15) sau khi C xác nhận
-    for (let k = Math.max(3, mC + 1); k < scanEnd; k++) {
+    const scanStart = Math.max(3, mB >= 0 ? mB : (mC + 1));
+    const scanEnd = Math.min(m15.length, mConf + 192);
+    for (let k = scanStart; k < scanEnd; k++) {
       const prev = m15[k - 1], cur = m15[k];
       const atr = atr15[k] || cur.c * 0.004;
       if ((isLong && cur.l <= sl) || (!isLong && cur.h >= sl)) break;
-      if (Math.abs(cur.c - cur.o) >= atr * 1.15) {
+      if (Math.abs(cur.c - cur.o) >= atr * 0.9) {
         if (isLong && prev.c < prev.o && cur.c > cur.o && cur.c > prev.h) activeOb = { top: prev.h, bot: prev.l, mid: (prev.h + prev.l) / 2, bornIdx: k };
         else if (!isLong && prev.c > prev.o && cur.c < cur.o && cur.c < prev.l) activeOb = { top: prev.h, bot: prev.l, mid: (prev.h + prev.l) / 2, bornIdx: k };
       }
@@ -723,18 +725,22 @@ function analyzeBtcFibExt(symLabel, m15, h1, dec = 2) {
       if (isLong && cur.c < activeOb.bot) { activeOb = null; continue; }
       if (!isLong && cur.c > activeOb.top) { activeOb = null; continue; }
       const hitOb = isLong ? (cur.l <= activeOb.top) : (cur.h >= activeOb.bot);
+      const distToOb = isLong ? Math.max(0, cur.l - activeOb.top) : Math.max(0, activeOb.bot - cur.h);
+      let ce = null;
       if (hitOb) {
-        let ce = isLong ? Math.min(cur.o, activeOb.top) : Math.max(cur.o, activeOb.bot);
+        ce = isLong ? Math.min(cur.o, activeOb.top) : Math.max(cur.o, activeOb.bot);
         if (isLong && ce < activeOb.bot) ce = activeOb.mid;
         if (!isLong && ce > activeOb.top) ce = activeOb.mid;
-        if (isLong ? (ce > sl && ce < tp1) : (ce < sl && ce > tp1)) {
-          const hi = findH1(cur.t);
-          if (hi < 0 || ema50h1[hi] == null) continue;
-          if (isLong ? (h1[hi].c <= ema50h1[hi]) : (h1[hi].c >= ema50h1[hi])) continue;
-          entry = +ce.toFixed(dec);
-          entryIdx = k;
-          break;
-        }
+      } else if (distToOb <= atr * 0.35) {
+        ce = cur.c;
+      }
+      if (ce != null && (isLong ? (ce > sl && ce < tp1) : (ce < sl && ce > tp1))) {
+        const hi = findH1(cur.t);
+        if (hi < 0 || ema50h1[hi] == null) continue;
+        if (isLong ? (h1[hi].c <= ema50h1[hi]) : (h1[hi].c >= ema50h1[hi])) continue;
+        entry = +ce.toFixed(dec);
+        entryIdx = k;
+        break;
       }
     }
     if (entry == null) continue;
