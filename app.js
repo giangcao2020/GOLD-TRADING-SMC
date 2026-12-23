@@ -3058,7 +3058,7 @@
 
       // V6.6: Vẽ SMC Fibonacci Extension khung H1 (LH-LL-LH / HL-HH-HL, TP1 = 1.0, TP2 = 1.272)
       const h1ForExt = state.candles[keyOf(state.sym, '1h')] || [];
-      const extSetup = typeof detectH1FibExtension === 'function' ? detectH1FibExtension(h1ForExt, state.cfg?.swingLen || 5) : null;
+      const extSetup = typeof detectH1FibExtension === 'function' ? detectH1FibExtension(h1ForExt, state.cfg?.swingLen || 5, state.sym) : null;
       if (extSetup) {
         const nearestIdxByTime = (targetT) => {
           let bestI = 0, bestD = Infinity;
@@ -5838,7 +5838,7 @@
     return null;
   }
 
-  function detectH1FibExtension(h1Arr, swingLen = 5) {
+  function detectH1FibExtension(h1Arr, swingLen = 5, sym = '') {
     const L = Math.max(2, Math.min(20, (swingLen || 5) | 0));
     if (!h1Arr || h1Arr.length < Math.max(20, L * 3)) return null;
     const pivs = _getSmcTaggedPivots(h1Arr, L);
@@ -5871,6 +5871,29 @@
       };
     };
 
+    // BTC: chỉ chuyển sang setup mới khi sau đỉnh/đáy (HH/LL) trước đó đã tạo đủ ĐÁY + ĐỈNH xác nhận; chưa đủ thì GIỮ setup hiện tại
+    if (sym === 'BTCUSDT') {
+      const confirmedPivs = pivs.filter(p => (p.idx + L) < h1Arr.length);
+      if (confirmedPivs.length < 3) return null;
+      let heldObj = null;
+      let lastEndIdx = -1;
+      for (let i = 2; i < confirmedPivs.length; i++) {
+        const cand = _pickSmc3PointAt(confirmedPivs, i, true);
+        if (!cand) continue;
+        if (lastEndIdx >= 0) {
+          const afterPivs = confirmedPivs.filter(p => p.idx > lastEndIdx);
+          const hasConfirmedLow = afterPivs.some(p => p.kind === 'L');
+          const hasConfirmedHigh = afterPivs.some(p => p.kind === 'H');
+          if (!hasConfirmedLow || !hasConfirmedHigh || cand.B.idx <= lastEndIdx || cand.C.idx <= lastEndIdx) {
+            continue; // Giữ nguyên setup hiện tại
+          }
+        }
+        heldObj = buildExtObj(cand);
+        lastEndIdx = cand.C.idx;
+      }
+      return heldObj;
+    }
+
     // 1. Ưu tiên tuyệt đối bộ 3 điểm chuẩn LH–LL–LH hoặc HL–HH–HL ở cuối biểu đồ
     for (let i = pivs.length - 1; i >= Math.max(2, pivs.length - 4); i--) {
       const strictPick = _pickSmc3PointAt(pivs, i, false);
@@ -5887,11 +5910,11 @@
     if (h1.length < Math.max(25, swingLen * 3) || m15.length < 30) return [];
     const dec = symMeta(sym).dec || 2;
     const atr1h = calcATR(h1, 14);
-    const rsi1h = calcRSI(h1, 14);
-    const ema14h1 = calcEMA(h1, 14);
     const atr15 = calcATR(m15, 14);
     const pivs = _getSmcTaggedPivots(h1, swingLen);
     if (pivs.length < 3) return [];
+    const confirmedPivs = pivs.filter(p => (p.idx + swingLen) < h1.length);
+    if (confirmedPivs.length < 3) return [];
     const st15 = typeof detectStructure === 'function' ? detectStructure(m15, 5) : { events: [] };
     const structByBar = new Map();
     for (const e of (st15.events || [])) {
@@ -5899,13 +5922,40 @@
       structByBar.get(e.breakIdx).push(e);
     }
 
+    const findH1IdxAt = (ts) => {
+      let res = -1;
+      for (let k = h1.length - 1; k >= 0; k--) {
+        if (h1[k].t <= ts) { res = k; break; }
+      }
+      return res;
+    };
+
     const out = [];
-    const usedCTs = new Set();
-    for (let cPos = 2; cPos < pivs.length; cPos++) {
-      const pick = _pickSmc3PointAt(pivs, cPos, true);
+    const usedWaveKeys = new Set();
+    let activeTradeOpen = false;
+    let lastWaveEndH1Idx = -1;
+    let lastExitM15Idx = -1;
+    let heldPending = null;
+
+    for (let cPos = 2; cPos < confirmedPivs.length; cPos++) {
+      // Quy tắc 1: BTC chỉ có DUY NHẤT 1 lệnh đang mở tại một thời điểm — giữ setup hiện tại nếu chưa đóng
+      if (activeTradeOpen) break;
+
+      const pick = _pickSmc3PointAt(confirmedPivs, cPos, true);
       if (!pick) continue;
       const { side, pattern, A, B, C } = pick;
-      if (usedCTs.has(C.t)) continue;
+      const waveKey = `${B.t}_${C.t}`;
+      if (usedWaveKeys.has(waveKey)) continue;
+
+      // Quy tắc 2 & 3: Sóng cũ đã đạt / vừa tạo HH hoặc LL -> bắt buộc chờ ĐÁY (L) + ĐỈNH (H) xác nhận phía sau rồi mới chuẩn bị setup tiếp
+      if (lastWaveEndH1Idx >= 0) {
+        const afterPivs = confirmedPivs.filter(p => p.idx > lastWaveEndH1Idx);
+        const hasNewLow = afterPivs.some(p => p.kind === 'L');
+        const hasNewHigh = afterPivs.some(p => p.kind === 'H');
+        if (!hasNewLow || !hasNewHigh || B.idx <= lastWaveEndH1Idx || C.idx <= lastWaveEndH1Idx) {
+          continue; // Chưa đủ điều kiện sóng mới -> giữ setup hiện tại
+        }
+      }
 
       const isLong = side === 'long';
       const leg = Math.abs(B.price - A.price);
@@ -5920,15 +5970,14 @@
 
       const confIdx = C.idx + swingLen;
       if (confIdx >= h1.length) continue;
-      // BTC bỏ lọc H1 EMA14 + RSI 50 (chỉ giữ cấu trúc H1 Fib Extension; XAU vẫn giữ nguyên)
-      const _rsiTag = `BTC OB+Ext`;
+      const _rsiTag = `BTC Fib Lock`;
 
       let mC = -1, mConf = -1;
       for (let k = 0; k < m15.length; k++) {
         if (mC === -1 && m15[k].t >= C.t) mC = k;
         if (mConf === -1 && m15[k].t >= h1[confIdx].t) { mConf = k; break; }
       }
-      if (mC < 0 || mConf < 0) continue;
+      if (mC < 0 || mConf < 0 || mConf <= lastExitM15Idx) continue;
 
       let activeOb = null;
       let entry = null, entryIdx = -1, entryTag = '';
@@ -5946,7 +5995,7 @@
             activeOb = { top: prev.h, bot: prev.l, mid: (prev.h + prev.l) / 2, bornIdx: k };
           }
         }
-        if (!activeOb || k <= activeOb.bornIdx || k < mConf) continue;
+        if (!activeOb || k <= activeOb.bornIdx || k < mConf || k <= lastExitM15Idx) continue;
 
         // Hủy OB nếu đóng nến phá thủng ngược hướng
         if (isLong && cur.c < activeOb.bot) { activeOb = null; continue; }
@@ -5971,7 +6020,6 @@
           }
         }
         if (candEntry != null) {
-          // Bắt buộc hình học hợp lệ SL < Entry < TP1 (Long) hoặc TP1 < Entry < SL (Short)
           const validGeom = isLong ? (candEntry > sl && candEntry < tp1) : (candEntry < sl && candEntry > tp1);
           if (!validGeom) continue;
           entry = +candEntry.toFixed(dec);
@@ -5982,12 +6030,13 @@
       }
 
       if (entry == null) {
-        if (cPos === pivs.length - 1 && activeOb) {
+        // Giữ setup chờ hợp lệ gần nhất cho tới khi có setup mới đủ điều kiện
+        if (activeOb) {
           const pEntry = +(isLong ? activeOb.top : activeOb.bot).toFixed(dec);
           const validP = isLong ? (pEntry > sl && pEntry < tp1) : (pEntry < sl && pEntry > tp1);
           if (validP) {
             const risk = Math.max(1e-6, Math.abs(pEntry - sl));
-            out.push({
+            heldPending = {
               id: `fibext_${sym}_${C.t}`,
               sym, tf: '15m', setup: 'fib_ext', atrTf: '1h',
               side, entry: pEntry, sl, tp1, tp2, tp3,
@@ -6003,11 +6052,10 @@
               status: 'pending',
               session: getSessionNameUtc7(h1[confIdx].t),
               grade: (pattern === 'LH–LL–LH' || pattern === 'HL–HH–HL') ? 'A+' : 'A',
-              time: h1[confIdx].t, closeTime: null, closePrice: null, closeReason: 'Chờ M15 Swing OB / MSS',
+              time: h1[confIdx].t, closeTime: null, closePrice: null, closeReason: 'Giữ setup · Chờ M15 Swing OB / MSS',
               priceDelta: null,
               source: 'Binance BTCUSDT'
-            });
-            usedCTs.add(C.t);
+            };
           }
         }
         continue;
@@ -6016,20 +6064,21 @@
       const risk = Math.max(1e-6, Math.abs(entry - sl));
       let status = 'open', closeTime = null, closePrice = null, closeReason = 'Đang mở';
       let hitTp1 = false, hitTp2 = false, hitTp3 = false;
+      let exitM15Idx = -1;
       for (let j = entryIdx + 1; j < Math.min(m15.length, entryIdx + 384); j++) {
         const bar = m15[j];
         if (isLong) {
-          if (!hitTp1 && bar.l <= sl) { status = 'loss'; closePrice = sl; closeTime = bar.t; closeReason = 'Chạm SL (dưới A)'; break; }
-          if (!hitTp1 && bar.h >= tp1) { status = 'win'; hitTp1 = true; closePrice = tp1; closeTime = bar.t; closeReason = 'Chạm TP1 (Ext 1.272)'; }
+          if (!hitTp1 && bar.l <= sl) { status = 'loss'; closePrice = sl; closeTime = bar.t; closeReason = 'Chạm SL (dưới A)'; exitM15Idx = j; break; }
+          if (!hitTp1 && bar.h >= tp1) { status = 'win'; hitTp1 = true; closePrice = tp1; closeTime = bar.t; closeReason = 'Chạm TP1 (Ext 1.272)'; exitM15Idx = j; }
           if (hitTp1 && !hitTp2 && bar.h >= tp2) hitTp2 = true;
-          if (hitTp2 && !hitTp3 && bar.h >= tp3) { hitTp3 = true; break; }
-          if (hitTp1 && bar.l <= sl) break;
+          if (hitTp2 && !hitTp3 && bar.h >= tp3) { hitTp3 = true; exitM15Idx = j; break; }
+          if (hitTp1 && bar.l <= sl) { exitM15Idx = j; break; }
         } else {
-          if (!hitTp1 && bar.h >= sl) { status = 'loss'; closePrice = sl; closeTime = bar.t; closeReason = 'Chạm SL (trên A)'; break; }
-          if (!hitTp1 && bar.l <= tp1) { status = 'win'; hitTp1 = true; closePrice = tp1; closeTime = bar.t; closeReason = 'Chạm TP1 (Ext 1.272)'; }
+          if (!hitTp1 && bar.h >= sl) { status = 'loss'; closePrice = sl; closeTime = bar.t; closeReason = 'Chạm SL (trên A)'; exitM15Idx = j; break; }
+          if (!hitTp1 && bar.l <= tp1) { status = 'win'; hitTp1 = true; closePrice = tp1; closeTime = bar.t; closeReason = 'Chạm TP1 (Ext 1.272)'; exitM15Idx = j; }
           if (hitTp1 && !hitTp2 && bar.l <= tp2) hitTp2 = true;
-          if (hitTp2 && !hitTp3 && bar.l <= tp3) { hitTp3 = true; break; }
-          if (hitTp1 && bar.h >= sl) break;
+          if (hitTp2 && !hitTp3 && bar.l <= tp3) { hitTp3 = true; exitM15Idx = j; break; }
+          if (hitTp1 && bar.h >= sl) { exitM15Idx = j; break; }
         }
       }
       const priceDelta = closePrice != null ? +(isLong ? (closePrice - entry) : (entry - closePrice)).toFixed(dec) : null;
@@ -6054,7 +6103,21 @@
         priceDelta,
         source: 'Binance BTCUSDT'
       });
-      usedCTs.add(C.t);
+      usedWaveKeys.add(waveKey);
+      heldPending = null;
+
+      if (status === 'open') {
+        activeTradeOpen = true;
+      } else {
+        // Sóng cũ đã kết thúc: khóa tại max(C.idx, nến H1 lúc đóng lệnh) -> chờ tạo đủ ĐÁY + ĐỈNH xác nhận mới sau mốc này
+        const exitH1 = closeTime ? findH1IdxAt(closeTime) : C.idx;
+        lastWaveEndH1Idx = Math.max(C.idx, exitH1);
+        lastExitM15Idx = Math.max(lastExitM15Idx, exitM15Idx >= 0 ? exitM15Idx : entryIdx);
+      }
+    }
+
+    if (!activeTradeOpen && heldPending) {
+      out.push(heldPending);
     }
     return out.sort((a, b) => (b.time || 0) - (a.time || 0)).slice(0, limit);
   }
@@ -6260,6 +6323,7 @@
   }
 
   function buildIntradaySignalsForSym(sym, limit = 100) {
+    if (sym === 'BTCUSDT') return []; // BTC chỉ dùng DUY NHẤT tín hiệu Fibonacci
     if (sym === 'PAXGUSDT' && !isXauSourceUnified()) return [];
     // V5.7: Bỏ H1/M5 (đang âm). Chỉ giữ H4/M15 (XAU & BTC) + 1H PK kép RSI/MACD (riêng XAUUSD: WR 72.7%, PF 3.64)
     const h4 = buildRecentSignalHistoryForSym(sym, 100, 'h4').filter(x => x.status !== 'expired');
@@ -6302,7 +6366,10 @@
     // Compute Winrate individually for each symbol tab
     $$('.sh-setup-btn').forEach(b => b.classList.toggle('active', b.dataset.shsetup === state.shSetup));
     const calcWr = (symId) => {
-      const list = (state.shSetup === 'intraday' ? buildIntradaySignalsForSym(symId, 100) : (state.shSetup === 'h1_div' ? buildH1DivSignalsForSym(symId, 100) : (state.shSetup === 'smc_m15' ? buildSmcM15SignalsForSym(symId, 100) : (state.shSetup === 'fib_ext' ? buildFibExtSignalsForSym(symId, 100) : buildRecentSignalHistoryForSym(symId, 100, state.shSetup))))).filter(x => isSignalPriceSane(x));
+      const raw = symId === 'BTCUSDT'
+        ? (state.shSetup === 'fib_ext' ? buildFibExtSignalsForSym(symId, 100) : [])
+        : (state.shSetup === 'intraday' ? buildIntradaySignalsForSym(symId, 100) : (state.shSetup === 'h1_div' ? buildH1DivSignalsForSym(symId, 100) : (state.shSetup === 'smc_m15' ? buildSmcM15SignalsForSym(symId, 100) : (state.shSetup === 'fib_ext' ? buildFibExtSignalsForSym(symId, 100) : buildRecentSignalHistoryForSym(symId, 100, state.shSetup)))));
+      const list = raw.filter(x => isSignalPriceSane(x));
       const w = list.filter(x => x.status === 'win').length;
       const l = list.filter(x => x.status === 'loss').length;
       const cl = w + l;
@@ -6632,6 +6699,10 @@
       }
     }
     openList.sort((a, b) => (a.status === 'pending' ? 1 : 0) - (b.status === 'pending' ? 1 : 0) || (b.openTime || 0) - (a.openTime || 0));
+    if (sym === 'BTCUSDT' && openList.length > 1) {
+      const firstOpen = openList.find(x => x.status !== 'pending');
+      openList.splice(0, openList.length, firstOpen || openList[0]);
+    }
     botObj.balance = +bal.toFixed(2);
     botObj.hist = hist;
     botObj.openList = openList;
@@ -7509,13 +7580,18 @@
     const perSym = [];
     let combined = [];
     for (const s of SYMBOLS) {
-      let arrS = state.ptAllSetup === 'intraday'
-        ? buildIntradaySignalsForSym(s.id, 100)
-        : (state.ptAllSetup === 'h1_div'
-            ? buildH1DivSignalsForSym(s.id, 100)
-            : (state.ptAllSetup === 'smc_m15' ? buildSmcM15SignalsForSym(s.id, 100) : (state.ptAllSetup === 'fib_ext' ? buildFibExtSignalsForSym(s.id, 100) : [])));
-      if (state.ptAllSetup !== 'intraday' && state.ptAllSetup !== 'h1_div' && state.ptAllSetup !== 'smc_m15' && state.ptAllSetup !== 'fib_ext') {
-        for (const stp of setups) arrS = arrS.concat(buildRecentSignalHistoryForSym(s.id, 100, stp));
+      let arrS = [];
+      if (s.id === 'BTCUSDT') {
+        arrS = (state.ptAllSetup === 'fib_ext' || state.ptAllSetup === 'all') ? buildFibExtSignalsForSym(s.id, 100) : [];
+      } else {
+        arrS = state.ptAllSetup === 'intraday'
+          ? buildIntradaySignalsForSym(s.id, 100)
+          : (state.ptAllSetup === 'h1_div'
+              ? buildH1DivSignalsForSym(s.id, 100)
+              : (state.ptAllSetup === 'smc_m15' ? buildSmcM15SignalsForSym(s.id, 100) : (state.ptAllSetup === 'fib_ext' ? buildFibExtSignalsForSym(s.id, 100) : [])));
+        if (state.ptAllSetup !== 'intraday' && state.ptAllSetup !== 'h1_div' && state.ptAllSetup !== 'smc_m15' && state.ptAllSetup !== 'fib_ext') {
+          for (const stp of setups) arrS = arrS.concat(buildRecentSignalHistoryForSym(s.id, 100, stp));
+        }
       }
       const w = arrS.filter(x => x.status === 'win').length;
       const l = arrS.filter(x => x.status === 'loss').length;
@@ -7562,9 +7638,16 @@
     const seenBotKey = new Set();
     for (const bSym of ['PAXGUSDT', 'BTCUSDT']) {
       const bList = Array.isArray(state.autoPaper[bSym]?.openList) ? state.autoPaper[bSym].openList : (state.autoPaper[bSym]?.open ? [state.autoPaper[bSym].open] : []);
-      const iList = (buildIntradaySignalsForSym(bSym, 50) || []).filter(x => x.status === 'open' || x.status === 'pending');
+      const iList = bSym === 'BTCUSDT' ? [] : (buildIntradaySignalsForSym(bSym, 50) || []).filter(x => x.status === 'open' || x.status === 'pending');
       const fList = (typeof buildFibExtSignalsForSym === 'function' ? buildFibExtSignalsForSym(bSym, 50) : []).filter(x => x.status === 'open' || x.status === 'pending');
-      for (const s of [...bList, ...iList, ...fList]) {
+      let rawSymList = [...bList, ...iList, ...fList];
+      if (bSym === 'BTCUSDT') {
+        rawSymList = rawSymList.filter(x => x.setup === 'fib_ext' || x.srcSetupLbl === 'Fibonacci');
+        const btcOpen = rawSymList.find(x => x.status === 'open');
+        const btcPend = rawSymList.find(x => x.status === 'pending');
+        rawSymList = btcOpen ? [btcOpen] : (btcPend ? [btcPend] : []);
+      }
+      for (const s of rawSymList) {
         const k = s.id || `${bSym}_${s.setup || ''}_${s.side}_${s.time || s.openTime || 0}`;
         if (seenBotKey.has(k)) continue;
         seenBotKey.add(k);
@@ -8746,11 +8829,12 @@
       const label = meta.label;
       const contract = meta.contract || 1;
       const qty = BOT_FIXED_LOT * contract;
-      const optList = (buildIntradaySignalsForSym(sym, 60) || []).filter(x => isSignalPriceSane(x));
+      const optList = sym === 'BTCUSDT' ? [] : (buildIntradaySignalsForSym(sym, 60) || []).filter(x => isSignalPriceSane(x));
       const fibList = (typeof buildFibExtSignalsForSym === 'function' ? buildFibExtSignalsForSym(sym, 50) : []).filter(x => isSignalPriceSane(x));
       const combined = [...optList, ...fibList];
 
-      const allOpen = combined.filter(x => x.status === 'open');
+      const rawOpen = combined.filter(x => x.status === 'open');
+      const allOpen = sym === 'BTCUSDT' ? rawOpen.slice(0, 1) : rawOpen;
       const pendSym = combined.filter(x => x.status === 'pending').map(p => ({ ...p, _label: label }));
       allPending.push(...pendSym);
 
