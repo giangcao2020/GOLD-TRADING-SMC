@@ -5959,7 +5959,21 @@
         lockCIdx = cand.C.idx;
         lockSl = obj.sl;
         lockSide = cand.side;
-        holdUntilIdx = cConf + 10;
+        // V110: Nếu đã tạo HH (BUY) / LL (SELL) sau C, giữ sóng cũ cho tới khi đủ 2 swing H1 xác nhận sau HH/LL đó
+        const wantTag = cand.side === 'long' ? 'HH' : 'LL';
+        let extPos = -1;
+        for (let p = i + 1; p < confirmedPivs.length; p++) {
+          if (confirmedPivs[p].tag === wantTag) { extPos = p; break; }
+        }
+        if (extPos >= 0) {
+          if (confirmedPivs.length - 1 < extPos + 2) {
+            holdUntilIdx = h1Arr.length + 10; // Giữ Fibo cũ cho đến khi đủ 2 swing sau HH/LL
+          } else {
+            holdUntilIdx = confirmedPivs[extPos + 2].idx + L;
+          }
+        } else {
+          holdUntilIdx = cConf + 10;
+        }
       }
       return heldObj;
     }
@@ -6003,6 +6017,8 @@
     const out = [];
     const usedWaveKeys = new Set();
     let holdUntilH1 = -1;
+    let lockUntilCpos = -1; // V110: sau khi đạt TP3 / tạo HH(LL), phải chờ thêm 2 swing H1 xác nhận nữa
+    let waitingExtKind = null; // 'HH' hoặc 'LL' nếu TP3 đã đạt nhưng chưa confirm pivot
     let heldPending = null;
 
     for (let cPos = 2; cPos < confirmedPivs.length; cPos++) {
@@ -6024,6 +6040,8 @@
 
       const confIdx = C.idx + swingLen;
       if (confIdx >= h1.length) continue;
+      if (waitingExtKind != null) continue;
+      if (lockUntilCpos >= 0 && cPos < lockUntilCpos) continue;
       if (holdUntilH1 >= 0 && confIdx <= holdUntilH1) continue;
 
       let mA = -1, mB = -1, mC = -1, mConf = -1;
@@ -6197,6 +6215,27 @@
       heldPending = null;
       const closeH1 = closeTime != null ? findH1IdxAt(closeTime) : (h1.length - 1);
       holdUntilH1 = Math.max(holdUntilH1, closeH1);
+      // V110: Nếu đã đạt TP3 (hoặc lệnh đang mở/vừa thắng), tìm pivot HH (BUY) / LL (SELL) đầu tiên sau điểm C
+      // và khóa mọi lệnh mới cho đến khi có thêm 2 swing H1 xác nhận sau HH/LL đó.
+      if (hitTp3 || status === 'win') {
+        const wantTag = isLong ? 'HH' : 'LL';
+        let extPos = -1;
+        for (let p = cPos + 1; p < confirmedPivs.length; p++) {
+          if (confirmedPivs[p].tag === wantTag) { extPos = p; break; }
+        }
+        if (extPos >= 0) {
+          lockUntilCpos = Math.max(lockUntilCpos, extPos + 3); // extPos + 2 swing sau HH/LL => swing hợp lệ kế tiếp là extPos + 3
+          const lastSwingConf = confirmedPivs[Math.min(extPos + 2, confirmedPivs.length - 1)];
+          if (confirmedPivs.length - 1 < extPos + 2) {
+            waitingExtKind = wantTag; // Chưa đủ 2 swing xác nhận sau HH/LL
+          }
+          if (lastSwingConf) {
+            holdUntilH1 = Math.max(holdUntilH1, lastSwingConf.idx + swingLen);
+          }
+        } else if (hitTp3) {
+          waitingExtKind = wantTag; // Đã chạm TP3 nhưng HH/LL chưa đủ 5 nến H1 xác nhận
+        }
+      }
     }
 
     if (!out.some(x => x.status === 'open') && heldPending) {
