@@ -34,10 +34,11 @@ function loadState() {
       tp3Sent: raw && typeof raw.tp3Sent === 'object' && raw.tp3Sent ? raw.tp3Sent : {},
       pendingMsgIds: raw && typeof raw.pendingMsgIds === 'object' && raw.pendingMsgIds ? raw.pendingMsgIds : {},
       activatedSent: raw && typeof raw.activatedSent === 'object' && raw.activatedSent ? raw.activatedSent : {},
+      chochSent: raw && typeof raw.chochSent === 'object' && raw.chochSent ? raw.chochSent : {},
       lastReportAt: Number(raw?.lastReportAt) || 0
     };
   } catch {
-    return { sent: {}, closedSent: {}, msgIds: {}, tp1Sent: {}, tp2Sent: {}, tp3Sent: {}, pendingMsgIds: {}, activatedSent: {}, lastReportAt: 0 };
+    return { sent: {}, closedSent: {}, msgIds: {}, tp1Sent: {}, tp2Sent: {}, tp3Sent: {}, pendingMsgIds: {}, activatedSent: {}, chochSent: {}, lastReportAt: 0 };
   }
 }
 
@@ -59,6 +60,7 @@ function saveState(st) {
   st.tp3Sent = trimMap(st.tp3Sent, 250);
   st.pendingMsgIds = trimMap(st.pendingMsgIds, 250);
   st.activatedSent = trimMap(st.activatedSent, 250);
+  st.chochSent = trimMap(st.chochSent, 250);
   fs.writeFileSync(STATE_FILE, JSON.stringify(st, null, 2));
 }
 
@@ -1181,8 +1183,49 @@ function _calcXauConfluence(sig, h1, h4, allSignals) {
   if (sameDirNearby) { score += 5; factors.push('Đồng thuận đa setup'); }
 
   const pct = Math.max(35, Math.min(92, Math.round(score)));
+  const grade = pct >= 82 ? 'A+' : (pct >= 75 ? 'A' : (pct >= 65 ? 'B' : 'C'));
   const tier = pct >= 75 ? 'Mạnh' : (pct >= 60 ? 'Khá' : 'Trung bình');
-  return { pct, tier, text: `${pct}% (${tier}${factors.length ? ' · ' + factors.join(', ') : ''})` };
+  return { pct, grade, tier, text: `${pct}% · Hạng ${grade} (${tier}${factors.length ? ' · ' + factors.join(', ') : ''})` };
+}
+
+function _detectLatestChochTw(arr, swingLen = 5) {
+  if (!Array.isArray(arr) || arr.length < Math.max(25, swingLen * 3)) return null;
+  const L = Math.max(2, Math.min(20, swingLen | 0));
+  const highs = [], lows = [];
+  for (let i = L; i < arr.length - L; i++) {
+    let isH = true, isL = true;
+    for (let j = i - L; j <= i + L; j++) {
+      if (j === i) continue;
+      if (arr[j].h >= arr[i].h) isH = false;
+      if (arr[j].l <= arr[i].l) isL = false;
+      if (!isH && !isL) break;
+    }
+    if (isH) highs.push({ idx: i, price: arr[i].h, kind: 'H', confirmIdx: i + L });
+    if (isL) lows.push({ idx: i, price: arr[i].l, kind: 'L', confirmIdx: i + L });
+  }
+  const allPiv = [...highs, ...lows].sort((a, b) => a.idx - b.idx);
+  let bias = 'flat', activeH = null, activeL = null, pCursor = 0, lastChoch = null;
+  for (let i = L * 2; i < arr.length; i++) {
+    while (pCursor < allPiv.length && allPiv[pCursor].confirmIdx <= i) {
+      const p = allPiv[pCursor++];
+      if (p.kind === 'H') activeH = { ...p, broken: false };
+      else activeL = { ...p, broken: false };
+    }
+    const c = arr[i];
+    if (activeH && !activeH.broken && c.c > activeH.price) {
+      if (bias === 'dn') lastChoch = { dir: 'up', price: activeH.price, t: c.t, idx: i };
+      activeH.broken = true;
+      bias = 'up';
+    }
+    if (activeL && !activeL.broken && c.c < activeL.price) {
+      if (bias === 'up') lastChoch = { dir: 'dn', price: activeL.price, t: c.t, idx: i };
+      activeL.broken = true;
+      bias = 'dn';
+    }
+  }
+  // Chỉ báo nếu CHoCH mới xảy ra trong 3 nến gần nhất
+  if (lastChoch && (arr.length - 1 - lastChoch.idx) <= 3) return lastChoch;
+  return null;
 }
 
 async function main() {
@@ -1218,6 +1261,9 @@ async function main() {
     if (st.pendingMsgIds[p.id]) continue;
     const prob = _calcXauConfluence(p, gold.h1, gold.h4, allSignals);
     if (prob.text.includes('Ngược H4')) continue;
+    // V127: Chỉ gửi ngay tín hiệu A+, A, hoặc B có xác suất >= 70%
+    const passGrade = (prob.grade === 'A+' || prob.grade === 'A' || (prob.grade === 'B' && prob.pct >= 70));
+    if (!passGrade) continue;
     const msg = [
       `<b>⏳ LỆNH ĐANG CHỜ (Lệnh Mới) · XAUUSD</b> [${tagLbl(p.setupTag)}] <i>(Twelve Data)</i>`,
       `${sideLbl(p.side)} · ${fmtVn(p.time)}`,
@@ -1245,6 +1291,9 @@ async function main() {
       const replyId = typeof st.pendingMsgIds[o.id] === 'number' ? st.pendingMsgIds[o.id] : null;
       const prob = _calcXauConfluence(o, gold.h1, gold.h4, allSignals);
       if (prob.text.includes('Ngược H4')) continue;
+      // V127: Chỉ gửi ngay tín hiệu A+, A, hoặc B có xác suất >= 70%
+      const passGrade = (prob.grade === 'A+' || prob.grade === 'A' || (prob.grade === 'B' && prob.pct >= 70));
+      if (!passGrade) continue;
       const msg = [
         `<b>✅ ĐÃ KHỚP LỆNH · XAUUSD</b> [${tagLbl(o.setupTag)}] <i>(Twelve Data)</i>`,
         `${sideLbl(o.side)} · ${fmtVn(o.time)}`,
@@ -1267,6 +1316,9 @@ async function main() {
     if ((isOpen || isToday) && !st.sent[o.id]) {
       const prob = _calcXauConfluence(o, gold.h1, gold.h4, allSignals);
       if (prob.text.includes('Ngược H4')) continue;
+      // V127: Chỉ gửi ngay tín hiệu A+, A, hoặc B có xác suất >= 70%
+      const passGrade = (prob.grade === 'A+' || prob.grade === 'A' || (prob.grade === 'B' && prob.pct >= 70));
+      if (!passGrade) continue;
       const msg = [
         `<b>📌 LỆNH MỞ (Lệnh Mới) · XAUUSD</b> [${tagLbl(o.setupTag)}] <i>(Twelve Data)</i>`,
         `${sideLbl(o.side)} · ${fmtVn(o.time)}`,
@@ -1314,9 +1366,47 @@ async function main() {
     }
   }
 
+  // 3b. Cảnh báo ngay khi có CHoCH đảo chiều mới trên M15 hoặc H1 (Twelve Data)
+  for (const [tfLbl, arr] of [['M15', gold.m15], ['H1', gold.h1]]) {
+    const ch = _detectLatestChochTw(arr, 5);
+    if (!ch) continue;
+    const key = `choch_${tfLbl}_${ch.dir}_${ch.t}`;
+    if (st.chochSent[key]) continue;
+    const dirTxt = ch.dir === 'up' ? '🟢 TĂNG (Bullish CHoCH)' : '🔴 GIẢM (Bearish CHoCH)';
+    const msg = [
+      `<b>⚠️ CHoCH ĐẢO CHIỀU · XAUUSD [${tfLbl}]</b> <i>(Twelve Data)</i>`,
+      `Hướng: <b>${dirTxt}</b>`,
+      `Phá mức swing: <code>${Number(ch.price).toFixed(2)}</code> · ${fmtVn(ch.t)}`,
+      `<i>Cảnh báo kiểm tra lệnh đang mở / chốt lãi bảo vệ lợi nhuận</i>`
+    ].join('\n');
+    const mid = await sendTelegram(msg);
+    if (mid) { st.chochSent[key] = now; sentAnything = true; }
+  }
+
+  // 3c. Gửi ngay tin riêng khi có lệnh vừa ĐÓNG / CHỐT LÃI / CẮT LỖ (reply vào lệnh gốc nếu có)
+  const closedTodayAll = allSignals.filter(s => (s.status === 'win' || s.status === 'loss') && vnDayKey(s.closeTime || s.time) === todayKey);
+  const _hadNewClosedBefore3c = closedTodayAll.some(s => !st.closedSent[s.id]);
+  for (const cl of closedTodayAll) {
+    if (st.closedSent[cl.id]) continue;
+    const isWin = cl.status === 'win';
+    const replyId = typeof st.msgIds[cl.id] === 'number' ? st.msgIds[cl.id] : null;
+    const title = isWin ? '<b>💰 CHỐT LÃI (WIN)</b>' : '<b>🛑 ĐÓNG LỆNH / CẮT LỖ (LOSS)</b>';
+    const deltaStr = cl.priceDelta != null ? `${cl.priceDelta >= 0 ? '+' : ''}${cl.priceDelta}` : '—';
+    const msg = [
+      `${title} · XAUUSD [${tagLbl(cl.setupTag)}]`,
+      `${sideLbl(cl.side)} · Entry <code>${cl.entry}</code> → Đóng <code>${cl.closePrice ?? '—'}</code>`,
+      `Lý do: <i>${cl.closeReason || (isWin ? 'Chốt lãi' : 'Cắt lỗ')}</i> · Biên độ: <b>${deltaStr} giá</b>`
+    ].join('\n');
+    const mid = await sendTelegram(msg, replyId);
+    if (mid) {
+      st.closedSent[cl.id] = now;
+      sentAnything = true;
+    }
+  }
+
   // 4. Tổng kết cuối kỳ / khi có lệnh đóng mới / khi chạy thủ công
   const closedToday = allSignals.filter(s => (s.status === 'win' || s.status === 'loss') && vnDayKey(s.closeTime || s.time) === todayKey);
-  const hasNewClosed = closedToday.some(s => !st.closedSent[s.id]);
+  const hasNewClosed = _hadNewClosedBefore3c || closedToday.some(s => !st.closedSent[s.id]);
   const isManual = EVENT_NAME === 'workflow_dispatch';
   const dueReport = (now - (st.lastReportAt || 0)) >= (REPORT_INTERVAL_MS - 60 * 1000);
 
