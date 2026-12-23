@@ -5926,24 +5926,40 @@
       };
     };
 
-    // BTC: Giữ setup trong 10 nến H1 kể từ khi C được xác nhận (confIdx = C.idx + L)
+    // BTC: Khóa sóng Fibo (holdUntilIdx) — giữ sóng cũ cho đến khi đóng qua SL, hết 10 nến H1 sau C hoặc có 2 swing mới sau breakout
     if (sym === 'BTCUSDT') {
       const ema50 = calcEMA(h1Arr, 50);
       const confirmedPivs = pivs.filter(p => (p.idx + L) < h1Arr.length);
       if (confirmedPivs.length < 3) return null;
       let heldObj = null;
       let holdUntilIdx = -1;
+      let lockCIdx = -1;
+      let lockSl = null;
+      let lockSide = null;
       for (let i = 2; i < confirmedPivs.length; i++) {
         const cand = _pickSmc3PointAt(confirmedPivs, i, true);
         if (!cand) continue;
         const cConf = cand.C.idx + L;
         if (cConf >= h1Arr.length) continue;
+        if (heldObj && holdUntilIdx >= 0) {
+          let broken = false;
+          for (let h = Math.max(lockCIdx + 1, 0); h <= cConf; h++) {
+            if (lockSide === 'long' ? (h1Arr[h].c <= lockSl) : (h1Arr[h].c >= lockSl)) { broken = true; break; }
+          }
+          if (!broken && cConf <= holdUntilIdx) continue;
+        }
         // Lọc xu hướng H1 EMA50 (2 chiều)
         if (ema50[cConf] != null) {
           const ok = cand.side === 'long' ? (h1Arr[cConf].c > ema50[cConf]) : (h1Arr[cConf].c < ema50[cConf]);
           if (!ok) continue;
         }
-        heldObj = buildExtObj(cand);
+        const obj = buildExtObj(cand);
+        if (!obj) continue;
+        heldObj = obj;
+        lockCIdx = cand.C.idx;
+        lockSl = obj.sl;
+        lockSide = cand.side;
+        holdUntilIdx = cConf + 10;
       }
       return heldObj;
     }
@@ -6008,6 +6024,7 @@
 
       const confIdx = C.idx + swingLen;
       if (confIdx >= h1.length) continue;
+      if (holdUntilH1 >= 0 && confIdx <= holdUntilH1) continue;
 
       let mB = -1, mC = -1, mConf = -1;
       for (let k = 0; k < m15.length; k++) {
@@ -6017,22 +6034,43 @@
       }
       if (mC < 0 || mConf < 0) continue;
 
-      // Dò OB M15 mới nhất từ điểm B của sóng (không bỏ sót OB ngay trước C) và quét entry 48H (= 192 nến M15) sau khi C xác nhận
+      // Dò OB M15 (lấy nến ngược chiều gần nhất trong 1-3 nến trước xung lực >= 0.9 ATR15)
+      // + Flip trước OB (đỉnh/đáy nhỏ trong 2-5 nến trước OB, giới hạn <= 1.0 ATR15 từ biên OB)
       let activeOb = null;
       let entry = null, entryIdx = -1, entryTag = '';
-      const scanStart = Math.max(3, mB >= 0 ? mB : (mC + 1));
+      const scanStart = Math.max(5, mB >= 0 ? mB : (mC + 1));
       const scanEnd = Math.min(m15.length, mConf + 192);
       for (let k = scanStart; k < scanEnd; k++) {
-        const prev = m15[k - 1], cur = m15[k];
+        const cur = m15[k];
         const atr = atr15[k] || (cur.c * 0.004);
         if ((isLong && cur.l <= sl) || (!isLong && cur.h >= sl)) break;
 
-        // Phát hiện Swing OB M15 gần nhất (xung lực >= 0.9 ATR15, không look-ahead)
         if (Math.abs(cur.c - cur.o) >= atr * 0.9) {
-          if (isLong && prev.c < prev.o && cur.c > cur.o && cur.c > prev.h) {
-            activeOb = { top: prev.h, bot: prev.l, mid: (prev.h + prev.l) / 2, bornIdx: k };
-          } else if (!isLong && prev.c > prev.o && cur.c < cur.o && cur.c < prev.l) {
-            activeOb = { top: prev.h, bot: prev.l, mid: (prev.h + prev.l) / 2, bornIdx: k };
+          let obIdx = -1;
+          if (isLong && cur.c > cur.o) {
+            for (let b = k - 1; b >= Math.max(2, k - 3); b--) {
+              if (m15[b].c < m15[b].o) { obIdx = b; break; }
+            }
+          } else if (!isLong && cur.c < cur.o) {
+            for (let b = k - 1; b >= Math.max(2, k - 3); b--) {
+              if (m15[b].c > m15[b].o) { obIdx = b; break; }
+            }
+          }
+          if (obIdx >= 0) {
+            const ob = m15[obIdx];
+            const broke = isLong ? (cur.c > ob.h) : (cur.c < ob.l);
+            if (broke) {
+              let flip = null;
+              for (let f = obIdx - 1; f >= Math.max(0, obIdx - 5); f--) {
+                const v = isLong ? m15[f].h : m15[f].l;
+                if (flip == null || (isLong ? v > flip : v < flip)) flip = v;
+              }
+              if (flip != null) {
+                if (isLong) flip = Math.min(flip, ob.h + atr * 1.0);
+                else flip = Math.max(flip, ob.l - atr * 1.0);
+              }
+              activeOb = { top: ob.h, bot: ob.l, mid: (ob.h + ob.l) / 2, bornIdx: k, flip };
+            }
           }
         }
         if (!activeOb || k <= activeOb.bornIdx || k < mConf) continue;
@@ -6048,8 +6086,13 @@
           if (isLong && candEntry < activeOb.bot) candEntry = activeOb.mid;
           if (!isLong && candEntry > activeOb.top) candEntry = activeOb.mid;
           candTag = 'M15 OB Retest';
+        } else if (activeOb.flip != null) {
+          const hitFlip = isLong ? (cur.l <= activeOb.flip && cur.c >= activeOb.bot) : (cur.h >= activeOb.flip && cur.c <= activeOb.top);
+          if (hitFlip) {
+            candEntry = isLong ? Math.min(cur.o, activeOb.flip) : Math.max(cur.o, activeOb.flip);
+            candTag = 'Flip trước OB';
+          }
         } else if (distToOb <= atr * 0.35) {
-          // Giá gần chạm sát biên OB M15 -> vào trực tiếp tại giá đóng cửa (không cần đợi MSS trùng nến)
           candEntry = cur.c;
           candTag = 'Gần sát biên OB';
         }
@@ -6155,6 +6198,8 @@
       });
       usedWaveKeys.add(waveKey);
       heldPending = null;
+      const closeH1 = closeTime != null ? findH1IdxAt(closeTime) : (h1.length - 1);
+      holdUntilH1 = Math.max(holdUntilH1, closeH1);
     }
 
     if (!out.some(x => x.status === 'open') && heldPending) {
