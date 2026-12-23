@@ -2084,7 +2084,20 @@
     const closed = list.filter(s => s.status === 'win' || s.status === 'loss');
     const tradeWins = closed.filter(s => s.status === 'win').length;
     const tradeLosses = closed.filter(s => s.status === 'loss').length;
-    const rOf = (s) => s.status === 'win' ? Number(s.rr || 1.3) : (s.status === 'loss' ? -1.0 : 0);
+    // V8.3: Tách planned_RR (RR mục tiêu) vs realized_R (mô hình chốt từng phần 50%/30%/20% - 0.05R phí/spread)
+    const rOf = (s) => {
+      if (Number.isFinite(s.realized_R)) return s.realized_R;
+      const risk = Math.abs((s.entry ?? 0) - (s.sl ?? 0));
+      const costR = 0.05;
+      if (s.status === 'loss') return -(1.0 + costR);
+      if (s.status !== 'win') return 0;
+      const rr1 = (risk > 0 && s.tp1 != null) ? Math.abs(s.tp1 - s.entry) / risk : Number(s.rr || 1.3);
+      const rr2 = (risk > 0 && s.tp2 != null) ? Math.abs(s.tp2 - s.entry) / risk : rr1;
+      const rr3 = (risk > 0 && s.tp3 != null) ? Math.abs(s.tp3 - s.entry) / risk : rr2;
+      if (s.hitTp3) return +(0.50 * rr1 + 0.30 * rr2 + 0.20 * rr3 - costR).toFixed(3);
+      if (s.hitTp2) return +(0.50 * rr1 + 0.30 * rr2 - costR).toFixed(3);
+      return +(0.50 * rr1 - costR).toFixed(3);
+    };
 
     // Group by Setup ID
     const setupMap = new Map();
@@ -2224,16 +2237,62 @@
       if (!term && (nowTs - updatedAt) > 24 * 3600000) staleCount++;
       if (s.duplicateStatus === 'duplicate_of' || s.duplicateStatus === 'same_setup') duplicateCount++;
 
+      // V8.3: Bổ sung mốc pending_at / filled_at / expired_at & lifecycle_status
+      const isCancelled = (st === 'expired' || st === 'cancelled');
+      const pendingAt = Number.isFinite(s.pending_at) ? s.pending_at : (st === 'pending' || isCancelled ? createdAt : null);
+      const filledAt = (st === 'pending' || isCancelled) ? null : (Number.isFinite(s.filled_at) ? s.filled_at : eventAt);
+      const expiredAt = isCancelled ? (closedAt || updatedAt) : null;
+      const lifecycleStatus = st === 'pending' ? 'PENDING'
+        : (isCancelled ? 'EXPIRED/CANCELLED'
+        : (st === 'open' ? ((s.hitTp1 || s.hitTp2) ? 'PARTIAL/OPEN' : 'FILLED')
+        : (term ? 'CLOSED' : 'GENERATED')));
+
+      // V8.3: Tách planned_RR và realized_R (mô hình chốt từng phần 50/30/20 - 0.05R phí/spread)
+      const riskPts = (Number.isFinite(s.entry) && Number.isFinite(s.sl)) ? Math.abs(s.entry - s.sl) : 0;
+      const rr1 = (riskPts > 0 && Number.isFinite(s.tp1)) ? +(Math.abs(s.tp1 - s.entry) / riskPts).toFixed(2) : (Number.isFinite(s.rr) ? +Number(s.rr).toFixed(2) : null);
+      const rr2 = (riskPts > 0 && Number.isFinite(s.tp2)) ? +(Math.abs(s.tp2 - s.entry) / riskPts).toFixed(2) : null;
+      const rr3 = (riskPts > 0 && Number.isFinite(s.tp3)) ? +(Math.abs(s.tp3 - s.entry) / riskPts).toFixed(2) : null;
+      const costR = 0.05;
+      let realizedR = null;
+      if (st === 'loss') realizedR = +(-(1.0 + costR)).toFixed(2);
+      else if (st === 'win') {
+        const _r1 = rr1 ?? Number(s.rr || 1.3);
+        const _r2 = rr2 ?? _r1;
+        const _r3 = rr3 ?? _r2;
+        if (s.hitTp3) realizedR = +(0.50 * _r1 + 0.30 * _r2 + 0.20 * _r3 - costR).toFixed(2);
+        else if (s.hitTp2) realizedR = +(0.50 * _r1 + 0.30 * _r2 - costR).toFixed(2);
+        else realizedR = +(0.50 * _r1 - costR).toFixed(2);
+      } else if (st === 'be') realizedR = +(-costR).toFixed(2);
+
+      // V8.3: SL Audit (khoảng cách giá & lý do cấu trúc)
+      const slDistPts = riskPts > 0 ? +riskPts.toFixed(sym === 'BTCUSDT' ? 1 : 2) : null;
+      const slWarn = (sym !== 'BTCUSDT' && slDistPts != null)
+        ? (slDistPts > 45 ? 'SL rộng > 45 giá' : (slDistPts < 3 ? 'SL sát < 3 giá' : 'Hợp lệ'))
+        : '—';
+      const isAmbiguousBar = Boolean(s.ambiguousBar || (typeof s.closeReason === 'string' && s.closeReason.includes('AMBIGUOUS')));
+
       s.event_id = evId;
       s.created_at = createdAt;
+      s.pending_at = pendingAt;
+      s.filled_at = filledAt;
+      s.expired_at = expiredAt;
       s.event_at = eventAt;
       s.updated_at = updatedAt;
       s.closed_at = closedAt;
+      s.lifecycle_status = lifecycleStatus;
       s.duration_seconds = durationSec;
       s.data_source = dataSource;
+      s.planned_RR = { rr1, rr2, rr3 };
+      s.realized_R = realizedR;
+      s.sl_dist_pts = slDistPts;
+      s.sl_audit = slWarn;
+      s.ambiguous_bar = isAmbiguousBar;
       s.audit_log = log;
       s.loss_cause = lossCause;
     }
+
+    const ambiguousBarCount = list.filter(x => x.ambiguous_bar).length;
+    const slWarnCount = list.filter(x => x.sl_audit && x.sl_audit !== 'Hợp lệ' && x.sl_audit !== '—').length;
 
     return {
       totalRaw: list.length,
@@ -2243,6 +2302,8 @@
       unexpectedClosedAt,
       staleCount,
       lossTraceCount,
+      ambiguousBarCount,
+      slWarnCount,
       dataSource,
       checkedAt: nowTs
     };
@@ -7406,10 +7467,10 @@
         <span>AvgR: <b class="${_v81.avgR >= 0 ? 'up' : 'down'}">${_v81.avgR >= 0 ? '+' : ''}${_v81.avgR}R</b> · DD: <b class="down">-${_v81.maxDrawdownR}R</b></span>
       </div>
       <div style="display:flex;flex-wrap:wrap;gap:6px;margin:0 0 5px;padding:4px 7px;border-radius:6px;background:var(--bg-2);border:1px dashed var(--border);font-size:9px;color:var(--text-2);line-height:1.35">
-        <span><b>Kiểm toán V8.2</b></span>
+        <span><b>Kiểm toán V8.3</b></span>
         <span>Gốc: <b>${_audit.totalRaw}</b> · Hợp lệ: <b class="up">${_audit.validCount}</b> · Trùng: <b>${_audit.duplicateCount}</b></span>
         <span>Lỗi TS: <b class="${(_audit.missingClosedAt + _audit.unexpectedClosedAt) > 0 ? 'down' : 'up'}">${_audit.missingClosedAt + _audit.unexpectedClosedAt}</b> · Cũ&gt;24h: <b>${_audit.staleCount}</b></span>
-        <span>Nguồn: <b>${_audit.dataSource}</b></span>
+        <span>SL bất thường: <b class="${_audit.slWarnCount > 0 ? 'down' : 'up'}">${_audit.slWarnCount}</b> · Mơ hồ: <b>${_audit.ambiguousBarCount}</b> · Nguồn: <b>${_audit.dataSource}</b></span>
       </div>
       <div class="acc-meter"><i style="width:${wr}%;background:${wr >= 55 ? 'var(--up)' : (wr >= 45 ? 'var(--gold)' : 'var(--down)')}"></i></div>
     `;
@@ -7470,6 +7531,8 @@
         <details style="margin-top:3px;font-size:9px;color:var(--text-3)">
           <summary style="cursor:pointer;user-select:none">🔎 Truy vết: <code>${s.event_id || '—'}</code> · ${s.data_source || '—'}${s.duration_seconds != null ? ` · ${Math.round(s.duration_seconds / 60)}p` : ''}</summary>
           <div style="margin-top:3px;padding:4px 6px;border-radius:4px;background:var(--bg-2);border:1px solid var(--border);line-height:1.45">
+            <div><b>Vòng đời:</b> ${s.lifecycle_status || '—'} · <b>SL:</b> ${s.sl_dist_pts != null ? s.sl_dist_pts : '—'} (${s.sl_audit || '—'})</div>
+            <div><b>Planned RR:</b> ${s.planned_RR ? `TP1 ${s.planned_RR.rr1 ?? '—'}R / TP2 ${s.planned_RR.rr2 ?? '—'}R / TP3 ${s.planned_RR.rr3 ?? '—'}R` : '—'} · <b>Realized R:</b> ${s.realized_R != null ? (s.realized_R >= 0 ? '+' : '') + s.realized_R + 'R' : '—'}</div>
             ${s.loss_cause ? `<div><b>Nguyên nhân SL/LOSS:</b> ${s.loss_cause}</div>` : ''}
             ${(s.audit_log || []).map(ev => `<div>• <b>${ev.event}</b> (${fmtTimeUtc7(ev.ts)})${ev.price != null ? ` @ ${fmtP(ev.price, s.sym)}` : ''}${ev.reason ? ` — ${ev.reason}` : ''}</div>`).join('')}
           </div>
