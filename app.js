@@ -1530,70 +1530,380 @@
     return _buildLuxAlgoObs(arr, iLen, 4, swIdxs);
   }
 
-  // SMC Structure Detection: BOS (continuation) & CHoCH / MSS (trend reversal)
-  function detectStructure(arr, swingLen = 5) {
-    if (!arr || arr.length < Math.max(20, swingLen * 3)) {
-      return { events: [], lastBias: 'flat', lastEvent: null, lastBos: null, lastChoch: null, lastMss: null };
-    }
-    const L = Math.max(2, Math.min(20, swingLen | 0));
-    const pv = detectPivots(arr, L);
-    const atrArr = calcATR(arr, 14);
+  // V8.0 Non-Repainting Swing Hierarchy (Major 5/5, Intermediate 3/3, Internal 2/2, optional Minor 1/1)
+  function _detectSwingLevelV8(arr, levelName, left, right, minAtrMult, atrArr, opts = {}) {
+    const symbol = opts.symbol || '';
+    const timeframe = opts.timeframe || '';
+    const L = Math.max(1, left | 0);
+    const R = Math.max(1, right | 0);
+    const highs = [];
+    const lows = [];
+    if (!arr || arr.length < L + R + 1) return { highs, lows, all: [] };
 
-    // Combine confirmed pivots sorted by pivot index
-    const allPiv = [
-      ...pv.highs.map(p => ({ ...p, kind: 'H', confirmIdx: p.idx + L })),
-      ...pv.lows.map(p => ({ ...p, kind: 'L', confirmIdx: p.idx + L }))
-    ].sort((a, b) => a.idx - b.idx);
+    for (let i = L; i < arr.length - R; i++) {
+      let isH = true, isL = true;
+      let winMin = arr[i].l, winMax = arr[i].h;
+      for (let k = 1; k <= L; k++) {
+        if (arr[i].h <= arr[i - k].h) isH = false;
+        if (arr[i].l >= arr[i - k].l) isL = false;
+        if (arr[i - k].l < winMin) winMin = arr[i - k].l;
+        if (arr[i - k].h > winMax) winMax = arr[i - k].h;
+      }
+      for (let k = 1; k <= R; k++) {
+        if (arr[i].h < arr[i + k].h) isH = false;
+        if (arr[i].l > arr[i + k].l) isL = false;
+        if (arr[i + k].l < winMin) winMin = arr[i + k].l;
+        if (arr[i + k].h > winMax) winMax = arr[i + k].h;
+      }
+      const atr = (atrArr && atrArr[i]) || (arr[i].c * 0.004);
+      const confirmIdx = i + R;
+      const pivotTime = arr[i].t ?? i;
+      const confirmedAtTime = arr[confirmIdx]?.t ?? confirmIdx;
+
+      if (isH && ((arr[i].h - winMin) >= minAtrMult * atr)) {
+        const prev = highs[highs.length - 1] || null;
+        const swingType = !prev ? 'SH' : (arr[i].h > prev.price ? 'HH' : 'LH');
+        highs.push({
+          swingId: `${levelName}_H_${pivotTime}_${i}`,
+          symbol,
+          timeframe,
+          level: levelName,
+          kind: 'H',
+          idx: i,
+          price: arr[i].h,
+          pivotTime,
+          confirmedAt: confirmIdx,
+          confirmIdx,
+          confirmedAtTime,
+          pivotLeft: L,
+          pivotRight: R,
+          swingType,
+          tag: swingType,
+          previousSwingId: prev ? prev.swingId : null,
+          status: 'CONFIRMED',
+          broken: false
+        });
+      }
+      if (isL && ((winMax - arr[i].l) >= minAtrMult * atr)) {
+        const prev = lows[lows.length - 1] || null;
+        const swingType = !prev ? 'SL' : (arr[i].l < prev.price ? 'LL' : 'HL');
+        lows.push({
+          swingId: `${levelName}_L_${pivotTime}_${i}`,
+          symbol,
+          timeframe,
+          level: levelName,
+          kind: 'L',
+          idx: i,
+          price: arr[i].l,
+          pivotTime,
+          confirmedAt: confirmIdx,
+          confirmIdx,
+          confirmedAtTime,
+          pivotLeft: L,
+          pivotRight: R,
+          swingType,
+          tag: swingType,
+          previousSwingId: prev ? prev.swingId : null,
+          status: 'CONFIRMED',
+          broken: false
+        });
+      }
+    }
+    const all = [...highs, ...lows].sort((a, b) => (a.confirmedAt - b.confirmedAt) || (a.idx - b.idx));
+    return { highs, lows, all };
+  }
+
+  function detectSwingHierarchyV8(arr, opts = {}) {
+    if (!arr || arr.length < 15) {
+      return { major: { highs: [], lows: [], all: [] }, intermediate: { highs: [], lows: [], all: [] }, internal: { highs: [], lows: [], all: [] }, minor: null };
+    }
+    const atrArr = calcATR(arr, 14);
+    const major = _detectSwingLevelV8(arr, 'MAJOR', 5, 5, 1.0, atrArr, opts);
+    const intermediate = _detectSwingLevelV8(arr, 'INTERMEDIATE', 3, 3, 0.5, atrArr, opts);
+    const internal = _detectSwingLevelV8(arr, 'INTERNAL', 2, 2, 0.25, atrArr, opts);
+    const minor = opts.includeMinor ? _detectSwingLevelV8(arr, 'MINOR', 1, 1, 0.0, atrArr, opts) : null;
+    return { major, intermediate, internal, minor };
+  }
+
+  // V8.0 SMC Structure Detection: Non-repainting pivots, UNKNOWN/INIT_BREAK, AMBIGUOUS, Protected H/L, Wick-Sweep vs Close-Break
+  function detectStructure(arr, swingLen = 5, opts = {}) {
+    const emptyRes = {
+      events: [], allEvents: [], sweeps: [], ambiguousEvents: [],
+      lastBias: 'flat', stateBias: 'UNKNOWN',
+      protectedHigh: null, protectedLow: null,
+      lastEvent: null, lastBos: null, lastChoch: null, lastMss: null,
+      ruleVersion: 'V8.0'
+    };
+    if (!arr || arr.length < Math.max(20, swingLen * 3)) return emptyRes;
+
+    const L = Math.max(2, Math.min(20, swingLen | 0));
+    const atrArr = calcATR(arr, 14);
+    const symbol = opts.symbol || '';
+    const timeframe = opts.timeframe || '';
+    const levelName = opts.level || (L >= 5 ? 'MAJOR' : (L >= 3 ? 'INTERMEDIATE' : 'INTERNAL'));
+    const minAtrMult = (typeof opts.minAtrMult === 'number') ? opts.minAtrMult : 0.0;
+
+    // Build strictly non-repainting confirmed swings (same-level HH/LH/HL/LL comparison)
+    const lv = _detectSwingLevelV8(arr, levelName, L, L, minAtrMult, atrArr, { symbol, timeframe });
+    const allPiv = lv.all;
 
     const events = [];
-    let bias = 'flat';
+    const sweeps = [];
+    const ambiguousEvents = [];
+    const seenEventKeys = new Set();
+
+    let stateBias = 'UNKNOWN'; // V8 states: UNKNOWN | BULLISH | BEARISH | RANGE | TRANSITION
+    let bias = 'flat';         // Backward-compatible: 'up' | 'dn' | 'flat'
     let activeH = null, activeL = null;
+    let protectedHigh = null, protectedLow = null;
     let pCursor = 0;
+
+    const emitEvent = (ev) => {
+      const dedupKey = `${ev.eventType}_${ev.swingId}_${ev.breakIdx}`;
+      if (seenEventKeys.has(dedupKey)) return;
+      seenEventKeys.add(dedupKey);
+      events.push(ev);
+      if (ev.eventType === 'AMBIGUOUS') ambiguousEvents.push(ev);
+    };
 
     for (let i = L * 2; i < arr.length; i++) {
       while (pCursor < allPiv.length && allPiv[pCursor].confirmIdx <= i) {
         const p = allPiv[pCursor++];
-        if (p.kind === 'H') activeH = { ...p, broken: false };
-        else activeL = { ...p, broken: false };
+        if (p.kind === 'H') activeH = { ...p, broken: false, status: 'CONFIRMED' };
+        else activeL = { ...p, broken: false, status: 'CONFIRMED' };
       }
+
       const c = arr[i];
+      const candleTime = c.t ?? i;
       const atr = atrArr[i] || (c.c * 0.004);
       const body = Math.abs(c.c - c.o);
-      const isDisp = body >= atr * 1.05 && body / Math.max(1e-6, c.h - c.l) >= 0.55;
+      const rng = Math.max(1e-6, c.h - c.l);
+      const bodyToAtr = atr > 0 ? body / atr : 0;
+      const bodyToRange = body / rng;
+      // V8.0 MSS Displacement baseline: body >= 1.0 * ATR AND body / range >= 0.55
+      const isDisp = body >= atr * 1.0 && bodyToRange >= 0.55;
+      const dispMetrics = {
+        body: +body.toFixed(6),
+        range: +rng.toFixed(6),
+        atr: +atr.toFixed(6),
+        bodyToAtr: +bodyToAtr.toFixed(3),
+        bodyToRange: +bodyToRange.toFixed(3),
+        isDisplacement: isDisp
+      };
 
-      // Break above active Swing High (body close)
-      if (activeH && !activeH.broken && c.c > activeH.price) {
-        const isReversal = (bias === 'dn');
-        const tag = isReversal ? (isDisp ? 'MSS' : 'CHoCH') : 'BOS';
-        events.push({
-          type: isReversal ? 'choch' : 'bos',
-          tag,
-          isMss: isReversal && isDisp,
-          dir: 'up',
+      // Wick-through liquidity sweeps (NOT BOS/CHoCH — close stays inside)
+      if (activeH && !activeH.broken && c.h > activeH.price && c.c <= activeH.price) {
+        sweeps.push({
+          kind: 'SWEEP_HIGH',
+          dir: 'dn',
+          swingId: activeH.swingId,
+          levelPrice: activeH.price,
+          wickPrice: c.h,
+          closePrice: c.c,
           pivotIdx: activeH.idx,
           breakIdx: i,
-          price: activeH.price,
-          disp: isDisp
+          candleTime,
+          confirmedAt: i,
+          ruleVersion: 'V8.0'
         });
-        activeH.broken = true;
-        bias = 'up';
       }
-      // Break below active Swing Low (body close)
-      if (activeL && !activeL.broken && c.c < activeL.price) {
-        const isReversal = (bias === 'up');
-        const tag = isReversal ? (isDisp ? 'MSS' : 'CHoCH') : 'BOS';
-        events.push({
-          type: isReversal ? 'choch' : 'bos',
-          tag,
-          isMss: isReversal && isDisp,
-          dir: 'dn',
+      if (activeL && !activeL.broken && c.l < activeL.price && c.c >= activeL.price) {
+        sweeps.push({
+          kind: 'SWEEP_LOW',
+          dir: 'up',
+          swingId: activeL.swingId,
+          levelPrice: activeL.price,
+          wickPrice: c.l,
+          closePrice: c.c,
           pivotIdx: activeL.idx,
           breakIdx: i,
-          price: activeL.price,
-          disp: isDisp
+          candleTime,
+          confirmedAt: i,
+          ruleVersion: 'V8.0'
         });
-        activeL.broken = true;
-        bias = 'dn';
+      }
+
+      // Check close breaks on BOTH sides simultaneously BEFORE mutating state
+      const breakUp = Boolean(activeH && !activeH.broken && c.c > activeH.price);
+      const breakDn = Boolean(activeL && !activeL.broken && c.c < activeL.price);
+      const biasBefore = stateBias;
+
+      // V8.0 Ambiguous Break: single candle closes beyond both active extremes
+      if (breakUp && breakDn) {
+        activeH.broken = true; activeH.status = 'BROKEN';
+        activeL.broken = true; activeL.status = 'BROKEN';
+        stateBias = 'TRANSITION';
+        bias = 'flat';
+        emitEvent({
+          eventId: `AMB_${candleTime}_${i}`,
+          eventType: 'AMBIGUOUS',
+          type: 'ambiguous',
+          tag: 'AMB',
+          isMss: false,
+          dir: 'ambiguous',
+          direction: 'AMBIGUOUS',
+          symbol, timeframe,
+          swingId: `${activeH.swingId}|${activeL.swingId}`,
+          levelPrice: c.c,
+          price: c.c,
+          breakPrice: c.c,
+          pivotIdx: Math.min(activeH.idx, activeL.idx),
+          breakIdx: i,
+          candleTime,
+          confirmedAt: i,
+          confirmationMode: 'CLOSE',
+          displacementMetrics: dispMetrics,
+          disp: isDisp,
+          biasBefore,
+          biasAfter: stateBias,
+          isProtectedBreak: false,
+          ruleVersion: 'V8.0'
+        });
+        continue;
+      }
+
+      if (breakUp) {
+        let eventType, type, tag, isMss = false, isProtectedBreak = false;
+        if (stateBias === 'UNKNOWN') {
+          // First break when bias is UNKNOWN -> INIT_BREAK (Structure Discovery), NOT BOS
+          eventType = 'INIT_BREAK';
+          type = 'init';
+          tag = 'INIT';
+          stateBias = 'BULLISH';
+          bias = 'up';
+          protectedLow = activeL ? { ...activeL, status: 'PROTECTED' } : protectedLow;
+        } else if (stateBias === 'BEARISH') {
+          const hitsProtected = !protectedHigh || activeH.price >= protectedHigh.price;
+          isProtectedBreak = hitsProtected;
+          isMss = isDisp;
+          eventType = isDisp ? 'MSS' : 'CHoCH';
+          type = 'choch';
+          tag = isDisp ? 'MSS' : 'CHoCH';
+          if (hitsProtected) {
+            if (protectedHigh) protectedHigh.status = 'INVALIDATED';
+            stateBias = 'BULLISH';
+            bias = 'up';
+            protectedLow = activeL ? { ...activeL, status: 'PROTECTED' } : protectedLow;
+            protectedHigh = null;
+          } else {
+            stateBias = 'TRANSITION';
+          }
+        } else if (stateBias === 'BULLISH') {
+          eventType = 'BOS';
+          type = 'bos';
+          tag = 'BOS';
+          bias = 'up';
+          if (activeL && (!protectedLow || activeL.price > protectedLow.price)) {
+            protectedLow = { ...activeL, status: 'PROTECTED' };
+          }
+        } else {
+          // RANGE or TRANSITION resolving upward with close break
+          isMss = isDisp;
+          eventType = isDisp ? 'MSS' : 'CHoCH';
+          type = 'choch';
+          tag = isDisp ? 'MSS' : 'CHoCH';
+          stateBias = 'BULLISH';
+          bias = 'up';
+          protectedLow = activeL ? { ...activeL, status: 'PROTECTED' } : protectedLow;
+        }
+        activeH.broken = true; activeH.status = 'BROKEN';
+        emitEvent({
+          eventId: `${eventType}_${activeH.swingId}_${i}`,
+          eventType,
+          type,
+          tag,
+          isMss,
+          dir: 'up',
+          direction: 'BULLISH',
+          symbol, timeframe,
+          swingId: activeH.swingId,
+          levelPrice: activeH.price,
+          price: activeH.price,
+          breakPrice: c.c,
+          pivotIdx: activeH.idx,
+          breakIdx: i,
+          candleTime,
+          confirmedAt: i,
+          confirmationMode: 'CLOSE',
+          displacementMetrics: dispMetrics,
+          disp: isDisp,
+          biasBefore,
+          biasAfter: stateBias,
+          isProtectedBreak,
+          ruleVersion: 'V8.0'
+        });
+      }
+
+      if (breakDn) {
+        let eventType, type, tag, isMss = false, isProtectedBreak = false;
+        if (stateBias === 'UNKNOWN') {
+          // First break when bias is UNKNOWN -> INIT_BREAK (Structure Discovery), NOT BOS
+          eventType = 'INIT_BREAK';
+          type = 'init';
+          tag = 'INIT';
+          stateBias = 'BEARISH';
+          bias = 'dn';
+          protectedHigh = activeH ? { ...activeH, status: 'PROTECTED' } : protectedHigh;
+        } else if (stateBias === 'BULLISH') {
+          const hitsProtected = !protectedLow || activeL.price <= protectedLow.price;
+          isProtectedBreak = hitsProtected;
+          isMss = isDisp;
+          eventType = isDisp ? 'MSS' : 'CHoCH';
+          type = 'choch';
+          tag = isDisp ? 'MSS' : 'CHoCH';
+          if (hitsProtected) {
+            if (protectedLow) protectedLow.status = 'INVALIDATED';
+            stateBias = 'BEARISH';
+            bias = 'dn';
+            protectedHigh = activeH ? { ...activeH, status: 'PROTECTED' } : protectedHigh;
+            protectedLow = null;
+          } else {
+            stateBias = 'TRANSITION';
+          }
+        } else if (stateBias === 'BEARISH') {
+          eventType = 'BOS';
+          type = 'bos';
+          tag = 'BOS';
+          bias = 'dn';
+          if (activeH && (!protectedHigh || activeH.price < protectedHigh.price)) {
+            protectedHigh = { ...activeH, status: 'PROTECTED' };
+          }
+        } else {
+          // RANGE or TRANSITION resolving downward with close break
+          isMss = isDisp;
+          eventType = isDisp ? 'MSS' : 'CHoCH';
+          type = 'choch';
+          tag = isDisp ? 'MSS' : 'CHoCH';
+          stateBias = 'BEARISH';
+          bias = 'dn';
+          protectedHigh = activeH ? { ...activeH, status: 'PROTECTED' } : protectedHigh;
+        }
+        activeL.broken = true; activeL.status = 'BROKEN';
+        emitEvent({
+          eventId: `${eventType}_${activeL.swingId}_${i}`,
+          eventType,
+          type,
+          tag,
+          isMss,
+          dir: 'dn',
+          direction: 'BEARISH',
+          symbol, timeframe,
+          swingId: activeL.swingId,
+          levelPrice: activeL.price,
+          price: activeL.price,
+          breakPrice: c.c,
+          pivotIdx: activeL.idx,
+          breakIdx: i,
+          candleTime,
+          confirmedAt: i,
+          confirmationMode: 'CLOSE',
+          displacementMetrics: dispMetrics,
+          disp: isDisp,
+          biasBefore,
+          biasAfter: stateBias,
+          isProtectedBreak,
+          ruleVersion: 'V8.0'
+        });
       }
     }
 
@@ -1602,7 +1912,21 @@
     const lastBos = recent.slice().reverse().find(e => e.type === 'bos') || null;
     const lastChoch = recent.slice().reverse().find(e => e.type === 'choch') || null;
     const lastMss = recent.slice().reverse().find(e => e.isMss || e.type === 'choch') || null;
-    return { events: recent, lastBias: bias, lastEvent, lastBos, lastChoch, lastMss };
+    return {
+      events: recent,
+      allEvents: events,
+      sweeps: sweeps.slice(-20),
+      ambiguousEvents,
+      lastBias: bias,
+      stateBias,
+      protectedHigh,
+      protectedLow,
+      lastEvent,
+      lastBos,
+      lastChoch,
+      lastMss,
+      ruleVersion: 'V8.0'
+    };
   }
 
   // Automatic Liquidity Detection: EQH/EQL, PDH/PDL, Swing H/L, Asia H/L (UTC+7 07:00-14:00)
@@ -3217,16 +3541,22 @@
         const y = yOf(ev.price);
         if (y < PAD.top - 8 || y > PAD.top + layout.plotH + 8) continue;
         const isChoch = ev.type === 'choch';
-        const col = ev.dir === 'up'
-          ? (isChoch ? '#2563eb' : '#12936d')
-          : (isChoch ? '#dc2626' : '#ea580c');
+        const isInit = ev.type === 'init';
+        const isAmb = ev.type === 'ambiguous';
+        const col = isAmb
+          ? '#64748b'
+          : (isInit
+              ? '#6366f1'
+              : (ev.dir === 'up'
+                  ? (isChoch ? '#2563eb' : '#12936d')
+                  : (isChoch ? '#dc2626' : '#ea580c')));
         ctx.save();
         ctx.strokeStyle = col;
         ctx.lineWidth = isChoch ? 1.8 : 1.25;
         ctx.setLineDash(isChoch ? [5, 3] : [3, 3]);
         ctx.beginPath(); ctx.moveTo(x1, y); ctx.lineTo(x2, y); ctx.stroke();
         ctx.setLineDash([]);
-        const lbl = `${ev.tag}${ev.dir === 'up' ? ' ↑' : ' ↓'}`;
+        const lbl = isAmb ? 'AMB ↕' : `${ev.tag}${ev.dir === 'up' ? ' ↑' : ' ↓'}`;
         const mx = (x1 + x2) / 2;
         ctx.font = isChoch ? 'bold 9.5px sans-serif' : 'bold 8.5px sans-serif';
         const tw = ctx.measureText(lbl).width;
@@ -5278,9 +5608,18 @@
 
   function getHtfBiasAtTime(htfArr, targetT) {
     if (!htfArr || htfArr.length < 30) return 'flat';
+    // V8.0 Section 7: Closed-candle HTF Bias (exclude unclosed/forming HTF candle)
+    const diffs = [];
+    const sampleStart = Math.max(1, htfArr.length - 12);
+    for (let j = sampleStart; j < htfArr.length; j++) {
+      const d = (htfArr[j].t || 0) - (htfArr[j - 1].t || 0);
+      if (d > 0) diffs.push(d);
+    }
+    diffs.sort((a, b) => a - b);
+    const stepMs = diffs.length ? diffs[Math.floor(diffs.length / 2)] : 14400000;
     let idx = -1;
     for (let k = htfArr.length - 1; k >= 0; k--) {
-      if (htfArr[k].t <= targetT) { idx = k; break; }
+      if ((htfArr[k].t + stepMs) <= targetT) { idx = k; break; }
     }
     if (idx < 25) return 'flat';
     const sub = htfArr.slice(Math.max(0, idx - 60), idx + 1);
