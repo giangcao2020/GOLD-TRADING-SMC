@@ -5894,7 +5894,7 @@
       // Tìm B (đáy gần nhất ngay trước C có giá < C)
       let bPos = -1;
       for (let j = cPos - 1; j >= 0; j--) {
-        if (pivs[j].kind === 'L' && pivs[j].price < C.price && (C.idx - pivs[j].idx) >= 5) { bPos = j; break; }
+        if (pivs[j].kind === 'L' && pivs[j].price < C.price && (C.idx - pivs[j].idx) >= 3) { bPos = j; break; }
       }
       if (bPos <= 0) return null;
       const B = pivs[bPos];
@@ -5908,8 +5908,10 @@
       const A = pivs[aPos];
       const isTrendShort = A.tag === 'LH' && B.tag === 'LL' && C.tag === 'LH' && A.price > C.price;
       const isRevShort = A.tag === 'HH' && B.tag === 'HL' && C.tag === 'LH' && A.price > C.price;
-      if (isTrendShort || isRevShort) {
-        return { side: 'short', pattern: isTrendShort ? 'LH–LL–LH' : 'HH–HL–LH', isStrict: true, A, B, C };
+      const isContShort = C.tag === 'LH' && A.price > C.price && B.price < C.price && B.price < A.price;
+      if (isTrendShort || isRevShort || isContShort) {
+        const pat = isTrendShort ? 'LH–LL–LH' : (isRevShort ? 'HH–HL–LH' : `${A.tag}–${B.tag}–${C.tag}`);
+        return { side: 'short', pattern: pat, isStrict: true, A, B, C };
       }
       if (!allowFallback) return null;
       return { side: 'short', pattern: 'Swing H–L–H', isStrict: false, A, B, C };
@@ -5919,7 +5921,7 @@
       // Tìm B (đỉnh gần nhất ngay trước C có giá > C)
       let bPos = -1;
       for (let j = cPos - 1; j >= 0; j--) {
-        if (pivs[j].kind === 'H' && pivs[j].price > C.price && (C.idx - pivs[j].idx) >= 5) { bPos = j; break; }
+        if (pivs[j].kind === 'H' && pivs[j].price > C.price && (C.idx - pivs[j].idx) >= 3) { bPos = j; break; }
       }
       if (bPos <= 0) return null;
       const B = pivs[bPos];
@@ -5933,8 +5935,10 @@
       const A = pivs[aPos];
       const isTrendLong = A.tag === 'HL' && B.tag === 'HH' && C.tag === 'HL' && A.price < C.price;
       const isRevLong = A.tag === 'LL' && B.tag === 'LH' && C.tag === 'HL' && A.price < C.price;
-      if (isTrendLong || isRevLong) {
-        return { side: 'long', pattern: isTrendLong ? 'HL–HH–HL' : 'LL–LH–HL', isStrict: true, A, B, C };
+      const isContLong = C.tag === 'HL' && A.price < C.price && B.price > C.price && B.price > A.price;
+      if (isTrendLong || isRevLong || isContLong) {
+        const pat = isTrendLong ? 'HL–HH–HL' : (isRevLong ? 'LL–LH–HL' : `${A.tag}–${B.tag}–${C.tag}`);
+        return { side: 'long', pattern: pat, isStrict: true, A, B, C };
       }
       if (!allowFallback) return null;
       return { side: 'long', pattern: 'Swing L–H–L', isStrict: false, A, B, C };
@@ -6016,7 +6020,8 @@
         }
         if (extPos >= 0) {
           if (confirmedPivs.length - 1 < extPos + 2) {
-            holdUntilIdx = h1Arr.length + 10; // Giữ Fibo cũ cho đến khi đủ 2 swing sau HH/LL
+            // Chỉ giữ khóa nếu extPos là vùng sóng gần đây (tránh kẹt cứng ở sóng cũ nhiều ngày trước)
+            holdUntilIdx = Math.min(h1Arr.length + 10, (confirmedPivs[extPos].idx + L) + 24);
           } else {
             holdUntilIdx = confirmedPivs[extPos + 2].idx + L;
           }
