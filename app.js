@@ -4550,11 +4550,8 @@
           // Cho phép ngược hướng MTF nếu nến khung nhỏ (ưu tiên M10/M15) đảo chiều mạnh VÀ trùng đường EMA
           let counterMtfTag = '';
           const isCounterMtf = (htfBiasAtT === 'up' && !isLong) || (htfBiasAtT === 'dn' && isLong);
-          if (isCounterMtf) {
-            const cm = checkCounterMtfReversalWithEma(sym, c.t, isLong, arr, i);
-            if (!cm.ok) continue;
-            counterMtfTag = cm.tag;
-          }
+          // V122: Cấm tuyệt đối đánh ngược xu hướng H4 (Strict Trend)
+          if (isCounterMtf) continue;
           // V7.2: Lọc thêm H1 giá so với EMA14 + RSI14 khung H1 so với mốc 50 (tăng WR H4/M15 lên ~55.4%, PF 1.52)
           if (_h1ArrFilt.length >= 20) {
             const _h1i = _getH1IdxAtFilt(c.t);
@@ -6063,6 +6060,24 @@
   function buildBtcFibExtSignalsForSym(sym, limit = 100) {
     const h1 = state.candles[keyOf(sym, '1h')] || [];
     const m15 = state.candles[keyOf(sym, '15m')] || [];
+    const h4Btc = state.candles[keyOf(sym, '4h')] || [];
+    const getBtcH4BiasAt = (ts) => {
+      if (h4Btc.length < 30) return 'flat';
+      let idx = -1;
+      for (let k = h4Btc.length - 1; k >= 0; k--) {
+        if (h4Btc[k].t <= ts) { idx = k; break; }
+      }
+      if (idx < 25) return 'flat';
+      const sub = h4Btc.slice(Math.max(0, idx - 60), idx + 1);
+      const e20 = calcEMA(sub, 20);
+      const e50 = calcEMA(sub, 50);
+      const n = sub.length - 1;
+      if (e20[n] != null && e50[n] != null) {
+        if (e20[n] > e50[n] && sub[n].c >= e50[n] * 0.998) return 'up';
+        if (e20[n] < e50[n] && sub[n].c <= e50[n] * 1.002) return 'dn';
+      }
+      return 'flat';
+    };
     const swingLen = state.cfg?.swingLen || 5;
     if (h1.length < Math.max(55, swingLen * 3) || m15.length < 30) return [];
     const dec = symMeta(sym).dec || 2;
@@ -6224,6 +6239,9 @@
           }
         }
         if (candEntry != null) {
+          // V122: Cấm đánh ngược xu hướng H4 (Strict Trend, đồng bộ với XAU)
+          const h4BiasNow = getBtcH4BiasAt(cur.t);
+          if ((isLong && h4BiasNow === 'dn') || (!isLong && h4BiasNow === 'up')) continue;
           // V119: Đặt SL sau Swing OB chuẩn LuxAlgo gần nhất còn hiệu lực (close-only, KHÔNG dùng IOB)
           const liveSw = allSwingObs.filter(so => {
             if (so.type !== (isLong ? 'bull' : 'bear')) return false;
@@ -6556,12 +6574,11 @@
   }
 
   function buildIntradaySignalsForSym(sym, limit = 100) {
-    if (sym === 'BTCUSDT') return []; // BTC chỉ dùng DUY NHẤT tín hiệu Fibonacci
     if (sym === 'PAXGUSDT' && !isXauSourceUnified()) return [];
-    // V5.7: Bỏ H1/M5 (đang âm). Chỉ giữ H4/M15 (XAU & BTC) + 1H PK kép RSI/MACD (riêng XAUUSD: WR 72.7%, PF 3.64)
+    // V123: Tích hợp toàn bộ tín hiệu chuẩn (H4/M15 Strict Trend bỏ OB+MSS/OTE + 1H PK kép + Fib Ext) cho CẢ XAU & BTC
     const h4 = buildRecentSignalHistoryForSym(sym, 100, 'h4').filter(x => x.status !== 'expired');
-    const h1d = sym === 'PAXGUSDT' ? buildH1DivSignalsForSym(sym, 100).filter(x => x.status !== 'expired') : [];
-    const fibx = sym === 'PAXGUSDT' ? buildFibExtSignalsForSym(sym, 100).filter(x => x.status !== 'expired') : [];
+    const h1d = buildH1DivSignalsForSym(sym, 100).filter(x => x.status !== 'expired');
+    const fibx = buildFibExtSignalsForSym(sym, 100).filter(x => x.status !== 'expired');
     const h4Clean = h4.filter(x => !(String(x.entryTrigger || '').includes('OTE') || String(x.ictTag || '').includes('OTE') || String(x.entryTrigger || '').includes('OB mới + MSS')));
     const pool = [...h4Clean, ...h1d, ...fibx].map(x => ({
       ...x,
@@ -6600,9 +6617,9 @@
     // Compute Winrate individually for each symbol tab
     $$('.sh-setup-btn').forEach(b => b.classList.toggle('active', b.dataset.shsetup === state.shSetup));
     const calcWr = (symId) => {
-      const raw = symId === 'BTCUSDT'
-        ? (state.shSetup === 'fib_ext' ? buildFibExtSignalsForSym(symId, 100) : [])
-        : (state.shSetup === 'intraday' ? buildIntradaySignalsForSym(symId, 100) : (state.shSetup === 'h1_div' ? buildH1DivSignalsForSym(symId, 100) : (state.shSetup === 'smc_m15' ? buildSmcM15SignalsForSym(symId, 100) : (state.shSetup === 'fib_ext' ? buildFibExtSignalsForSym(symId, 100) : buildRecentSignalHistoryForSym(symId, 100, state.shSetup)))));
+      const raw = state.shSetup === 'intraday'
+        ? buildIntradaySignalsForSym(symId, 100)
+        : (state.shSetup === 'h1_div' ? buildH1DivSignalsForSym(symId, 100) : (state.shSetup === 'smc_m15' ? buildSmcM15SignalsForSym(symId, 100) : (state.shSetup === 'fib_ext' ? buildFibExtSignalsForSym(symId, 100) : buildRecentSignalHistoryForSym(symId, 100, state.shSetup))));
       const list = raw.filter(x => isSignalPriceSane(x));
       const w = list.filter(x => x.status === 'win').length;
       const l = list.filter(x => x.status === 'loss').length;
