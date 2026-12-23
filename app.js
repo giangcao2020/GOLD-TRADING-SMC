@@ -456,7 +456,7 @@
       if (!ok || !(window.TradingView && window.TradingView.widget)) {
         box.innerHTML = `<div style="display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;height:100%;padding:20px;text-align:center;color:var(--text-2)">
           <b style="color:var(--text)">Không tải được TradingView Widget trong môi trường này</b>
-          <span>Nhấn nút bên dưới để mở biểu đồ SMC Canvas (có đầy đủ công cụ vẽ FVG, Fibo OTE, Kế hoạch lệnh 49).</span>
+          <span>Nhấn nút bên dưới để mở biểu đồ SMC Canvas (có đầy đủ công cụ vẽ FVG, Fibo OTE, Kế hoạch lệnh).</span>
           <button class="btn-primary" id="btnFallbackCanvas">Chuyển sang SMC Canvas</button>
         </div>`;
         const fb = $('#btnFallbackCanvas');
@@ -7681,7 +7681,7 @@
     fvg: 'FVG 50%: chạm góc 1 → góc 2',
     long: 'Vị thế LONG: chạm điểm Entry → điểm TP',
     short: 'Vị thế SHORT: chạm điểm Entry → điểm TP',
-    plan49: 'Kế hoạch lệnh 49: chạm vị trí Entry để tính lot',
+    plan49: 'Kế hoạch lệnh: chạm vị trí Entry để tính lot',
     text: 'Ghi chú: chạm vị trí muốn chèn chữ',
     ruler: 'Thước đo: chạm điểm đầu → điểm cuối'
   };
@@ -8355,7 +8355,7 @@
     getDraws().push({ id: uid(), type: side, i1, i2: i1 + 18, entry, sl, tp });
     saveDraws(); renderChart(); closeModal('modalPlan49');
     if (!state.stayDraw) setTool('cursor');
-    toast('Đã vẽ Kế hoạch lệnh 49 lên biểu đồ');
+    toast('Đã vẽ Kế hoạch lệnh lên biểu đồ');
   });
 
   // Replay
