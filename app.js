@@ -6301,9 +6301,6 @@
         continue;
       }
 
-      // V125: Kiểm tra lại SL theo giá Entry thực tế tại nến vào lệnh trên H1
-      const _entH1Idx = getH1IdxAt(m15[entryIdx]?.t || C.t);
-      if (_entH1Idx >= 20) sl = _pickTightH1ObSl(entry, _entH1Idx, sl);
       const risk = Math.max(1e-6, Math.abs(entry - sl));
       let status = 'open', closeTime = null, closePrice = null, closeReason = 'Đang mở';
       let hitTp1 = false, hitTp2 = false, hitTp3 = false;
@@ -6570,6 +6567,9 @@
 
       entry = +entry.toFixed(dec);
       const tp1Eff = +(entry + (tp1Full - entry) * 0.85).toFixed(dec);
+      // V125: Kiểm tra lại SL theo giá Entry thực tế tại nến vào lệnh trên H1
+      const _entH1Idx = getH1IdxAt(m15[entryIdx]?.t || C.t);
+      if (_entH1Idx >= 20) sl = _pickTightH1ObSl(entry, _entH1Idx, sl);
       const risk = Math.max(1e-6, Math.abs(entry - sl));
       let status = 'open', closeTime = null, closePrice = null, closeReason = 'Đang mở';
       let hitTp1 = false, hitTp2 = false, hitTp3 = false;
