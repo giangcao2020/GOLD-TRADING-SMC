@@ -1468,47 +1468,66 @@
 
   function detectFVGs(arr) { return detectFVGsAndIFVGs(arr).fvgs; }
 
-  function detectOBs(arr, mult = 1.15, limit = 4) {
+  // V116: Chuẩn LuxAlgo Smart Money Concepts (SMC)
+  // - Swing OB: chỉ sinh khi giá ĐÓNG CỬA phá vỡ cấu trúc Swing lớn (BOS/CHoCH theo swingLen)
+  // - Internal OB (IOB): sinh khi giá ĐÓNG CỬA phá vỡ cấu trúc Internal (BOS/CHoCH theo iobLen)
+  // - Chọn nến có parsedLow thấp nhất (Bullish) hoặc parsedHigh cao nhất (Bearish) giữa pivot bị phá và nến break
+  // - Vô hiệu hóa (mitigate/break): CHỈ tính theo giá ĐÓNG CỬA (close < bot / close > top), KHÔNG dùng râu high/low
+  function _buildLuxAlgoObs(arr, structLen = 5, limit = 4, excludeIdxs = null) {
+    if (!arr || arr.length < Math.max(20, structLen * 3)) return [];
+    const st = typeof detectStructure === 'function' ? detectStructure(arr, structLen) : { events: [] };
+    const atrArr = calcATR(arr, Math.min(200, Math.max(14, Math.floor(arr.length / 2))));
     const obs = [];
-    const atrArr = calcATR(arr, 14);
-    for (let i = 3; i < arr.length - 1; i++) {
-      const atr = atrArr[i] || (arr[i].c * 0.004);
-      const prev = arr[i - 1], cur = arr[i];
-      if (Math.abs(cur.c - cur.o) < atr * mult) continue;
-      if (prev.c < prev.o && cur.c > cur.o && cur.c > prev.h) {
-        let broken = false;
-        for (let j = i + 1; j < arr.length; j++) { if (arr[j].c < prev.l) { broken = true; break; } }
-        if (!broken) obs.push({ type: 'bull', idx: i - 1, top: prev.h, bot: prev.l, mid: (prev.h + prev.l) / 2 });
+    const seen = new Set();
+
+    for (const e of (st.events || [])) {
+      const bIdx = e.breakIdx;
+      const pIdx = e.pivotIdx;
+      if (bIdx == null || pIdx == null || bIdx <= pIdx || bIdx >= arr.length) continue;
+      // Xác nhận phá vỡ bằng giá đóng cửa
+      const isBull = e.dir === 'bull' || e.side === 'bull' || (e.kind && e.kind.includes('bull')) || e.type?.includes('Bull');
+      const isBear = e.dir === 'bear' || e.side === 'bear' || (e.kind && e.kind.includes('bear')) || e.type?.includes('Bear');
+      const dir = isBull ? 'bull' : (isBear ? 'bear' : (arr[bIdx].c >= arr[bIdx].o ? 'bull' : 'bear'));
+
+      let obIdx = pIdx;
+      let extreme = dir === 'bull' ? Infinity : -Infinity;
+      for (let i = Math.max(0, pIdx); i < bIdx; i++) {
+        const bar = arr[i];
+        const atr = atrArr[i] || (bar.c * 0.004);
+        const isHighVol = (bar.h - bar.l) >= (2 * atr);
+        const parsedH = isHighVol ? bar.l : bar.h;
+        const parsedL = isHighVol ? bar.h : bar.l;
+        if (dir === 'bull' && parsedL < extreme) { extreme = parsedL; obIdx = i; }
+        if (dir === 'bear' && parsedH > extreme) { extreme = parsedH; obIdx = i; }
       }
-      if (prev.c > prev.o && cur.c < cur.o && cur.c < prev.l) {
-        let broken = false;
-        for (let j = i + 1; j < arr.length; j++) { if (arr[j].c > prev.h) { broken = true; break; } }
-        if (!broken) obs.push({ type: 'bear', idx: i - 1, top: prev.h, bot: prev.l, mid: (prev.h + prev.l) / 2 });
+      if (seen.has(obIdx) || (excludeIdxs && excludeIdxs.has(obIdx))) continue;
+
+      const obBar = arr[obIdx];
+      const top = obBar.h, bot = obBar.l;
+      // Vô hiệu hóa CHỈ khi giá ĐÓNG CỬA xuyên qua biên đối diện (close < bot / close > top)
+      let broken = false;
+      for (let j = bIdx + 1; j < arr.length; j++) {
+        if (dir === 'bull' ? (arr[j].c < bot) : (arr[j].c > top)) { broken = true; break; }
+      }
+      if (!broken) {
+        seen.add(obIdx);
+        obs.push({ type: dir, idx: obIdx, top, bot, mid: (top + bot) / 2, breakIdx: bIdx });
       }
     }
     return obs.slice(-limit);
   }
 
+  function detectOBs(arr, mult = 1.15, limit = 4) {
+    const swLen = Math.max(5, state?.cfg?.swingLen || 5);
+    return _buildLuxAlgoObs(arr, swLen, limit, null);
+  }
+
   function detectIOBs(arr, lookback = 3) {
-    const iobs = [];
-    const L = Math.max(2, Math.min(10, lookback | 0));
-    for (let i = L + 1; i < arr.length - 1; i++) {
-      const prevH = Math.max(...arr.slice(i - L, i).map(c => c.h));
-      const prevL = Math.min(...arr.slice(i - L, i).map(c => c.l));
-      if (arr[i].c > prevH && arr[i - 1].c < arr[i - 1].o) {
-        const ob = arr[i - 1];
-        let broken = false;
-        for (let j = i + 1; j < arr.length; j++) { if (arr[j].c < ob.l) { broken = true; break; } }
-        if (!broken) iobs.push({ type: 'bull', idx: i - 1, top: ob.h, bot: ob.l, mid: (ob.h + ob.l) / 2 });
-      }
-      if (arr[i].c < prevL && arr[i - 1].c > arr[i - 1].o) {
-        const ob = arr[i - 1];
-        let broken = false;
-        for (let j = i + 1; j < arr.length; j++) { if (arr[j].c > ob.h) { broken = true; break; } }
-        if (!broken) iobs.push({ type: 'bear', idx: i - 1, top: ob.h, bot: ob.l, mid: (ob.h + ob.l) / 2 });
-      }
-    }
-    return iobs.slice(-4);
+    const swLen = Math.max(5, state?.cfg?.swingLen || 5);
+    const iLen = Math.max(2, Math.min(swLen - 1, lookback | 0));
+    const swObs = _buildLuxAlgoObs(arr, swLen, 12, null);
+    const swIdxs = new Set(swObs.map(o => o.idx));
+    return _buildLuxAlgoObs(arr, iLen, 4, swIdxs);
   }
 
   // SMC Structure Detection: BOS (continuation) & CHoCH / MSS (trend reversal)
@@ -6060,6 +6079,31 @@
       if (!structByBar.has(e.breakIdx)) structByBar.set(e.breakIdx, []);
       structByBar.get(e.breakIdx).push(e);
     }
+    // V119: Swing OB chuẩn LuxAlgo (structLen=5, KHÔNG dùng IOB) dùng để đặt SL
+    const atr200m15 = calcATR(m15, Math.min(200, Math.max(14, Math.floor(m15.length / 2))));
+    const allSwingObs = [];
+    const _seenSwOb = new Set();
+    for (const e of (st15.events || [])) {
+      const bIdx = e.breakIdx, pIdx = e.pivotIdx;
+      if (bIdx == null || pIdx == null || bIdx <= pIdx || bIdx >= m15.length) continue;
+      const isBull = e.dir === 'bull' || e.side === 'bull' || (e.kind && e.kind.includes('bull')) || e.type?.includes('Bull');
+      const dir = isBull ? 'bull' : 'bear';
+      let obIdx = pIdx;
+      let extreme = dir === 'bull' ? Infinity : -Infinity;
+      for (let i = Math.max(0, pIdx); i < bIdx; i++) {
+        const bar = m15[i];
+        const aBar = atr200m15[i] || (bar.c * 0.004);
+        const isHighVol = (bar.h - bar.l) >= (2 * aBar);
+        const parsedH = isHighVol ? bar.l : bar.h;
+        const parsedL = isHighVol ? bar.h : bar.l;
+        if (dir === 'bull' && parsedL < extreme) { extreme = parsedL; obIdx = i; }
+        if (dir === 'bear' && parsedH > extreme) { extreme = parsedH; obIdx = i; }
+      }
+      if (_seenSwOb.has(obIdx)) continue;
+      _seenSwOb.add(obIdx);
+      const obBar = m15[obIdx];
+      allSwingObs.push({ type: dir, idx: obIdx, top: obBar.h, bot: obBar.l, mid: (obBar.h + obBar.l) / 2, bornIdx: bIdx, obT: obBar.t });
+    }
 
     const findH1IdxAt = (ts) => {
       for (let k = h1.length - 1; k >= 0; k--) {
@@ -6070,9 +6114,10 @@
 
     const out = [];
     const usedWaveKeys = new Set();
-    let holdUntilH1 = -1;
-    let lockUntilCpos = -1; // V110: sau khi đạt TP3 / tạo HH(LL), phải chờ thêm 2 swing H1 xác nhận nữa
-    let waitingExtKind = null; // 'HH' hoặc 'LL' nếu TP3 đã đạt nhưng chưa confirm pivot
+    const usedObKeys = new Set(); // V118: chỉ tính lệnh đầu tiên chạm/gần mỗi OB
+    const usedEntryKeys = new Set();
+    let lastLongLockCpos = -1;  // V117: chỉ khóa cùng chiều sau TP3/HH (cho phép vào lệnh ngược chiều nếu hợp lệ)
+    let lastShortLockCpos = -1; // V117: chỉ khóa cùng chiều sau TP3/LL
     let heldPending = null;
 
     for (let cPos = 2; cPos < confirmedPivs.length; cPos++) {
@@ -6090,13 +6135,13 @@
       const tp1 = +(isLong ? (C.price + leg * 1.272) : (C.price - leg * 1.272)).toFixed(dec);
       const tp2 = +(isLong ? (C.price + leg * 1.886) : (C.price - leg * 1.886)).toFixed(dec);
       const tp3 = +(isLong ? (C.price + leg * 2.618) : (C.price - leg * 2.618)).toFixed(dec);
-      const sl = +(isLong ? (Math.min(C.price, A.price) - buf) : (Math.max(C.price, A.price) + buf)).toFixed(dec);
+      let sl = +(isLong ? (Math.min(C.price, A.price) - buf) : (Math.max(C.price, A.price) + buf)).toFixed(dec);
 
       const confIdx = C.idx + swingLen;
       if (confIdx >= h1.length) continue;
-      if (waitingExtKind != null) continue;
-      if (lockUntilCpos >= 0 && cPos < lockUntilCpos) continue;
-      if (holdUntilH1 >= 0 && confIdx <= holdUntilH1) continue;
+      // V117: Không giữ lệnh chặn ngược chiều — chỉ khóa CÙNG CHIỀU sau khi đạt TP3 và chưa đủ 2 swing xác nhận sau HH/LL
+      if (isLong && lastLongLockCpos >= 0 && cPos < lastLongLockCpos) continue;
+      if (!isLong && lastShortLockCpos >= 0 && cPos < lastShortLockCpos) continue;
 
       let mA = -1, mB = -1, mC = -1, mConf = -1;
       for (let k = 0; k < m15.length; k++) {
@@ -6136,7 +6181,7 @@
           if (obIdx >= 0) {
             const ob = m15[obIdx];
             if (isLong ? (cur.c > ob.h) : (cur.c < ob.l)) {
-              const obj = { top: ob.h, bot: ob.l, mid: (ob.h + ob.l) / 2, bornIdx: k };
+              const obj = { top: ob.h, bot: ob.l, mid: (ob.h + ob.l) / 2, bornIdx: k, obT: ob.t };
               obPool.push(obj);
               activeOb = obj;
               if (obPool.length > 6) obPool.shift();
@@ -6160,22 +6205,44 @@
         for (let p = obPool.length - 1; p >= 0; p--) {
           const z = obPool[p];
           if (k <= z.bornIdx) continue;
+          if (usedObKeys.has(`${side}_${z.obT}`)) continue;
+          if (usedEntryKeys.has(`${side}_${cur.t}`)) continue;
           const hitOb = isLong ? (cur.l <= z.top && cur.c >= z.bot) : (cur.h >= z.bot && cur.c <= z.top);
+          const nearOb = isLong
+            ? (cur.l > z.top && (cur.l - z.top) <= atr * 0.5 && cur.c > cur.o)
+            : (cur.h < z.bot && (z.bot - cur.h) <= atr * 0.5 && cur.c < cur.o);
           if (hitOb) {
             matched = z;
-            // Vào lệnh ngay biên trên OB (BUY) / biên dưới OB (SELL)
             candEntry = isLong ? z.top : z.bot;
             candTag = k < mConf ? 'M15 OB (2 Swing) tại C' : 'M15 OB (2 Swing) Retest';
+            break;
+          } else if (nearOb) {
+            matched = z;
+            candEntry = cur.c;
+            candTag = 'M15 Hồi gần OB (≤0.5 ATR)';
             break;
           }
         }
         if (candEntry != null) {
-          const validGeom = isLong ? (candEntry > sl && candEntry < tp1) : (candEntry < sl && candEntry > tp1);
+          // V119: Đặt SL sau Swing OB chuẩn LuxAlgo gần nhất còn hiệu lực (close-only, KHÔNG dùng IOB)
+          const liveSw = allSwingObs.filter(so => {
+            if (so.type !== (isLong ? 'bull' : 'bear')) return false;
+            if (so.bornIdx >= k) return false;
+            for (let j = so.bornIdx + 1; j < k; j++) {
+              if (isLong ? (m15[j].c < so.bot) : (m15[j].c > so.top)) return false;
+            }
+            return isLong ? (so.bot < candEntry) : (so.top > candEntry);
+          });
+          if (!liveSw.length) continue;
+          const sw = liveSw[liveSw.length - 1];
+          const candSl = +(isLong ? (sw.bot - atr * 0.3) : (sw.top + atr * 0.3)).toFixed(dec);
+          const validGeom = isLong ? (candEntry > candSl && candEntry < tp1) : (candEntry < candSl && candEntry > tp1);
           if (!validGeom) continue;
           // V109: Không chặn H1 EMA50 ngay tại cú chạm OB (khi tạo HL/LH giá thường nằm dưới/trên EMA50)
           entry = +candEntry.toFixed(dec);
+          sl = candSl;
           entryIdx = k;
-          entryTag = candTag;
+          entryTag = `${candTag} · SL Swing OB`;
           activeOb = matched;
           break;
         }
@@ -6223,13 +6290,13 @@
       for (let j = entryIdx + 1; j < endJ; j++) {
         const bar = m15[j];
         if (isLong) {
-          if (!hitTp1 && bar.l <= sl) { status = 'loss'; closePrice = sl; closeTime = bar.t; closeReason = 'Chạm SL (dưới A)'; break; }
+          if (!hitTp1 && bar.l <= sl) { status = 'loss'; closePrice = sl; closeTime = bar.t; closeReason = 'Chạm SL (dưới Swing OB)'; break; }
           if (!hitTp1 && bar.h >= tp1) { status = 'win'; hitTp1 = true; closePrice = tp1; closeTime = bar.t; closeReason = 'Chạm TP1 (Ext 1.272)'; }
           if (hitTp1 && !hitTp2 && bar.h >= tp2) hitTp2 = true;
           if (hitTp2 && !hitTp3 && bar.h >= tp3) { hitTp3 = true; break; }
           if (hitTp1 && bar.l <= sl) break;
         } else {
-          if (!hitTp1 && bar.h >= sl) { status = 'loss'; closePrice = sl; closeTime = bar.t; closeReason = 'Chạm SL (trên A)'; break; }
+          if (!hitTp1 && bar.h >= sl) { status = 'loss'; closePrice = sl; closeTime = bar.t; closeReason = 'Chạm SL (trên Swing OB)'; break; }
           if (!hitTp1 && bar.l <= tp1) { status = 'win'; hitTp1 = true; closePrice = tp1; closeTime = bar.t; closeReason = 'Chạm TP1 (Ext 1.272)'; }
           if (hitTp1 && !hitTp2 && bar.l <= tp2) hitTp2 = true;
           if (hitTp2 && !hitTp3 && bar.l <= tp3) { hitTp3 = true; break; }
@@ -6266,29 +6333,19 @@
         source: 'Binance BTCUSDT'
       });
       usedWaveKeys.add(waveKey);
+      if (activeOb && activeOb.obT != null) usedObKeys.add(`${side}_${activeOb.obT}`);
+      usedEntryKeys.add(`${side}_${m15[entryIdx].t}`);
       heldPending = null;
-      const closeH1 = closeTime != null ? findH1IdxAt(closeTime) : (h1.length - 1);
-      holdUntilH1 = Math.max(holdUntilH1, closeH1);
-      // V110: Nếu đã đạt TP3 (hoặc lệnh đang mở/vừa thắng), tìm pivot HH (BUY) / LL (SELL) đầu tiên sau điểm C
-      // và khóa mọi lệnh mới cho đến khi có thêm 2 swing H1 xác nhận sau HH/LL đó.
-      if (hitTp3 || status === 'win') {
+      // V117: Sau khi đạt TP3, chỉ khóa CÙNG CHIỀU cho đến khi có thêm 2 swing sau HH/LL (chiều ngược lại vẫn vào bình thường)
+      if (hitTp3) {
         const wantTag = isLong ? 'HH' : 'LL';
         let extPos = -1;
         for (let p = cPos + 1; p < confirmedPivs.length; p++) {
           if (confirmedPivs[p].tag === wantTag) { extPos = p; break; }
         }
-        if (extPos >= 0) {
-          lockUntilCpos = Math.max(lockUntilCpos, extPos + 3); // extPos + 2 swing sau HH/LL => swing hợp lệ kế tiếp là extPos + 3
-          const lastSwingConf = confirmedPivs[Math.min(extPos + 2, confirmedPivs.length - 1)];
-          if (confirmedPivs.length - 1 < extPos + 2) {
-            waitingExtKind = wantTag; // Chưa đủ 2 swing xác nhận sau HH/LL
-          }
-          if (lastSwingConf) {
-            holdUntilH1 = Math.max(holdUntilH1, lastSwingConf.idx + swingLen);
-          }
-        } else if (hitTp3) {
-          waitingExtKind = wantTag; // Đã chạm TP3 nhưng HH/LL chưa đủ 5 nến H1 xác nhận
-        }
+        const nextAllowed = extPos >= 0 ? (extPos + 3) : (confirmedPivs.length + 1);
+        if (isLong) lastLongLockCpos = Math.max(lastLongLockCpos, nextAllowed);
+        else lastShortLockCpos = Math.max(lastShortLockCpos, nextAllowed);
       }
     }
 
