@@ -15,7 +15,7 @@ const TG_CHAT = (process.env.TG_CHAT_ID || '').trim();
 const EVENT_NAME = (process.env.GITHUB_EVENT_NAME || '').trim();
 const FIXED_LOT = 0.005;
 const BOT_MIN_PROFIT_USD = 10;
-const REPORT_INTERVAL_MS = 15 * 60 * 1000; // Gửi báo cáo + lệnh đang mở mỗi 15 phút
+const REPORT_INTERVAL_MS = 60 * 60 * 1000; // V126: Gửi tổng kết định kỳ mỗi 60 phút (tránh spam 15 phút/lần)
 
 if (!TG_TOKEN || !TG_CHAT) {
   console.log('Missing TG_BOT_TOKEN or TG_CHAT_ID — exiting cleanly.');
@@ -402,7 +402,7 @@ function analyzeSmcM15(symLabel, m15, dec = 2) {
 }
 
 // ===== Strategy 2: 1H PK kép RSI(14) + MACD(12,26,9) + Fib >= 0.5 (XAUUSD) =====
-function analyzeH1Div(symLabel, h1, contract = 100, dec = 2) {
+function analyzeH1Div(symLabel, h1, contract = 100, dec = 2, h4 = []) {
   if (!Array.isArray(h1) || h1.length < 65) return [];
   const rsi = calcRSI(h1, 14);
   const macdObj = calcMACD(h1, 12, 26, 9);
@@ -414,7 +414,24 @@ function analyzeH1Div(symLabel, h1, contract = 100, dec = 2) {
     const div = detectRsiMacdDivAt(h1, rsi, macdObj, i);
     if (!div) continue;
     const c = h1[i];
+    // V126: Đồng bộ giờ chặn 02:00–06:59 UTC+7 với app.js
+    const hrUtc7 = new Date(c.t + 7 * 3600 * 1000).getUTCHours();
+    if (hrUtc7 >= 2 && hrUtc7 < 7) continue;
     const isLong = div.isLong;
+    // V126: Đồng bộ Strict H4 Trend (EMA20/50) với app.js — chặn hoàn toàn BUY/SELL ngược H4
+    if (Array.isArray(h4) && h4.length >= 30) {
+      let hi4 = -1;
+      for (let k = h4.length - 1; k >= 0; k--) { if (h4[k].t <= c.t) { hi4 = k; break; } }
+      if (hi4 >= 25) {
+        const sub4 = h4.slice(Math.max(0, hi4 - 60), hi4 + 1);
+        const e20 = _calcEmaTw(sub4, 20), e50 = _calcEmaTw(sub4, 50), n4 = sub4.length - 1;
+        if (e20[n4] != null && e50[n4] != null) {
+          const up4 = e20[n4] > e50[n4] && sub4[n4].c >= e50[n4] * 0.998;
+          const dn4 = e20[n4] < e50[n4] && sub4[n4].c <= e50[n4] * 1.002;
+          if ((isLong && dn4) || (!isLong && up4)) continue;
+        }
+      }
+    }
     const entry = c.c;
     const a = atr[i] || entry * 0.004;
     const buf = Math.max(a * 0.15, entry * 0.0006);
@@ -997,26 +1014,34 @@ function analyzeXauFibExt(symLabel, m15, h1, dec = 2, h4 = []) {
       }
     }
     let sl = +(isLong ? (Math.min(C.price, A.price) - buf) : (Math.max(C.price, A.price) + buf)).toFixed(dec);
-    // V124: Khi SL quá rộng (ATR cao), đặt SL ngay trên/dưới OB hoặc IOB khung H1 thuận xu hướng ± 0.25 ATR1H
-    const baseDist = Math.abs(C.price - sl);
-    if (baseDist > aVal * 2.2) {
-      const h1Sub = h1.slice(Math.max(0, C.idx - 80), Math.min(h1.length, C.idx + swingLen + 1));
-      if (h1Sub.length >= 20) {
-        const dirWant = isLong ? 'bull' : 'bear';
-        const swObs = _detectSwingObsLuxTw(h1Sub, 5).filter(o => o.type === dirWant);
-        const iObs = _detectSwingObsLuxTw(h1Sub, 3).filter(o => o.type === dirWant);
-        const cands = [...swObs, ...iObs].filter(o => isLong ? (o.bot < C.price) : (o.top > C.price));
-        if (cands.length) {
-          const pickOb = cands.reduce((best, cur) =>
-            Math.abs((isLong ? cur.bot : cur.top) - C.price) < Math.abs((isLong ? best.bot : best.top) - C.price) ? cur : best
-          );
-          const obSl = +(isLong ? (pickOb.bot - aVal * 0.25) : (pickOb.top + aVal * 0.25)).toFixed(dec);
-          if (Math.abs(C.price - obSl) < baseDist && Math.abs(C.price - obSl) >= aVal * 0.4) {
-            sl = obSl;
-          }
+    // V125: Khi SL quá rộng (ATR cao / > 2.2 ATR1H / > 45 giá), dời SL về sát trên/dưới OB/IOB H1 thuận xu hướng ± 0.25 ATR1H
+    const pickTightH1ObSl = (refPrice, h1EndIdx, curSl) => {
+      const curDist = Math.abs(refPrice - curSl);
+      const aRef = atr1h[Math.min(h1.length - 1, Math.max(0, h1EndIdx))] || aVal;
+      if (curDist <= aRef * 2.2 && curDist <= 45) return curSl;
+      const h1Sub = h1.slice(0, Math.min(h1.length, Math.max(25, h1EndIdx + 1)));
+      const dirWant = isLong ? 'bull' : 'bear';
+      const swObs = _detectSwingObsLuxTw(h1Sub, 5).filter(o => o.type === dirWant);
+      const iObs = _detectSwingObsLuxTw(h1Sub, 3).filter(o => o.type === dirWant);
+      let cands = [...swObs, ...iObs].filter(o => isLong ? (o.bot < refPrice) : (o.top > refPrice));
+      if (!cands.length) {
+        for (let k = h1Sub.length - 2; k >= Math.max(2, h1Sub.length - 48); k--) {
+          const bar = h1Sub[k];
+          const okOpp = isLong ? (bar.c < bar.o && bar.l < refPrice) : (bar.c > bar.o && bar.h > refPrice);
+          if (!okOpp) continue;
+          const broken = h1Sub.slice(k + 1).some(b => isLong ? (b.c < bar.l) : (b.c > bar.h));
+          if (!broken) { cands.push({ bot: bar.l, top: bar.h }); break; }
         }
       }
-    }
+      if (!cands.length) return curSl;
+      const pickOb = cands.reduce((best, cur) =>
+        Math.abs((isLong ? cur.bot : cur.top) - refPrice) < Math.abs((isLong ? best.bot : best.top) - refPrice) ? cur : best
+      );
+      const obSl = +(isLong ? (pickOb.bot - aRef * 0.25) : (pickOb.top + aRef * 0.25)).toFixed(dec);
+      const newDist = Math.abs(refPrice - obSl);
+      return (newDist < curDist && newDist >= aRef * 0.4) ? obSl : curSl;
+    };
+    sl = pickTightH1ObSl(C.price, C.idx + swingLen, sl);
     const confIdx = C.idx + swingLen;
     if (confIdx >= h1.length) continue;
     const confT = h1[confIdx].t;
@@ -1173,7 +1198,7 @@ async function main() {
   }
 
   const lastPx = gold.m15[gold.m15.length - 1]?.c ?? null;
-  const h1d = gold.h1 ? analyzeH1Div('XAUUSD', gold.h1, 100, 2) : [];
+  const h1d = gold.h1 ? analyzeH1Div('XAUUSD', gold.h1, 100, 2, gold.h4 || []) : [];
   const h4Raw = gold.h4 ? analyzeH4M15('XAUUSD', gold.m15, gold.h4, 100, 2) : [];
   // V120 Kịch bản 4: Bỏ OB mới + MSS & OTE trong H4/M15, gộp Fib Ext XAU
   const h4Clean = h4Raw.filter(x => {
@@ -1192,6 +1217,7 @@ async function main() {
   for (const p of pendingOrders) {
     if (st.pendingMsgIds[p.id]) continue;
     const prob = _calcXauConfluence(p, gold.h1, gold.h4, allSignals);
+    if (prob.text.includes('Ngược H4')) continue;
     const msg = [
       `<b>⏳ LỆNH ĐANG CHỜ (Lệnh Mới) · XAUUSD</b> [${tagLbl(p.setupTag)}] <i>(Twelve Data)</i>`,
       `${sideLbl(p.side)} · ${fmtVn(p.time)}`,
@@ -1218,6 +1244,7 @@ async function main() {
     if (wasPending && !st.activatedSent[o.id]) {
       const replyId = typeof st.pendingMsgIds[o.id] === 'number' ? st.pendingMsgIds[o.id] : null;
       const prob = _calcXauConfluence(o, gold.h1, gold.h4, allSignals);
+      if (prob.text.includes('Ngược H4')) continue;
       const msg = [
         `<b>✅ ĐÃ KHỚP LỆNH · XAUUSD</b> [${tagLbl(o.setupTag)}] <i>(Twelve Data)</i>`,
         `${sideLbl(o.side)} · ${fmtVn(o.time)}`,
@@ -1239,6 +1266,7 @@ async function main() {
 
     if ((isOpen || isToday) && !st.sent[o.id]) {
       const prob = _calcXauConfluence(o, gold.h1, gold.h4, allSignals);
+      if (prob.text.includes('Ngược H4')) continue;
       const msg = [
         `<b>📌 LỆNH MỞ (Lệnh Mới) · XAUUSD</b> [${tagLbl(o.setupTag)}] <i>(Twelve Data)</i>`,
         `${sideLbl(o.side)} · ${fmtVn(o.time)}`,
