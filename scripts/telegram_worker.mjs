@@ -598,15 +598,173 @@ async function sendTelegram(msg) {
   return Boolean(d?.ok);
 }
 
+// ===== Strategy BTC-only: Fibonacci Extension H1 + M15 Swing OB (tối đa 1 lệnh, chờ Đáy+Đỉnh xác nhận sau sóng cũ/HH/LL) =====
+function _detectPivotsTw(arr, L = 5) {
+  const highs = [], lows = [];
+  let lastH = null, lastL = null;
+  for (let i = L; i < arr.length - L; i++) {
+    let isH = true, isL = true;
+    for (let j = i - L; j <= i + L; j++) {
+      if (j === i) continue;
+      if (arr[j].h >= arr[i].h) isH = false;
+      if (arr[j].l <= arr[i].l) isL = false;
+    }
+    if (isH) {
+      const tag = lastH == null ? 'H' : (arr[i].h > lastH ? 'HH' : 'LH');
+      lastH = arr[i].h;
+      highs.push({ idx: i, price: arr[i].h, tag, kind: 'H', t: arr[i].t });
+    }
+    if (isL) {
+      const tag = lastL == null ? 'L' : (arr[i].l < lastL ? 'LL' : 'HL');
+      lastL = arr[i].l;
+      lows.push({ idx: i, price: arr[i].l, tag, kind: 'L', t: arr[i].t });
+    }
+  }
+  return [...highs, ...lows].sort((a, b) => a.idx - b.idx);
+}
+
+function _pick3Tw(pivs, cPos) {
+  const C = pivs[cPos];
+  if (!C || cPos < 2) return null;
+  if (C.kind === 'H') {
+    let bPos = -1;
+    for (let j = cPos - 1; j >= 0; j--) if (pivs[j].kind === 'L' && pivs[j].price < C.price) { bPos = j; break; }
+    if (bPos <= 0) return null;
+    const B = pivs[bPos];
+    let aPos = -1;
+    for (let k = bPos - 1; k >= 0; k--) if (pivs[k].kind === 'H' && pivs[k].price > B.price) { aPos = k; break; }
+    if (aPos < 0) return null;
+    return { side: 'short', A: pivs[aPos], B, C };
+  }
+  let bPos = -1;
+  for (let j = cPos - 1; j >= 0; j--) if (pivs[j].kind === 'H' && pivs[j].price > C.price) { bPos = j; break; }
+  if (bPos <= 0) return null;
+  const B = pivs[bPos];
+  let aPos = -1;
+  for (let k = bPos - 1; k >= 0; k--) if (pivs[k].kind === 'L' && pivs[k].price < B.price) { aPos = k; break; }
+  if (aPos < 0) return null;
+  return { side: 'long', A: pivs[aPos], B, C };
+}
+
+function _calcAtrTw(arr, len = 14) {
+  const tr = arr.map((b, i) => i === 0 ? b.h - b.l : Math.max(b.h - b.l, Math.abs(b.h - arr[i - 1].c), Math.abs(b.l - arr[i - 1].c)));
+  const out = new Array(arr.length).fill(null);
+  let sum = 0;
+  for (let i = 0; i < tr.length; i++) {
+    if (i < len) { sum += tr[i]; if (i === len - 1) out[i] = sum / len; }
+    else out[i] = (out[i - 1] * (len - 1) + tr[i]) / len;
+  }
+  return out;
+}
+
+function analyzeBtcFibExt(symLabel, m15, h1, dec = 2) {
+  const swingLen = 5;
+  if (!h1 || h1.length < 25 || !m15 || m15.length < 30) return [];
+  const atr1h = _calcAtrTw(h1, 14);
+  const atr15 = _calcAtrTw(m15, 14);
+  const pivs = _detectPivotsTw(h1, swingLen).filter(p => (p.idx + swingLen) < h1.length);
+  if (pivs.length < 3) return [];
+
+  const findH1 = (ts) => {
+    for (let k = h1.length - 1; k >= 0; k--) if (h1[k].t <= ts) return k;
+    return -1;
+  };
+
+  const out = [];
+  const used = new Set();
+  let activeOpen = false;
+  let lastWaveEndH1 = -1;
+  let lastExitM15 = -1;
+
+  for (let cPos = 2; cPos < pivs.length; cPos++) {
+    if (activeOpen) break;
+    const pick = _pick3Tw(pivs, cPos);
+    if (!pick) continue;
+    const { side, A, B, C } = pick;
+    const wk = `${B.t}_${C.t}`;
+    if (used.has(wk)) continue;
+    if (lastWaveEndH1 >= 0) {
+      const after = pivs.filter(p => p.idx > lastWaveEndH1);
+      if (!after.some(p => p.kind === 'L') || !after.some(p => p.kind === 'H') || B.idx <= lastWaveEndH1 || C.idx <= lastWaveEndH1) {
+        continue;
+      }
+    }
+    const isLong = side === 'long';
+    const leg = Math.abs(B.price - A.price);
+    if (leg <= 0) continue;
+    const buf = Math.max((atr1h[C.idx] || C.price * 0.004) * 0.25, C.price * 0.0008);
+    const tp1 = +(isLong ? (C.price + leg * 1.272) : (C.price - leg * 1.272)).toFixed(dec);
+    const tp2 = +(isLong ? (C.price + leg * 1.886) : (C.price - leg * 1.886)).toFixed(dec);
+    const tp3 = +(isLong ? (C.price + leg * 2.618) : (C.price - leg * 2.618)).toFixed(dec);
+    const sl = +(isLong ? (Math.min(C.price, A.price) - buf) : (Math.max(C.price, A.price) + buf)).toFixed(dec);
+    const confIdx = C.idx + swingLen;
+    let mC = -1, mConf = -1;
+    for (let k = 0; k < m15.length; k++) {
+      if (mC === -1 && m15[k].t >= C.t) mC = k;
+      if (mConf === -1 && m15[k].t >= h1[confIdx].t) { mConf = k; break; }
+    }
+    if (mC < 0 || mConf < 0 || mConf <= lastExitM15) continue;
+
+    let activeOb = null, entry = null, entryIdx = -1;
+    for (let k = Math.max(3, mC + 1); k < Math.min(m15.length, mConf + 192); k++) {
+      const prev = m15[k - 1], cur = m15[k];
+      const atr = atr15[k] || cur.c * 0.004;
+      if ((isLong && cur.l <= sl) || (!isLong && cur.h >= sl)) break;
+      if (Math.abs(cur.c - cur.o) >= atr * 1.15) {
+        if (isLong && prev.c < prev.o && cur.c > cur.o && cur.c > prev.h) activeOb = { top: prev.h, bot: prev.l, mid: (prev.h + prev.l) / 2, bornIdx: k };
+        else if (!isLong && prev.c > prev.o && cur.c < cur.o && cur.c < prev.l) activeOb = { top: prev.h, bot: prev.l, mid: (prev.h + prev.l) / 2, bornIdx: k };
+      }
+      if (!activeOb || k <= activeOb.bornIdx || k < mConf || k <= lastExitM15) continue;
+      if (isLong && cur.c < activeOb.bot) { activeOb = null; continue; }
+      if (!isLong && cur.c > activeOb.top) { activeOb = null; continue; }
+      const hitOb = isLong ? (cur.l <= activeOb.top) : (cur.h >= activeOb.bot);
+      if (hitOb) {
+        let ce = isLong ? Math.min(cur.o, activeOb.top) : Math.max(cur.o, activeOb.bot);
+        if (isLong && ce < activeOb.bot) ce = activeOb.mid;
+        if (!isLong && ce > activeOb.top) ce = activeOb.mid;
+        if (isLong ? (ce > sl && ce < tp1) : (ce < sl && ce > tp1)) { entry = +ce.toFixed(dec); entryIdx = k; break; }
+      }
+    }
+    if (entry == null) continue;
+
+    let status = 'open', closeTime = null, closePrice = null, closeReason = 'Đang mở', exitM15 = -1;
+    let hitTp1 = false;
+    for (let j = entryIdx + 1; j < Math.min(m15.length, entryIdx + 384); j++) {
+      const b = m15[j];
+      if (isLong) {
+        if (!hitTp1 && b.l <= sl) { status = 'loss'; closePrice = sl; closeTime = b.t; closeReason = 'Chạm SL (dưới A)'; exitM15 = j; break; }
+        if (!hitTp1 && b.h >= tp1) { status = 'win'; hitTp1 = true; closePrice = tp1; closeTime = b.t; closeReason = 'Chạm TP1 (Ext 1.272)'; exitM15 = j; break; }
+      } else {
+        if (!hitTp1 && b.h >= sl) { status = 'loss'; closePrice = sl; closeTime = b.t; closeReason = 'Chạm SL (trên A)'; exitM15 = j; break; }
+        if (!hitTp1 && b.l <= tp1) { status = 'win'; hitTp1 = true; closePrice = tp1; closeTime = b.t; closeReason = 'Chạm TP1 (Ext 1.272)'; exitM15 = j; break; }
+      }
+    }
+    const priceDelta = closePrice != null ? +(isLong ? (closePrice - entry) : (entry - closePrice)).toFixed(dec) : null;
+    out.push({
+      id: `btcfib_${C.t}`,
+      sym: symLabel, setupTag: 'Fibonacci', side,
+      entry, sl, tp1, tp2, tp3, status,
+      time: m15[entryIdx].t, closeTime, closePrice, closeReason, priceDelta
+    });
+    used.add(wk);
+    if (status === 'open') activeOpen = true;
+    else {
+      lastWaveEndH1 = Math.max(C.idx, findH1(closeTime));
+      lastExitM15 = exitM15 >= 0 ? exitM15 : entryIdx;
+    }
+  }
+  return out.sort((a, b) => (b.time || 0) - (a.time || 0));
+}
+
 async function main() {
   const st = loadState();
   const now = Date.now();
   const todayKey = vnDayKey(now);
 
-  const [gold, btc15, btc4h] = await Promise.all([
+  const [gold, btc15, btc1h] = await Promise.all([
     fetchGoldData(),
-    fetchBinance('BTCUSDT', '15m', 500),
-    fetchBinance('BTCUSDT', '4h', 200)
+    fetchBinance('BTCUSDT', '15m', 1000),
+    fetchBinance('BTCUSDT', '1h', 500)
   ]);
 
   const results = [];
@@ -617,11 +775,10 @@ async function main() {
     const combined = [...smc.signals, ...h1d, ...h4m15].sort((a, b) => (b.time || 0) - (a.time || 0));
     results.push({ label: 'XAUUSD', src: gold.src, contract: 100, lastPrice: smc.lastPrice, smcSignals: smc.signals, h1dSignals: h1d, h4Signals: h4m15, allSignals: combined });
   }
-  if (btc15) {
-    const smc = analyzeSmcM15('BTCUSDT', btc15, 2);
-    const h4m15 = btc4h ? analyzeH4M15('BTCUSDT', btc15, btc4h, 1, 2) : [];
-    const combined = [...smc.signals, ...h4m15].sort((a, b) => (b.time || 0) - (a.time || 0));
-    results.push({ label: 'BTCUSDT', src: 'Binance', contract: 1, lastPrice: smc.lastPrice, smcSignals: smc.signals, h1dSignals: [], h4Signals: h4m15, allSignals: combined });
+  if (btc15 && btc1h) {
+    const lastPx = btc15[btc15.length - 1]?.c ?? null;
+    const fib = analyzeBtcFibExt('BTCUSDT', btc15, btc1h, 2);
+    results.push({ label: 'BTCUSDT', src: 'Binance', contract: 1, lastPrice: lastPx, smcSignals: [], h1dSignals: [], h4Signals: [], fibSignals: fib, allSignals: fib });
   }
 
   if (!results.length) {
@@ -635,6 +792,8 @@ async function main() {
     const latestSmc = r.smcSignals[0] || null;
     const latestH1d = r.h1dSignals[0] || null;
     const latestH4 = r.h4Signals[0] || null;
+    const latestFib = (r.fibSignals || [])[0] || null;
+    if (latestFib && !st.sent[latestFib.id]) hasNewSignal = true;
     if (latestSmc && !st.sent[latestSmc.id]) hasNewSignal = true;
     if (latestH1d && !st.sent[latestH1d.id]) hasNewSignal = true;
     if (latestH4 && !st.sent[latestH4.id]) hasNewSignal = true;
@@ -655,7 +814,7 @@ async function main() {
   if (hasNewClosed) tags.push('🔔 Đóng');
 
   const lines = [
-    `<b>📊 49TRADING · ${fmtVn(now)}</b>` + (tags.length ? `  <i>${tags.join(' · ')}</i>` : '')
+    `<b>📊 XAUPRO · ${fmtVn(now)}</b>` + (tags.length ? `  <i>${tags.join(' · ')}</i>` : '')
   ];
 
   const shortSrc = (s) => {
@@ -665,7 +824,7 @@ async function main() {
     if (s.includes('Binance')) return 'BN';
     return s;
   };
-  const shortTag = (t) => t === '1H PK kép' ? '1H PK' : (t === 'H4/M15' ? 'H4' : 'SMC');
+  const shortTag = (t) => t === 'Fibonacci' ? 'Fib' : (t === '1H PK kép' ? '1H PK' : (t === 'H4/M15' ? 'H4' : 'SMC'));
 
   let allW = 0, allL = 0, allClosedUsd = 0, allOpenCount = 0, allOpenUsd = 0;
   for (const r of results) {
