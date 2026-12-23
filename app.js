@@ -2160,6 +2160,94 @@
     };
   }
 
+  // V8.2 Audit Trail & Timeline Integrity (event_id, created_at, updated_at, event_at, closed_at, duration_seconds, data_source, audit_log)
+  function applyAuditTrailV82(signals, sym = 'XAUUSD', nowTs = Date.now()) {
+    const list = signals || [];
+    const dataSource = sym === 'BTCUSDT' ? 'Binance' : 'Twelve Data XAU/USD';
+    const seenEventIds = new Set();
+    let missingClosedAt = 0;
+    let unexpectedClosedAt = 0;
+    let staleCount = 0;
+    let duplicateCount = 0;
+    let lossTraceCount = 0;
+    const isTerminal = (st) => st === 'win' || st === 'loss' || st === 'be' || st === 'expired' || st === 'cancelled';
+
+    for (let i = 0; i < list.length; i++) {
+      const s = list[i];
+      const st = s.status || 'unknown';
+      const createdAt = Number.isFinite(s.created_at) ? s.created_at : (Number.isFinite(s.time) ? s.time : nowTs);
+      const eventAt = Number.isFinite(s.event_at) ? s.event_at : (Number.isFinite(s.time) ? s.time : createdAt);
+      const rawClosedAt = Number.isFinite(s.closed_at) ? s.closed_at : (Number.isFinite(s.closeTime) ? s.closeTime : null);
+      const term = isTerminal(st);
+      const closedAt = term ? rawClosedAt : null;
+      const updatedAt = term && closedAt != null ? Math.max(createdAt, closedAt) : Math.max(createdAt, Number(s.updated_at || nowTs));
+      const durationSec = (term && closedAt != null && closedAt >= createdAt) ? Math.round((closedAt - createdAt) / 1000) : null;
+
+      // Deterministic unique event_id (never reused within list)
+      let baseId = s.event_id || s.id || `${sym}_${s.tf || '15m'}_${s.side || 'x'}_${eventAt}_${Math.round((s.entry || 0) * 100)}`;
+      let evId = String(baseId);
+      let salt = 1;
+      while (seenEventIds.has(evId)) {
+        evId = `${baseId}_d${salt++}`;
+      }
+      seenEventIds.add(evId);
+
+      // Append-only audit_log (preserve prior entries if already recorded)
+      const log = Array.isArray(s.audit_log) ? s.audit_log.slice() : [];
+      const hasStep = (step) => log.some(e => e.event === step);
+      const pushLog = (ts, event, fromSt, toSt, price, reason) => {
+        log.push({ ts, event, from: fromSt, to: toSt, price: price ?? null, source: dataSource, reason: reason || '' });
+      };
+      if (!hasStep('CREATED')) pushLog(createdAt, 'CREATED', null, 'pending', s.entry, s.waveId ? `Wave ${s.waveId} · ${s.duplicateStatus || 'independent_setup'}` : 'Tạo tín hiệu');
+      if (st !== 'pending' && !hasStep('ACTIVATED')) pushLog(eventAt, 'ACTIVATED', 'pending', 'open', s.entry, 'Kích hoạt / khớp lệnh');
+      if ((s.hitTp1 || st === 'win') && s.tp1 != null && !hasStep('TP1_HIT')) pushLog(closedAt || updatedAt, 'TP1_HIT', 'open', 'open', s.tp1, 'Chạm TP1');
+      if (s.hitTp2 && s.tp2 != null && !hasStep('TP2_HIT')) pushLog(closedAt || updatedAt, 'TP2_HIT', 'open', 'open', s.tp2, 'Chạm TP2');
+      if (s.hitTp3 && s.tp3 != null && !hasStep('TP3_HIT')) pushLog(closedAt || updatedAt, 'TP3_HIT', 'open', 'open', s.tp3, 'Chạm TP3');
+      if (term && !hasStep('CLOSED')) {
+        pushLog(closedAt || updatedAt, 'CLOSED', st === 'expired' ? 'pending' : 'open', st, s.closePrice ?? (st === 'win' ? s.tp1 : (st === 'loss' ? s.sl : null)), s.closeReason || s.cancelReason || (st === 'win' ? 'Chốt lãi' : (st === 'loss' ? 'Chạm SL' : 'Kết thúc')));
+      }
+      log.sort((a, b) => (a.ts || 0) - (b.ts || 0));
+
+      // Root-cause classification for LOSS / SL records (Section 6)
+      let lossCause = null;
+      if (st === 'loss') {
+        lossTraceCount++;
+        if (!Number.isFinite(s.entry) || !Number.isFinite(s.sl)) lossCause = 'Thiếu dữ liệu Entry/SL';
+        else if (s.duplicateStatus === 'duplicate_of' || s.duplicateStatus === 'same_setup') lossCause = 'Bản ghi trùng / cùng setup';
+        else if (closedAt == null) lossCause = 'Thiếu timestamp đóng lệnh';
+        else if (closedAt < createdAt) lossCause = 'Timestamp lệch (đóng trước mở)';
+        else lossCause = 'Đúng quy tắc SL (có bằng chứng log)';
+      }
+
+      if (term && closedAt == null) missingClosedAt++;
+      if (!term && rawClosedAt != null) unexpectedClosedAt++;
+      if (!term && (nowTs - updatedAt) > 24 * 3600000) staleCount++;
+      if (s.duplicateStatus === 'duplicate_of' || s.duplicateStatus === 'same_setup') duplicateCount++;
+
+      s.event_id = evId;
+      s.created_at = createdAt;
+      s.event_at = eventAt;
+      s.updated_at = updatedAt;
+      s.closed_at = closedAt;
+      s.duration_seconds = durationSec;
+      s.data_source = dataSource;
+      s.audit_log = log;
+      s.loss_cause = lossCause;
+    }
+
+    return {
+      totalRaw: list.length,
+      validCount: list.length - duplicateCount,
+      duplicateCount,
+      missingClosedAt,
+      unexpectedClosedAt,
+      staleCount,
+      lossTraceCount,
+      dataSource,
+      checkedAt: nowTs
+    };
+  }
+
   // Automatic Liquidity Detection: EQH/EQL, PDH/PDL, Swing H/L, Asia H/L (UTC+7 07:00-14:00)
   function detectLiquidity(arr, swingLen = 5) {
     if (!arr || arr.length < 24) {
@@ -7262,6 +7350,7 @@
     const _wkList = cur.list.filter(x => utcWeekKey(x.time || 0) === _thisWkKey);
     const _timeMode = state.shTimeFilter || 'day';
     const all = _timeMode === 'day' ? _dayList : (_timeMode === 'week' ? _wkList : cur.list);
+    const _audit = applyAuditTrailV82(all, state.shSym);
     const _v81 = computeWaveAnalyticsV8(all, _waveRegAll.waves);
     const wins = all.filter(x => x.status === 'win').length;
     const losses = all.filter(x => x.status === 'loss').length;
@@ -7315,6 +7404,12 @@
         <span>Wave WR: <b style="color:#2563eb">${_v81.closedWaves > 0 ? _v81.waveWr + '% (' + _v81.waveWins + '/' + _v81.closedWaves + ')' : '—'}</b></span>
         <span>Sóng: <b>${_v81.totalWaves}W</b> (${_v81.sameWaveCount} cùng sóng)</span>
         <span>AvgR: <b class="${_v81.avgR >= 0 ? 'up' : 'down'}">${_v81.avgR >= 0 ? '+' : ''}${_v81.avgR}R</b> · DD: <b class="down">-${_v81.maxDrawdownR}R</b></span>
+      </div>
+      <div style="display:flex;flex-wrap:wrap;gap:6px;margin:0 0 5px;padding:4px 7px;border-radius:6px;background:var(--bg-2);border:1px dashed var(--border);font-size:9px;color:var(--text-2);line-height:1.35">
+        <span><b>Kiểm toán V8.2</b></span>
+        <span>Gốc: <b>${_audit.totalRaw}</b> · Hợp lệ: <b class="up">${_audit.validCount}</b> · Trùng: <b>${_audit.duplicateCount}</b></span>
+        <span>Lỗi TS: <b class="${(_audit.missingClosedAt + _audit.unexpectedClosedAt) > 0 ? 'down' : 'up'}">${_audit.missingClosedAt + _audit.unexpectedClosedAt}</b> · Cũ&gt;24h: <b>${_audit.staleCount}</b></span>
+        <span>Nguồn: <b>${_audit.dataSource}</b></span>
       </div>
       <div class="acc-meter"><i style="width:${wr}%;background:${wr >= 55 ? 'var(--up)' : (wr >= 45 ? 'var(--gold)' : 'var(--down)')}"></i></div>
     `;
@@ -7372,6 +7467,13 @@
           <span>🕒 Vào: ${fmtTimeUtc7(s.time)}</span>
           <span>${s.atrTf ? 'ATR ' + TF_LBL[s.atrTf] : (s.source === 'live' ? 'Live' : 'Lịch sử')}${s.tightRange ? ' · Biên hẹp' : ''}${s.isSideway ? ' · Sideway' : ''}</span>
         </div>
+        <details style="margin-top:3px;font-size:9px;color:var(--text-3)">
+          <summary style="cursor:pointer;user-select:none">🔎 Truy vết: <code>${s.event_id || '—'}</code> · ${s.data_source || '—'}${s.duration_seconds != null ? ` · ${Math.round(s.duration_seconds / 60)}p` : ''}</summary>
+          <div style="margin-top:3px;padding:4px 6px;border-radius:4px;background:var(--bg-2);border:1px solid var(--border);line-height:1.45">
+            ${s.loss_cause ? `<div><b>Nguyên nhân SL/LOSS:</b> ${s.loss_cause}</div>` : ''}
+            ${(s.audit_log || []).map(ev => `<div>• <b>${ev.event}</b> (${fmtTimeUtc7(ev.ts)})${ev.price != null ? ` @ ${fmtP(ev.price, s.sym)}` : ''}${ev.reason ? ` — ${ev.reason}` : ''}</div>`).join('')}
+          </div>
+        </details>
         ${(s.status === 'win' || s.status === 'loss') && (s.closeTime || s.priceDelta != null) ? `<div class="sh-close-row">
           <span>🏁 Đóng: ${s.closeTime ? fmtTimeUtc7(s.closeTime) : '—'}${s.closePrice != null ? ' @ ' + fmtP(s.closePrice, s.sym) : ''}${s.closeReason ? `<span class="sh-exit-tag ${(s.priceDelta || 0) >= 0 ? 'ok' : ''}">${s.closeReason}</span>` : ''}</span>
           <b class="${(s.priceDelta || 0) >= 0 ? 'up' : 'down'}">${s.priceDelta != null ? ((s.priceDelta >= 0 ? '+' : '') + fmtP(s.priceDelta, s.sym) + ' giá') : ''}</b>
