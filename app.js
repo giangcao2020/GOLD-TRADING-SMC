@@ -5804,9 +5804,10 @@
       }
       if (aPos < 0) return null;
       const A = pivs[aPos];
-      const isStrict = A.tag === 'LH' && B.tag === 'LL' && C.tag === 'LH' && A.price > C.price;
-      if (isStrict) {
-        return { side: 'short', pattern: 'LH–LL–LH', isStrict: true, A, B, C };
+      const isTrendShort = A.tag === 'LH' && B.tag === 'LL' && C.tag === 'LH' && A.price > C.price;
+      const isRevShort = A.tag === 'HH' && B.tag === 'HL' && C.tag === 'LH' && A.price > C.price;
+      if (isTrendShort || isRevShort) {
+        return { side: 'short', pattern: isTrendShort ? 'LH–LL–LH' : 'HH–HL–LH', isStrict: true, A, B, C };
       }
       if (!allowFallback) return null;
       return { side: 'short', pattern: 'Swing H–L–H', isStrict: false, A, B, C };
@@ -5828,9 +5829,10 @@
       }
       if (aPos < 0) return null;
       const A = pivs[aPos];
-      const isStrict = A.tag === 'HL' && B.tag === 'HH' && C.tag === 'HL' && A.price < C.price;
-      if (isStrict) {
-        return { side: 'long', pattern: 'HL–HH–HL', isStrict: true, A, B, C };
+      const isTrendLong = A.tag === 'HL' && B.tag === 'HH' && C.tag === 'HL' && A.price < C.price;
+      const isRevLong = A.tag === 'LL' && B.tag === 'LH' && C.tag === 'HL' && A.price < C.price;
+      if (isTrendLong || isRevLong) {
+        return { side: 'long', pattern: isTrendLong ? 'HL–HH–HL' : 'LL–LH–HL', isStrict: true, A, B, C };
       }
       if (!allowFallback) return null;
       return { side: 'long', pattern: 'Swing L–H–L', isStrict: false, A, B, C };
@@ -5871,37 +5873,24 @@
       };
     };
 
-    // BTC: KHÔNG tính HH/LL vừa phá làm setup mới — lùi lại giữ setup trước đó cho tới khi có đủ 2 SWING xác nhận phía sau HH/LL
+    // BTC: Giữ setup trong 10 nến H1 kể từ khi C được xác nhận (confIdx = C.idx + L)
     if (sym === 'BTCUSDT') {
+      const ema50 = calcEMA(h1Arr, 50);
       const confirmedPivs = pivs.filter(p => (p.idx + L) < h1Arr.length);
       if (confirmedPivs.length < 3) return null;
       let heldObj = null;
-      let lastEndIdx = -1;
-      let breakoutLockIdx = -1;
+      let holdUntilIdx = -1;
       for (let i = 2; i < confirmedPivs.length; i++) {
-        const pCur = confirmedPivs[i];
         const cand = _pickSmc3PointAt(confirmedPivs, i, true);
-        if (pCur.tag === 'HH' || pCur.tag === 'LL') {
-          // Mới phá tạo HH/LL -> không tính vào setup, lùi lại chờ thêm 2 swing xác nhận phía sau
-          breakoutLockIdx = Math.max(breakoutLockIdx, pCur.idx);
-          continue;
-        }
         if (!cand) continue;
-        if (breakoutLockIdx >= 0) {
-          const swingsAfterBo = confirmedPivs.filter(p => p.idx > breakoutLockIdx);
-          if (swingsAfterBo.length < 2 || cand.B.idx <= breakoutLockIdx || cand.C.idx <= breakoutLockIdx) {
-            continue; // Chưa đủ 2 swing xác nhận sau HH/LL -> giữ setup trước
-          }
-        }
-        if (lastEndIdx >= 0) {
-          const afterPivs = confirmedPivs.filter(p => p.idx > lastEndIdx);
-          if (afterPivs.length < 2 || !afterPivs.some(p => p.kind === 'L') || !afterPivs.some(p => p.kind === 'H') || cand.B.idx <= lastEndIdx || cand.C.idx <= lastEndIdx) {
-            continue; // Chưa đủ 2 swing xác nhận sau sóng cũ -> giữ setup trước
-          }
+        const cConf = cand.C.idx + L;
+        if (cConf >= h1Arr.length) continue;
+        // Lọc xu hướng H1 EMA50 (2 chiều)
+        if (ema50[cConf] != null) {
+          const ok = cand.side === 'long' ? (h1Arr[cConf].c > ema50[cConf]) : (h1Arr[cConf].c < ema50[cConf]);
+          if (!ok) continue;
         }
         heldObj = buildExtObj(cand);
-        lastEndIdx = cand.C.idx;
-        breakoutLockIdx = -1;
       }
       return heldObj;
     }
@@ -5919,9 +5908,10 @@
     const h1 = state.candles[keyOf(sym, '1h')] || [];
     const m15 = state.candles[keyOf(sym, '15m')] || [];
     const swingLen = state.cfg?.swingLen || 5;
-    if (h1.length < Math.max(25, swingLen * 3) || m15.length < 30) return [];
+    if (h1.length < Math.max(55, swingLen * 3) || m15.length < 30) return [];
     const dec = symMeta(sym).dec || 2;
     const atr1h = calcATR(h1, 14);
+    const ema50h1 = calcEMA(h1, 50);
     const atr15 = calcATR(m15, 14);
     const pivs = _getSmcTaggedPivots(h1, swingLen);
     if (pivs.length < 3) return [];
@@ -5935,62 +5925,29 @@
     }
 
     const findH1IdxAt = (ts) => {
-      let res = -1;
       for (let k = h1.length - 1; k >= 0; k--) {
-        if (h1[k].t <= ts) { res = k; break; }
+        if (h1[k].t <= ts) return k;
       }
-      return res;
+      return -1;
     };
 
     const out = [];
     const usedWaveKeys = new Set();
-    let activeTradeOpen = false;
-    let lastWaveEndH1Idx = -1;
-    let breakoutLockIdx = -1;
-    let lastExitM15Idx = -1;
+    let holdUntilH1 = -1;
     let heldPending = null;
 
     for (let cPos = 2; cPos < confirmedPivs.length; cPos++) {
-      // Quy tắc 1: BTC chỉ có DUY NHẤT 1 lệnh đang mở tại một thời điểm — giữ setup hiện tại nếu chưa đóng
-      if (activeTradeOpen) break;
-
-      const pCur = confirmedPivs[cPos];
-      if (pCur.tag === 'HH' || pCur.tag === 'LL') {
-        // Mới phá tạo HH/LL -> không tính làm điểm C vào lệnh ngay, lùi lại chờ thêm 2 swing xác nhận phía sau
-        breakoutLockIdx = Math.max(breakoutLockIdx, pCur.idx);
-        continue;
-      }
-
       const pick = _pickSmc3PointAt(confirmedPivs, cPos, true);
       if (!pick) continue;
       const { side, pattern, A, B, C } = pick;
       const waveKey = `${B.t}_${C.t}`;
       if (usedWaveKeys.has(waveKey)) continue;
 
-      // Quy tắc 2: Từ điểm HH/LL mới phá phải có thêm >= 2 SWING xác nhận phía sau mới chuẩn bị setup tiếp
-      if (breakoutLockIdx >= 0) {
-        const swingsAfterBo = confirmedPivs.filter(p => p.idx > breakoutLockIdx);
-        if (swingsAfterBo.length < 2 || B.idx <= breakoutLockIdx || C.idx <= breakoutLockIdx) {
-          continue;
-        }
-      }
-
-      // Quy tắc 3: Sóng cũ đã đạt -> bắt buộc chờ ĐÁY (L) + ĐỈNH (H) (tối thiểu 2 swing) xác nhận phía sau rồi mới chuẩn bị setup tiếp
-      if (lastWaveEndH1Idx >= 0) {
-        const afterPivs = confirmedPivs.filter(p => p.idx > lastWaveEndH1Idx);
-        const hasNewLow = afterPivs.some(p => p.kind === 'L');
-        const hasNewHigh = afterPivs.some(p => p.kind === 'H');
-        if (afterPivs.length < 2 || !hasNewLow || !hasNewHigh || B.idx <= lastWaveEndH1Idx || C.idx <= lastWaveEndH1Idx) {
-          continue; // Chưa đủ điều kiện sóng mới -> giữ setup hiện tại
-        }
-      }
-
       const isLong = side === 'long';
       const leg = Math.abs(B.price - A.price);
       if (leg <= 0) continue;
       const aVal = atr1h[C.idx] || (C.price * 0.004);
       const buf = Math.max(aVal * 0.25, C.price * 0.0008);
-      // BTC: TP1 = Ext 1.272, TP2 = Ext 1.886, TP3 = Ext 2.618; SL dưới/trên sóng A
       const tp1 = +(isLong ? (C.price + leg * 1.272) : (C.price - leg * 1.272)).toFixed(dec);
       const tp2 = +(isLong ? (C.price + leg * 1.886) : (C.price - leg * 1.886)).toFixed(dec);
       const tp3 = +(isLong ? (C.price + leg * 2.618) : (C.price - leg * 2.618)).toFixed(dec);
@@ -5998,15 +5955,15 @@
 
       const confIdx = C.idx + swingLen;
       if (confIdx >= h1.length) continue;
-      const _rsiTag = `BTC Fib Lock`;
 
       let mC = -1, mConf = -1;
       for (let k = 0; k < m15.length; k++) {
         if (mC === -1 && m15[k].t >= C.t) mC = k;
         if (mConf === -1 && m15[k].t >= h1[confIdx].t) { mConf = k; break; }
       }
-      if (mC < 0 || mConf < 0 || mConf <= lastExitM15Idx) continue;
+      if (mC < 0 || mConf < 0) continue;
 
+      // Giữ setup tối đa 10 nến H1 (= 40 nến M15) kể từ khi C được xác nhận
       let activeOb = null;
       let entry = null, entryIdx = -1, entryTag = '';
       const scanEnd = Math.min(m15.length, mConf + 192);
@@ -6023,14 +5980,12 @@
             activeOb = { top: prev.h, bot: prev.l, mid: (prev.h + prev.l) / 2, bornIdx: k };
           }
         }
-        if (!activeOb || k <= activeOb.bornIdx || k < mConf || k <= lastExitM15Idx) continue;
+        if (!activeOb || k <= activeOb.bornIdx || k < mConf) continue;
 
-        // Hủy OB nếu đóng nến phá thủng ngược hướng
         if (isLong && cur.c < activeOb.bot) { activeOb = null; continue; }
         if (!isLong && cur.c > activeOb.top) { activeOb = null; continue; }
 
         let candEntry = null, candTag = '';
-        // Cách 1: Giá quay về chạm retest Swing OB M15
         const hitOb = isLong ? (cur.l <= activeOb.top) : (cur.h >= activeOb.bot);
         if (hitOb) {
           candEntry = isLong ? Math.min(cur.o, activeOb.top) : Math.max(cur.o, activeOb.bot);
@@ -6038,7 +5993,6 @@
           if (!isLong && candEntry > activeOb.top) candEntry = activeOb.mid;
           candTag = 'M15 Swing OB Retest';
         } else {
-          // Cách 2: Không chạm OB nhưng giá gần OB (<= 1.0 ATR15) + có MSS/CHoCH/BOS cùng hướng
           const distToOb = isLong ? Math.max(0, cur.l - activeOb.top) : Math.max(0, activeOb.bot - cur.h);
           const evs = structByBar.get(k) || [];
           const hitStruct = evs.find(e => e.dir === (isLong ? 'up' : 'dn'));
@@ -6050,6 +6004,12 @@
         if (candEntry != null) {
           const validGeom = isLong ? (candEntry > sl && candEntry < tp1) : (candEntry < sl && candEntry > tp1);
           if (!validGeom) continue;
+          // Lọc xu hướng H1 EMA50 (2 chiều) tại thời điểm vào lệnh
+          const hi = findH1IdxAt(cur.t);
+          if (hi < 0 || ema50h1[hi] == null) continue;
+          const emaOk = isLong ? (h1[hi].c > ema50h1[hi]) : (h1[hi].c < ema50h1[hi]);
+          if (!emaOk) continue;
+
           entry = +candEntry.toFixed(dec);
           entryIdx = k;
           entryTag = candTag;
@@ -6058,8 +6018,11 @@
       }
 
       if (entry == null) {
-        // Giữ setup chờ hợp lệ gần nhất cho tới khi có setup mới đủ điều kiện
-        if (activeOb) {
+        // Chỉ giữ pending nếu đang trong cửa sổ 10 nến H1 sau C xác nhận và thuận H1 EMA50
+        const hiNow = findH1IdxAt(m15[m15.length - 1].t);
+        const within10 = (h1.length - 1 - confIdx) <= 48;
+        const emaOkNow = hiNow >= 0 && ema50h1[hiNow] != null && (isLong ? (h1[hiNow].c > ema50h1[hiNow]) : (h1[hiNow].c < ema50h1[hiNow]));
+        if (activeOb && within10 && emaOkNow) {
           const pEntry = +(isLong ? activeOb.top : activeOb.bot).toFixed(dec);
           const validP = isLong ? (pEntry > sl && pEntry < tp1) : (pEntry < sl && pEntry > tp1);
           if (validP) {
@@ -6070,8 +6033,8 @@
               side, entry: pEntry, sl, tp1, tp2, tp3,
               hitTp1: false, hitTp2: false, hitTp3: false, beMoved: false, tpReachedPct: 0,
               tpLabel: 'Ext 1.272 / 1.886 / 2.618',
-              entryTrigger: `${pattern} (${A.tag}→${B.tag}→${C.tag}) · ${_rsiTag} · Chờ OB (${fmtP(activeOb.bot, sym)}–${fmtP(activeOb.top, sym)}) / MSS`,
-              ictTag: 'BTC OB+Ext',
+              entryTrigger: `${pattern} (${A.tag}→${B.tag}→${C.tag}) · H1 EMA50 · Chờ OB (48H)`,
+              ictTag: 'BTC EMA50+Ext',
               srcSetupLbl: 'Fibonacci',
               rr: +(Math.abs(tp1 - pEntry) / risk).toFixed(2),
               rr1: +(Math.abs(tp1 - pEntry) / risk).toFixed(2),
@@ -6079,8 +6042,8 @@
               rr3: +(Math.abs(tp3 - pEntry) / risk).toFixed(2),
               status: 'pending',
               session: getSessionNameUtc7(h1[confIdx].t),
-              grade: (pattern === 'LH–LL–LH' || pattern === 'HL–HH–HL') ? 'A+' : 'A',
-              time: h1[confIdx].t, closeTime: null, closePrice: null, closeReason: 'Giữ setup · Chờ M15 Swing OB / MSS',
+              grade: (pattern === 'LH–LL–LH' || pattern === 'HL–HH–HL' || pattern === 'HH–HL–LH' || pattern === 'LL–LH–HL') ? 'A+' : 'A',
+              time: h1[confIdx].t, closeTime: null, closePrice: null, closeReason: 'Giữ 48H · Chờ OB / MSS',
               priceDelta: null,
               source: 'Binance BTCUSDT'
             };
@@ -6092,22 +6055,29 @@
       const risk = Math.max(1e-6, Math.abs(entry - sl));
       let status = 'open', closeTime = null, closePrice = null, closeReason = 'Đang mở';
       let hitTp1 = false, hitTp2 = false, hitTp3 = false;
-      let exitM15Idx = -1;
-      for (let j = entryIdx + 1; j < Math.min(m15.length, entryIdx + 384); j++) {
+      const endJ = Math.min(m15.length, entryIdx + 384);
+      for (let j = entryIdx + 1; j < endJ; j++) {
         const bar = m15[j];
         if (isLong) {
-          if (!hitTp1 && bar.l <= sl) { status = 'loss'; closePrice = sl; closeTime = bar.t; closeReason = 'Chạm SL (dưới A)'; exitM15Idx = j; break; }
-          if (!hitTp1 && bar.h >= tp1) { status = 'win'; hitTp1 = true; closePrice = tp1; closeTime = bar.t; closeReason = 'Chạm TP1 (Ext 1.272)'; exitM15Idx = j; }
+          if (!hitTp1 && bar.l <= sl) { status = 'loss'; closePrice = sl; closeTime = bar.t; closeReason = 'Chạm SL (dưới A)'; break; }
+          if (!hitTp1 && bar.h >= tp1) { status = 'win'; hitTp1 = true; closePrice = tp1; closeTime = bar.t; closeReason = 'Chạm TP1 (Ext 1.272)'; }
           if (hitTp1 && !hitTp2 && bar.h >= tp2) hitTp2 = true;
-          if (hitTp2 && !hitTp3 && bar.h >= tp3) { hitTp3 = true; exitM15Idx = j; break; }
-          if (hitTp1 && bar.l <= sl) { exitM15Idx = j; break; }
+          if (hitTp2 && !hitTp3 && bar.h >= tp3) { hitTp3 = true; break; }
+          if (hitTp1 && bar.l <= sl) break;
         } else {
-          if (!hitTp1 && bar.h >= sl) { status = 'loss'; closePrice = sl; closeTime = bar.t; closeReason = 'Chạm SL (trên A)'; exitM15Idx = j; break; }
-          if (!hitTp1 && bar.l <= tp1) { status = 'win'; hitTp1 = true; closePrice = tp1; closeTime = bar.t; closeReason = 'Chạm TP1 (Ext 1.272)'; exitM15Idx = j; }
+          if (!hitTp1 && bar.h >= sl) { status = 'loss'; closePrice = sl; closeTime = bar.t; closeReason = 'Chạm SL (trên A)'; break; }
+          if (!hitTp1 && bar.l <= tp1) { status = 'win'; hitTp1 = true; closePrice = tp1; closeTime = bar.t; closeReason = 'Chạm TP1 (Ext 1.272)'; }
           if (hitTp1 && !hitTp2 && bar.l <= tp2) hitTp2 = true;
-          if (hitTp2 && !hitTp3 && bar.l <= tp3) { hitTp3 = true; exitM15Idx = j; break; }
-          if (hitTp1 && bar.h >= sl) { exitM15Idx = j; break; }
+          if (hitTp2 && !hitTp3 && bar.l <= tp3) { hitTp3 = true; break; }
+          if (hitTp1 && bar.h >= sl) break;
         }
+      }
+      if (status === 'open' && (entryIdx + 384) <= m15.length) {
+        const ex = m15[endJ - 1];
+        closePrice = ex.c; closeTime = ex.t;
+        const dp = isLong ? (closePrice - entry) : (entry - closePrice);
+        status = dp >= 0 ? 'win' : 'loss';
+        closeReason = 'Quá hạn 4 ngày';
       }
       const priceDelta = closePrice != null ? +(isLong ? (closePrice - entry) : (entry - closePrice)).toFixed(dec) : null;
       out.push({
@@ -6117,8 +6087,8 @@
         hitTp1, hitTp2, hitTp3, beMoved: false,
         tpReachedPct: hitTp3 ? 100 : (hitTp2 ? 67 : (hitTp1 ? 33 : 0)),
         tpLabel: 'Ext 1.272 / 1.886 / 2.618',
-        entryTrigger: `${pattern} (${A.tag}→${B.tag}→${C.tag}) · ${_rsiTag} · ${entryTag}`,
-        ictTag: 'BTC OB+Ext',
+        entryTrigger: `${pattern} (${A.tag}→${B.tag}→${C.tag}) · H1 EMA50 · ${entryTag}`,
+        ictTag: 'BTC EMA50+Ext',
         srcSetupLbl: 'Fibonacci',
         rr: +(Math.abs(tp1 - entry) / risk).toFixed(2),
         rr1: +(Math.abs(tp1 - entry) / risk).toFixed(2),
@@ -6126,26 +6096,16 @@
         rr3: +(Math.abs(tp3 - entry) / risk).toFixed(2),
         status,
         session: getSessionNameUtc7(m15[entryIdx].t),
-        grade: (pattern === 'LH–LL–LH' || pattern === 'HL–HH–HL') ? 'A+' : 'A',
+        grade: (pattern === 'LH–LL–LH' || pattern === 'HL–HH–HL' || pattern === 'HH–HL–LH' || pattern === 'LL–LH–HL') ? 'A+' : 'A',
         time: m15[entryIdx].t, closeTime, closePrice, closeReason,
         priceDelta,
         source: 'Binance BTCUSDT'
       });
       usedWaveKeys.add(waveKey);
-      breakoutLockIdx = -1;
       heldPending = null;
-
-      if (status === 'open') {
-        activeTradeOpen = true;
-      } else {
-        // Sóng cũ đã kết thúc: khóa tại max(C.idx, nến H1 lúc đóng lệnh) -> chờ tạo đủ ĐÁY + ĐỈNH xác nhận mới sau mốc này
-        const exitH1 = closeTime ? findH1IdxAt(closeTime) : C.idx;
-        lastWaveEndH1Idx = Math.max(C.idx, exitH1);
-        lastExitM15Idx = Math.max(lastExitM15Idx, exitM15Idx >= 0 ? exitM15Idx : entryIdx);
-      }
     }
 
-    if (!activeTradeOpen && heldPending) {
+    if (!out.some(x => x.status === 'open') && heldPending) {
       out.push(heldPending);
     }
     return out.sort((a, b) => (b.time || 0) - (a.time || 0)).slice(0, limit);
@@ -6286,7 +6246,7 @@
             rr3: +(Math.abs(tp3 - pEntry) / risk).toFixed(2),
             status: 'pending',
             session: getSessionNameUtc7(h1[confIdx].t),
-            grade: (pattern === 'LH–LL–LH' || pattern === 'HL–HH–HL') ? 'A+' : 'A',
+            grade: (pattern === 'LH–LL–LH' || pattern === 'HL–HH–HL' || pattern === 'HH–HL–LH' || pattern === 'LL–LH–HL') ? 'A+' : 'A',
             time: h1[confIdx].t, closeTime: null, closePrice: null, closeReason: 'Chờ hồi M15 0.618–0.786',
             priceDelta: null,
             source: isXau ? (state.candleSource[keyOf(sym, '1h')] || state.xauActiveSource || 'Twelve Data XAU/USD') : 'Binance BTCUSDT'
@@ -6334,7 +6294,7 @@
         rr3: +(Math.abs(tp3 - entry) / risk).toFixed(2),
         status,
         session: getSessionNameUtc7(m15[entryIdx].t),
-        grade: (pattern === 'LH–LL–LH' || pattern === 'HL–HH–HL') ? 'A+' : 'A',
+        grade: (pattern === 'LH–LL–LH' || pattern === 'HL–HH–HL' || pattern === 'HH–HL–LH' || pattern === 'LL–LH–HL') ? 'A+' : 'A',
         time: m15[entryIdx].t, closeTime, closePrice, closeReason, priceDelta,
         source: isXau ? (state.candleSource[keyOf(sym, '1h')] || state.xauActiveSource || 'Twelve Data XAU/USD') : 'Binance BTCUSDT'
       });
