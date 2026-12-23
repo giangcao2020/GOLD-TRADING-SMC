@@ -6301,6 +6301,9 @@
         continue;
       }
 
+      // V125: Kiểm tra lại SL theo giá Entry thực tế tại nến vào lệnh trên H1
+      const _entH1Idx = getH1IdxAt(m15[entryIdx]?.t || C.t);
+      if (_entH1Idx >= 20) sl = _pickTightH1ObSl(entry, _entH1Idx, sl);
       const risk = Math.max(1e-6, Math.abs(entry - sl));
       let status = 'open', closeTime = null, closePrice = null, closeReason = 'Đang mở';
       let hitTp1 = false, hitTp2 = false, hitTp3 = false;
@@ -6430,28 +6433,36 @@
       }
       // V6.8: Đặt SL sau điểm A (LH/HL đầu tiên) ± 0.25 ATR1H
       let sl = +(isLong ? (Math.min(C.price, A.price) - buf) : (Math.max(C.price, A.price) + buf)).toFixed(dec);
-      // V124: Khi SL quá rộng (ATR cao), dời SL về sát trên/dưới OB hoặc IOB H1 thuận xu hướng ± 0.25 ATR1H
-      const _baseDist = Math.abs(C.price - sl);
-      if (_baseDist > aVal * 2.2) {
-        const _h1Sub = h1.slice(Math.max(0, C.idx - 80), Math.min(h1.length, C.idx + swingLen + 1));
-        if (_h1Sub.length >= 20) {
-          const _dirWant = isLong ? 'bull' : 'bear';
-          const _h1Obs = (typeof detectOBs === 'function' ? detectOBs(_h1Sub, 1.05, 8) : []).filter(o => o.type === _dirWant);
-          const _h1Iobs = (typeof detectIOBs === 'function' ? detectIOBs(_h1Sub, 3) : []).filter(o => o.type === _dirWant);
-          const _cands = [..._h1Obs, ..._h1Iobs].filter(o => isLong ? (o.bot < C.price) : (o.top > C.price));
-          if (_cands.length) {
-            const _pickOb = _cands.reduce((best, cur) => {
-              const bd = Math.abs((isLong ? best.bot : best.top) - C.price);
-              const cd = Math.abs((isLong ? cur.bot : cur.top) - C.price);
-              return cd < bd ? cur : best;
-            });
-            const _obSl = +(isLong ? (_pickOb.bot - aVal * 0.25) : (_pickOb.top + aVal * 0.25)).toFixed(dec);
-            if (Math.abs(C.price - _obSl) < _baseDist && Math.abs(C.price - _obSl) >= aVal * 0.4) {
-              sl = _obSl;
-            }
+      // V125: Khi SL quá rộng (ATR cao / > 2.2 ATR1H), dời SL về sát trên/dưới OB/IOB H1 thuận xu hướng ± 0.25 ATR1H
+      // Tìm trên toàn bộ cửa sổ H1 tới tận lúc xác nhận (không cắt hẹp 80 nến); thêm fallback nến OB H1 gần nhất nếu chưa có BOS mới
+      const _pickTightH1ObSl = (refPrice, h1EndIdx, curSl) => {
+        const curDist = Math.abs(refPrice - curSl);
+        const aRef = atr1h[Math.min(h1.length - 1, Math.max(0, h1EndIdx))] || aVal;
+        if (curDist <= aRef * 2.2 && curDist <= (isXau ? 45 : Infinity)) return curSl;
+        const h1Sub = h1.slice(0, Math.min(h1.length, Math.max(25, h1EndIdx + 1)));
+        const dirWant = isLong ? 'bull' : 'bear';
+        const h1Obs = (typeof detectOBs === 'function' ? detectOBs(h1Sub, 1.05, 12) : []).filter(o => o.type === dirWant);
+        const h1Iobs = (typeof detectIOBs === 'function' ? detectIOBs(h1Sub, 3) : []).filter(o => o.type === dirWant);
+        let cands = [...h1Obs, ...h1Iobs].filter(o => isLong ? (o.bot < refPrice) : (o.top > refPrice));
+        if (!cands.length) {
+          // Fallback: nến ngược chiều H1 gần nhất trước nhịp đẩy (tránh SL kẹt tận đỉnh/đáy cũ cách >100 giá)
+          for (let k = h1Sub.length - 2; k >= Math.max(2, h1Sub.length - 48); k--) {
+            const bar = h1Sub[k];
+            const okOpp = isLong ? (bar.c < bar.o && bar.l < refPrice) : (bar.c > bar.o && bar.h > refPrice);
+            if (!okOpp) continue;
+            const broken = h1Sub.slice(k + 1).some(b => isLong ? (b.c < bar.l) : (b.c > bar.h));
+            if (!broken) { cands.push({ bot: bar.l, top: bar.h }); break; }
           }
         }
-      }
+        if (!cands.length) return curSl;
+        const pickOb = cands.reduce((best, cur) =>
+          Math.abs((isLong ? cur.bot : cur.top) - refPrice) < Math.abs((isLong ? best.bot : best.top) - refPrice) ? cur : best
+        );
+        const obSl = +(isLong ? (pickOb.bot - aRef * 0.25) : (pickOb.top + aRef * 0.25)).toFixed(dec);
+        const newDist = Math.abs(refPrice - obSl);
+        return (newDist < curDist && newDist >= aRef * 0.4) ? obSl : curSl;
+      };
+      sl = _pickTightH1ObSl(C.price, C.idx + swingLen, sl);
 
       const confIdx = C.idx + swingLen;
       if (confIdx >= h1.length) continue;
