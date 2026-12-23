@@ -4531,7 +4531,7 @@
           const c = arr[i], p = arr[i - 1];
           // Chặn giờ chết 23:00–06:59 UTC+7 (chiếm 38.3% tổng lệnh SL trong phân tích thực tế)
           const hrUtc7 = new Date(c.t + 7 * 3600 * 1000).getUTCHours();
-          if (hrUtc7 >= 1 && hrUtc7 < 7) continue;
+          if (hrUtc7 >= 2 && hrUtc7 < 7) continue;
           const atr = atrArr[i] || (c.c * 0.004);
           const e50 = ema50[i] || c.c;
           const e50Prev = ema50[i - 8] || e50;
@@ -5493,7 +5493,7 @@
       const c = arr[i];
       // V6.5 (Tối ưu Cân bằng): Chặn giờ chết 23:00–06:59 UTC+7 và lọc không đánh ngược xu hướng H4 (EMA20/50)
       const hrUtc7 = new Date(c.t + 7 * 3600 * 1000).getUTCHours();
-      if (hrUtc7 >= 23 || hrUtc7 < 7) continue;
+      if (hrUtc7 >= 2 && hrUtc7 < 7) continue;
       const isLong = div.isLong;
       const h4Bias = getH4SimpleBiasAt(c.t);
       if ((isLong && h4Bias === 'dn') || (!isLong && h4Bias === 'up')) continue;
@@ -6561,10 +6561,11 @@
     // V5.7: Bỏ H1/M5 (đang âm). Chỉ giữ H4/M15 (XAU & BTC) + 1H PK kép RSI/MACD (riêng XAUUSD: WR 72.7%, PF 3.64)
     const h4 = buildRecentSignalHistoryForSym(sym, 100, 'h4').filter(x => x.status !== 'expired');
     const h1d = sym === 'PAXGUSDT' ? buildH1DivSignalsForSym(sym, 100).filter(x => x.status !== 'expired') : [];
-    const h4Clean = h4.filter(x => !(String(x.entryTrigger || '').includes('OTE') || String(x.ictTag || '').includes('OTE')));
-    const pool = [...h4Clean, ...h1d].map(x => ({
+    const fibx = sym === 'PAXGUSDT' ? buildFibExtSignalsForSym(sym, 100).filter(x => x.status !== 'expired') : [];
+    const h4Clean = h4.filter(x => !(String(x.entryTrigger || '').includes('OTE') || String(x.ictTag || '').includes('OTE') || String(x.entryTrigger || '').includes('OB mới + MSS')));
+    const pool = [...h4Clean, ...h1d, ...fibx].map(x => ({
       ...x,
-      srcSetupLbl: x.setup === 'h1_div' ? '1H PK kép' : 'H4/M15',
+      srcSetupLbl: x.setup === 'h1_div' ? '1H PK kép' : (x.setup === 'fib_ext' ? 'Fib Ext' : 'H4/M15'),
       intradayScore: x.setup === 'h1_div' ? Math.max(92, scoreIntradayCandidate(x)) : scoreIntradayCandidate(x)
     }));
     // V7.3: Bỏ cửa sổ dedup 2h (tránh cắt nhầm lệnh H4/M15 đang lãi), chỉ loại trùng sát cùng chiều & cùng giá
