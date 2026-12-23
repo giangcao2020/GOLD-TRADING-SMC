@@ -6411,8 +6411,47 @@
       const tp1 = +tp1Full.toFixed(dec);
       const tp2 = +(isLong ? (C.price + leg * 1.272) : (C.price - leg * 1.272)).toFixed(dec);
       const tp3 = +(isLong ? (C.price + leg * 1.414) : (C.price - leg * 1.414)).toFixed(dec);
-      // V6.8: Đặt SL sau điểm A (LH/HL đầu tiên) ± 0.25 ATR1H để tránh quét râu quanh C
-      const sl = +(isLong ? (Math.min(C.price, A.price) - buf) : (Math.max(C.price, A.price) + buf)).toFixed(dec);
+      // V124: Lọc Strict H4 Trend cho Fib Ext XAU (tránh BUY ngược xu hướng H4)
+      const _h4ArrFib = state.candles[keyOf(sym, '4h')] || [];
+      if (_h4ArrFib.length >= 30) {
+        let _hi4 = -1;
+        for (let _k = _h4ArrFib.length - 1; _k >= 0; _k--) {
+          if (_h4ArrFib[_k].t <= C.t) { _hi4 = _k; break; }
+        }
+        if (_hi4 >= 25) {
+          const _sub4 = _h4ArrFib.slice(Math.max(0, _hi4 - 60), _hi4 + 1);
+          const _e20 = calcEMA(_sub4, 20), _e50 = calcEMA(_sub4, 50), _n4 = _sub4.length - 1;
+          if (_e20[_n4] != null && _e50[_n4] != null) {
+            const _up4 = _e20[_n4] > _e50[_n4] && _sub4[_n4].c >= _e50[_n4] * 0.998;
+            const _dn4 = _e20[_n4] < _e50[_n4] && _sub4[_n4].c <= _e50[_n4] * 1.002;
+            if ((isLong && _dn4) || (!isLong && _up4)) continue;
+          }
+        }
+      }
+      // V6.8: Đặt SL sau điểm A (LH/HL đầu tiên) ± 0.25 ATR1H
+      let sl = +(isLong ? (Math.min(C.price, A.price) - buf) : (Math.max(C.price, A.price) + buf)).toFixed(dec);
+      // V124: Khi SL quá rộng (ATR cao), dời SL về sát trên/dưới OB hoặc IOB H1 thuận xu hướng ± 0.25 ATR1H
+      const _baseDist = Math.abs(C.price - sl);
+      if (_baseDist > aVal * 2.2) {
+        const _h1Sub = h1.slice(Math.max(0, C.idx - 80), Math.min(h1.length, C.idx + swingLen + 1));
+        if (_h1Sub.length >= 20) {
+          const _dirWant = isLong ? 'bull' : 'bear';
+          const _h1Obs = (typeof detectOBs === 'function' ? detectOBs(_h1Sub, 1.05, 8) : []).filter(o => o.type === _dirWant);
+          const _h1Iobs = (typeof detectIOBs === 'function' ? detectIOBs(_h1Sub, 3) : []).filter(o => o.type === _dirWant);
+          const _cands = [..._h1Obs, ..._h1Iobs].filter(o => isLong ? (o.bot < C.price) : (o.top > C.price));
+          if (_cands.length) {
+            const _pickOb = _cands.reduce((best, cur) => {
+              const bd = Math.abs((isLong ? best.bot : best.top) - C.price);
+              const cd = Math.abs((isLong ? cur.bot : cur.top) - C.price);
+              return cd < bd ? cur : best;
+            });
+            const _obSl = +(isLong ? (_pickOb.bot - aVal * 0.25) : (_pickOb.top + aVal * 0.25)).toFixed(dec);
+            if (Math.abs(C.price - _obSl) < _baseDist && Math.abs(C.price - _obSl) >= aVal * 0.4) {
+              sl = _obSl;
+            }
+          }
+        }
+      }
 
       const confIdx = C.idx + swingLen;
       if (confIdx >= h1.length) continue;
