@@ -599,9 +599,10 @@ async function sendTelegram(msg) {
 }
 
 // ===== Strategy BTC-only: Fibonacci Extension H1 + M15 Swing OB (tối đa 1 lệnh, chờ Đáy+Đỉnh xác nhận sau sóng cũ/HH/LL) =====
-function _detectPivotsTw(arr, L = 5) {
-  const highs = [], lows = [];
-  let lastH = null, lastL = null;
+function _detectPivotsTw(arr, len = 5, atrMult = 1.0) {
+  const L = Math.max(2, Math.min(20, (len || 5) | 0));
+  const atrArr = _calcAtrTw(arr, 14);
+  const raw = [];
   for (let i = L; i < arr.length - L; i++) {
     let isH = true, isL = true;
     for (let j = i - L; j <= i + L; j++) {
@@ -609,18 +610,50 @@ function _detectPivotsTw(arr, L = 5) {
       if (arr[j].h >= arr[i].h) isH = false;
       if (arr[j].l <= arr[i].l) isL = false;
     }
-    if (isH) {
-      const tag = lastH == null ? 'H' : (arr[i].h > lastH ? 'HH' : 'LH');
-      lastH = arr[i].h;
-      highs.push({ idx: i, price: arr[i].h, tag, kind: 'H', t: arr[i].t });
-    }
-    if (isL) {
-      const tag = lastL == null ? 'L' : (arr[i].l < lastL ? 'LL' : 'HL');
-      lastL = arr[i].l;
-      lows.push({ idx: i, price: arr[i].l, tag, kind: 'L', t: arr[i].t });
-    }
+    if (isH) raw.push({ idx: i, price: arr[i].h, kind: 'H', t: arr[i].t });
+    if (isL) raw.push({ idx: i, price: arr[i].l, kind: 'L', t: arr[i].t });
   }
-  return [...highs, ...lows].sort((a, b) => a.idx - b.idx);
+  raw.sort((a, b) => a.idx - b.idx);
+
+  const alt = [];
+  for (const p of raw) {
+    const last = alt[alt.length - 1];
+    if (!last) { alt.push({ ...p }); continue; }
+    if (last.kind === p.kind) {
+      if (p.kind === 'H' ? p.price > last.price : p.price < last.price) alt[alt.length - 1] = { ...p };
+    } else alt.push({ ...p });
+  }
+
+  const filt = [];
+  for (const p of alt) {
+    const last = filt[filt.length - 1];
+    if (!last) { filt.push({ ...p }); continue; }
+    if (last.kind === p.kind) {
+      if (p.kind === 'H' ? p.price > last.price : p.price < last.price) filt[filt.length - 1] = { ...p };
+      continue;
+    }
+    const atrNow = atrArr[p.idx] || (p.price * 0.004);
+    if (Math.abs(p.price - last.price) < atrNow * atrMult) {
+      const prevSame = filt.length >= 2 ? filt[filt.length - 2] : null;
+      if (prevSame && prevSame.kind === p.kind && (p.kind === 'H' ? p.price > prevSame.price : p.price < prevSame.price)) {
+        filt[filt.length - 2] = { ...p };
+      }
+      continue;
+    }
+    filt.push({ ...p });
+  }
+
+  let prevH = null, prevL = null;
+  return filt.map(p => {
+    if (p.kind === 'H') {
+      const tag = prevH == null ? 'SH' : (p.price > prevH ? 'HH' : 'LH');
+      prevH = p.price;
+      return { ...p, tag };
+    }
+    const tag = prevL == null ? 'SL' : (p.price < prevL ? 'LL' : 'HL');
+    prevL = p.price;
+    return { ...p, tag };
+  });
 }
 
 function _pick3Tw(pivs, cPos) {
@@ -628,22 +661,30 @@ function _pick3Tw(pivs, cPos) {
   if (!C || cPos < 2) return null;
   if (C.kind === 'H') {
     let bPos = -1;
-    for (let j = cPos - 1; j >= 0; j--) if (pivs[j].kind === 'L' && pivs[j].price < C.price) { bPos = j; break; }
+    for (let j = cPos - 1; j >= 0; j--) if (pivs[j].kind === 'L' && pivs[j].price < C.price && (C.idx - pivs[j].idx) >= 5) { bPos = j; break; }
     if (bPos <= 0) return null;
     const B = pivs[bPos];
     let aPos = -1;
     for (let k = bPos - 1; k >= 0; k--) if (pivs[k].kind === 'H' && pivs[k].price > B.price) { aPos = k; break; }
     if (aPos < 0) return null;
-    return { side: 'short', A: pivs[aPos], B, C };
+    const A = pivs[aPos];
+    const isTrendShort = A.tag === 'LH' && B.tag === 'LL' && C.tag === 'LH' && A.price > C.price;
+    const isRevShort = A.tag === 'HH' && B.tag === 'HL' && C.tag === 'LH' && A.price > C.price;
+    if (!isTrendShort && !isRevShort) return null;
+    return { side: 'short', A, B, C };
   }
   let bPos = -1;
-  for (let j = cPos - 1; j >= 0; j--) if (pivs[j].kind === 'H' && pivs[j].price > C.price) { bPos = j; break; }
+  for (let j = cPos - 1; j >= 0; j--) if (pivs[j].kind === 'H' && pivs[j].price > C.price && (C.idx - pivs[j].idx) >= 5) { bPos = j; break; }
   if (bPos <= 0) return null;
   const B = pivs[bPos];
   let aPos = -1;
   for (let k = bPos - 1; k >= 0; k--) if (pivs[k].kind === 'L' && pivs[k].price < B.price) { aPos = k; break; }
   if (aPos < 0) return null;
-  return { side: 'long', A: pivs[aPos], B, C };
+  const A = pivs[aPos];
+  const isTrendLong = A.tag === 'HL' && B.tag === 'HH' && C.tag === 'HL' && A.price < C.price;
+  const isRevLong = A.tag === 'LL' && B.tag === 'LH' && C.tag === 'HL' && A.price < C.price;
+  if (!isTrendLong && !isRevLong) return null;
+  return { side: 'long', A, B, C };
 }
 
 function _calcAtrTw(arr, len = 14) {
