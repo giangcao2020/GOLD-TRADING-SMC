@@ -35,10 +35,11 @@ function loadState() {
       pendingMsgIds: raw && typeof raw.pendingMsgIds === 'object' && raw.pendingMsgIds ? raw.pendingMsgIds : {},
       activatedSent: raw && typeof raw.activatedSent === 'object' && raw.activatedSent ? raw.activatedSent : {},
       chochSent: raw && typeof raw.chochSent === 'object' && raw.chochSent ? raw.chochSent : {},
+      cancelledSent: raw && typeof raw.cancelledSent === 'object' && raw.cancelledSent ? raw.cancelledSent : {},
       lastReportAt: Number(raw?.lastReportAt) || 0
     };
   } catch {
-    return { sent: {}, closedSent: {}, msgIds: {}, tp1Sent: {}, tp2Sent: {}, tp3Sent: {}, pendingMsgIds: {}, activatedSent: {}, chochSent: {}, lastReportAt: 0 };
+    return { sent: {}, closedSent: {}, msgIds: {}, tp1Sent: {}, tp2Sent: {}, tp3Sent: {}, pendingMsgIds: {}, activatedSent: {}, chochSent: {}, cancelledSent: {}, lastReportAt: 0 };
   }
 }
 
@@ -61,6 +62,7 @@ function saveState(st) {
   st.pendingMsgIds = trimMap(st.pendingMsgIds, 250);
   st.activatedSent = trimMap(st.activatedSent, 250);
   st.chochSent = trimMap(st.chochSent, 250);
+  st.cancelledSent = trimMap(st.cancelledSent, 250);
   fs.writeFileSync(STATE_FILE, JSON.stringify(st, null, 2));
 }
 
@@ -1064,26 +1066,57 @@ function analyzeXauFibExt(symLabel, m15, h1, dec = 2, h4 = []) {
     const z705 = isLong ? (mExt - mLeg * 0.705) : (mExt + mLeg * 0.705);
     const z786 = isLong ? (mExt - mLeg * 0.786) : (mExt + mLeg * 0.786);
     const zTop = Math.max(z618, z786), zBot = Math.min(z618, z786);
-    let entry = null, entryIdx = -1;
+    // V128: Kiểm tra hủy lệnh chờ (phá SL / chạm TP1 trước Entry / CHoCH ngược) & khớp đúng giá Entry OTE 0.705 + xác nhận H1 EMA14/RSI50
+    const ema14h1 = _calcEmaTw(h1, 14);
+    const rsi14h1 = calcRSI(h1, 14);
+    const getH1IdxAt = (ts) => {
+      for (let q = h1.length - 1; q >= 0; q--) { if (h1[q].t <= ts) return q; }
+      return -1;
+    };
+    const chM15 = _detectLatestChochTw(m15, 5);
+    let entry = null, entryIdx = -1, cancelReason = null;
     const scanEnd = Math.min(m15.length, mConf + 96);
     for (let k = mConf + 1; k < scanEnd; k++) {
       const b = m15[k];
-      if ((isLong && b.l <= sl) || (!isLong && b.h >= sl)) break;
-      const hit = b.l <= zTop && b.h >= zBot;
-      if (hit) {
-        entry = +z705.toFixed(dec);
-        entryIdx = k;
+      if ((isLong && b.l <= sl) || (!isLong && b.h >= sl)) { cancelReason = `Phá SL ${sl}`; break; }
+      if ((isLong && b.h >= tp1) || (!isLong && b.l <= tp1)) { cancelReason = `Chạm TP1 ${tp1} trước Entry`; break; }
+      if (chM15 && chM15.t >= m15[mConf].t && chM15.t <= b.t && ((isLong && chM15.dir === 'dn') || (!isLong && chM15.dir === 'up'))) {
+        cancelReason = isLong ? 'CHoCH Giảm' : 'CHoCH Tăng';
         break;
+      }
+      // Phải thực sự chạm tới giá Entry (z705) thay vì chỉ sượt biên ngoài z618
+      const hitExact = isLong ? (b.l <= z705) : (b.h >= z705);
+      if (hitExact) {
+        const hi = getH1IdxAt(b.t);
+        const h1Ok = hi >= 14 && ema14h1[hi] != null && rsi14h1[hi] != null
+          ? (isLong ? (h1[hi].c >= ema14h1[hi] && rsi14h1[hi] >= 50) : (h1[hi].c <= ema14h1[hi] && rsi14h1[hi] <= 50))
+          : true;
+        if (h1Ok) {
+          entry = +z705.toFixed(dec);
+          entryIdx = k;
+          break;
+        }
       }
     }
     const id = `xaufib_${symLabel}_${C.t}`;
+    if (cancelReason) {
+      out.push({
+        id, sym: symLabel, setupTag: 'Fib Ext', side,
+        entry: +z705.toFixed(dec), sl, tp1, tp2, tp3,
+        hitTp1: false, hitTp2: false, hitTp3: false, status: 'cancelled', time: confT,
+        closeTime: m15[Math.min(m15.length - 1, scanEnd - 1)]?.t || confT,
+        closePrice: null, closeReason: cancelReason, priceDelta: null
+      });
+      usedCTs.add(C.t);
+      continue;
+    }
     if (entry == null) {
       if ((m15.length - 1 - mConf) <= 48) {
         out.push({
           id, sym: symLabel, setupTag: 'Fib Ext', side,
           entry: +z705.toFixed(dec), sl, tp1, tp2, tp3,
-          hitTp1: false, status: 'pending', time: confT,
-          closeTime: null, closePrice: null, closeReason: 'Chờ hồi vùng 0.618–0.786', priceDelta: null
+          hitTp1: false, hitTp2: false, hitTp3: false, status: 'pending', time: confT,
+          closeTime: null, closePrice: null, closeReason: 'Chờ hồi OTE 0.705 + H1 EMA14/RSI50', priceDelta: null
         });
         usedCTs.add(C.t);
       }
@@ -1281,7 +1314,8 @@ async function main() {
   }
 
   // 2. Lệnh mở mới (hoặc lệnh đang chờ vừa kích hoạt -> ghi chú "Đã khớp lệnh và chuyển sang đang mở")
-  const activeOrRecent = allSignals.filter(x => x.status !== 'pending');
+  const cancelledOrders = allSignals.filter(x => x.status === 'cancelled');
+  const activeOrRecent = allSignals.filter(x => x.status !== 'pending' && x.status !== 'cancelled');
   for (const o of activeOrRecent) {
     const wasPending = Boolean(st.pendingMsgIds[o.id]);
     const isOpen = o.status === 'open';
@@ -1333,6 +1367,38 @@ async function main() {
         if (typeof mid === 'number') st.msgIds[o.id] = mid;
         sentAnything = true;
       }
+    }
+  }
+
+  // 2b. V128: Gửi ngay tin HUỶ LỆNH CHỜ (reply vào tin lệnh chờ) nếu lệnh chờ bị huỷ hoặc mất hiệu lực
+  const sigById = new Map(allSignals.map(x => [x.id, x]));
+  for (const co of cancelledOrders) {
+    if (!st.pendingMsgIds[co.id] || st.cancelledSent[co.id]) continue;
+    const replyId = typeof st.pendingMsgIds[co.id] === 'number' ? st.pendingMsgIds[co.id] : null;
+    const msg = [
+      `<b>🚫 ĐÃ HUỶ LỆNH CHỜ · XAUUSD</b> [${tagLbl(co.setupTag)}] <i>(Twelve Data)</i>`,
+      `${sideLbl(co.side)} · Entry <code>${co.entry}</code> · SL <code>${co.sl}</code>`,
+      `Lý do huỷ: <i>${co.closeReason || 'Hết hiệu lực / bị phá điều kiện'}</i>`
+    ].join('\n');
+    const mid = await sendTelegram(msg, replyId);
+    if (mid) {
+      st.cancelledSent[co.id] = now;
+      sentAnything = true;
+    }
+  }
+  for (const [pid, pmid] of Object.entries(st.pendingMsgIds)) {
+    if (st.activatedSent[pid] || st.cancelledSent[pid] || st.sent[pid]) continue;
+    if (sigById.has(pid)) continue;
+    const replyId = typeof pmid === 'number' ? pmid : null;
+    const msg = [
+      `<b>🚫 ĐÃ HUỶ LỆNH CHỜ · XAUUSD</b> <i>(Twelve Data)</i>`,
+      `Mã lệnh: <code>${pid}</code>`,
+      `Lý do huỷ: <i>Lệnh không còn trong danh sách chờ (hết hạn / sai cấu trúc)</i>`
+    ].join('\n');
+    const mid = await sendTelegram(msg, replyId);
+    if (mid) {
+      st.cancelledSent[pid] = now;
+      sentAnything = true;
     }
   }
 
