@@ -30,12 +30,14 @@ function loadState() {
       closedSent: raw && typeof raw.closedSent === 'object' && raw.closedSent ? raw.closedSent : {},
       msgIds: raw && typeof raw.msgIds === 'object' && raw.msgIds ? raw.msgIds : {},
       tp1Sent: raw && typeof raw.tp1Sent === 'object' && raw.tp1Sent ? raw.tp1Sent : {},
+      tp2Sent: raw && typeof raw.tp2Sent === 'object' && raw.tp2Sent ? raw.tp2Sent : {},
+      tp3Sent: raw && typeof raw.tp3Sent === 'object' && raw.tp3Sent ? raw.tp3Sent : {},
       pendingMsgIds: raw && typeof raw.pendingMsgIds === 'object' && raw.pendingMsgIds ? raw.pendingMsgIds : {},
       activatedSent: raw && typeof raw.activatedSent === 'object' && raw.activatedSent ? raw.activatedSent : {},
       lastReportAt: Number(raw?.lastReportAt) || 0
     };
   } catch {
-    return { sent: {}, closedSent: {}, msgIds: {}, tp1Sent: {}, pendingMsgIds: {}, activatedSent: {}, lastReportAt: 0 };
+    return { sent: {}, closedSent: {}, msgIds: {}, tp1Sent: {}, tp2Sent: {}, tp3Sent: {}, pendingMsgIds: {}, activatedSent: {}, lastReportAt: 0 };
   }
 }
 
@@ -53,6 +55,8 @@ function saveState(st) {
   st.closedSent = trimMap(st.closedSent, 250);
   st.msgIds = trimMap(st.msgIds, 250);
   st.tp1Sent = trimMap(st.tp1Sent, 250);
+  st.tp2Sent = trimMap(st.tp2Sent, 250);
+  st.tp3Sent = trimMap(st.tp3Sent, 250);
   st.pendingMsgIds = trimMap(st.pendingMsgIds, 250);
   st.activatedSent = trimMap(st.activatedSent, 250);
   fs.writeFileSync(STATE_FILE, JSON.stringify(st, null, 2));
@@ -957,7 +961,7 @@ function analyzeBtcFibExt(symLabel, m15, h1, dec = 2) {
   return out.sort((a, b) => (b.time || 0) - (a.time || 0));
 }
 
-function analyzeXauFibExt(symLabel, m15, h1, dec = 2) {
+function analyzeXauFibExt(symLabel, m15, h1, dec = 2, h4 = []) {
   const swingLen = 5;
   if (!h1 || h1.length < 25 || !m15 || m15.length < 30) return [];
   const atr1h = _calcAtrTw(h1, 14);
@@ -978,7 +982,41 @@ function analyzeXauFibExt(symLabel, m15, h1, dec = 2) {
     const tp1 = +(isLong ? (C.price + leg * 1.0) : (C.price - leg * 1.0)).toFixed(dec);
     const tp2 = +(isLong ? (C.price + leg * 1.272) : (C.price - leg * 1.272)).toFixed(dec);
     const tp3 = +(isLong ? (C.price + leg * 1.414) : (C.price - leg * 1.414)).toFixed(dec);
-    const sl = +(isLong ? (Math.min(C.price, A.price) - buf) : (Math.max(C.price, A.price) + buf)).toFixed(dec);
+    // V124: Lọc Strict H4 Trend cho Fib Ext XAU (loại bỏ hoàn toàn BUY/SELL ngược H4)
+    if (Array.isArray(h4) && h4.length >= 30) {
+      let hi4 = -1;
+      for (let k = h4.length - 1; k >= 0; k--) { if (h4[k].t <= C.t) { hi4 = k; break; } }
+      if (hi4 >= 25) {
+        const sub4 = h4.slice(Math.max(0, hi4 - 60), hi4 + 1);
+        const e20 = _calcEmaTw(sub4, 20), e50 = _calcEmaTw(sub4, 50), n4 = sub4.length - 1;
+        if (e20[n4] != null && e50[n4] != null) {
+          const up4 = e20[n4] > e50[n4] && sub4[n4].c >= e50[n4] * 0.998;
+          const dn4 = e20[n4] < e50[n4] && sub4[n4].c <= e50[n4] * 1.002;
+          if ((isLong && dn4) || (!isLong && up4)) continue;
+        }
+      }
+    }
+    let sl = +(isLong ? (Math.min(C.price, A.price) - buf) : (Math.max(C.price, A.price) + buf)).toFixed(dec);
+    // V124: Khi SL quá rộng (ATR cao), đặt SL ngay trên/dưới OB hoặc IOB khung H1 thuận xu hướng ± 0.25 ATR1H
+    const baseDist = Math.abs(C.price - sl);
+    if (baseDist > aVal * 2.2) {
+      const h1Sub = h1.slice(Math.max(0, C.idx - 80), Math.min(h1.length, C.idx + swingLen + 1));
+      if (h1Sub.length >= 20) {
+        const dirWant = isLong ? 'bull' : 'bear';
+        const swObs = _detectSwingObsLuxTw(h1Sub, 5).filter(o => o.type === dirWant);
+        const iObs = _detectSwingObsLuxTw(h1Sub, 3).filter(o => o.type === dirWant);
+        const cands = [...swObs, ...iObs].filter(o => isLong ? (o.bot < C.price) : (o.top > C.price));
+        if (cands.length) {
+          const pickOb = cands.reduce((best, cur) =>
+            Math.abs((isLong ? cur.bot : cur.top) - C.price) < Math.abs((isLong ? best.bot : best.top) - C.price) ? cur : best
+          );
+          const obSl = +(isLong ? (pickOb.bot - aVal * 0.25) : (pickOb.top + aVal * 0.25)).toFixed(dec);
+          if (Math.abs(C.price - obSl) < baseDist && Math.abs(C.price - obSl) >= aVal * 0.4) {
+            sl = obSl;
+          }
+        }
+      }
+    }
     const confIdx = C.idx + swingLen;
     if (confIdx >= h1.length) continue;
     const confT = h1[confIdx].t;
@@ -1046,7 +1084,7 @@ function analyzeXauFibExt(symLabel, m15, h1, dec = 2) {
     out.push({
       id, sym: symLabel, setupTag: 'Fib Ext', side,
       entry, sl, tp1, tp2, tp3,
-      hitTp1, status, time: m15[entryIdx].t,
+      hitTp1, hitTp2, hitTp3, status, time: m15[entryIdx].t,
       closeTime, closePrice, closeReason, priceDelta
     });
     usedCTs.add(C.t);
@@ -1142,10 +1180,11 @@ async function main() {
     const trig = String(x.trigger || x.entryTrigger || '');
     return !trig.includes('OTE') && !trig.includes('OB mới + MSS');
   });
-  const fibXau = gold.h1 ? analyzeXauFibExt('XAUUSD', gold.m15, gold.h1, 2) : [];
+  const fibXau = gold.h1 ? analyzeXauFibExt('XAUUSD', gold.m15, gold.h1, 2, gold.h4 || []) : [];
   const allSignals = [...h4Clean, ...h1d, ...fibXau].sort((a, b) => (b.time || 0) - (a.time || 0));
 
   const sideLbl = (s) => s === 'long' ? '🟢 BUY' : '🔴 SELL';
+  const tagLbl = (t) => t === 'H4/M15' ? '🔴 <b>H4/M15</b>' : `<b>${t}</b>`;
   let sentAnything = false;
 
   // 1. Lệnh đang chờ mới xuất hiện (lưu message_id để reply khi khớp)
@@ -1154,7 +1193,7 @@ async function main() {
     if (st.pendingMsgIds[p.id]) continue;
     const prob = _calcXauConfluence(p, gold.h1, gold.h4, allSignals);
     const msg = [
-      `<b>⏳ LỆNH ĐANG CHỜ · XAUUSD [${p.setupTag}]</b> <i>(Twelve Data)</i>`,
+      `<b>⏳ LỆNH ĐANG CHỜ (Lệnh Mới) · XAUUSD</b> [${tagLbl(p.setupTag)}] <i>(Twelve Data)</i>`,
       `${sideLbl(p.side)} · ${fmtVn(p.time)}`,
       `Entry: <code>${p.entry}</code>`,
       `SL: <code>${p.sl}</code>`,
@@ -1180,7 +1219,7 @@ async function main() {
       const replyId = typeof st.pendingMsgIds[o.id] === 'number' ? st.pendingMsgIds[o.id] : null;
       const prob = _calcXauConfluence(o, gold.h1, gold.h4, allSignals);
       const msg = [
-        `<b>✅ ĐÃ KHỚP LỆNH · XAUUSD [${o.setupTag}]</b> <i>(Twelve Data)</i>`,
+        `<b>✅ ĐÃ KHỚP LỆNH · XAUUSD</b> [${tagLbl(o.setupTag)}] <i>(Twelve Data)</i>`,
         `${sideLbl(o.side)} · ${fmtVn(o.time)}`,
         `Entry: <code>${o.entry}</code>`,
         `SL: <code>${o.sl}</code>`,
@@ -1201,7 +1240,7 @@ async function main() {
     if ((isOpen || isToday) && !st.sent[o.id]) {
       const prob = _calcXauConfluence(o, gold.h1, gold.h4, allSignals);
       const msg = [
-        `<b>📌 LỆNH MỞ · XAUUSD [${o.setupTag}]</b> <i>(Twelve Data)</i>`,
+        `<b>📌 LỆNH MỞ (Lệnh Mới) · XAUUSD</b> [${tagLbl(o.setupTag)}] <i>(Twelve Data)</i>`,
         `${sideLbl(o.side)} · ${fmtVn(o.time)}`,
         `Entry: <code>${o.entry}</code>`,
         `SL: <code>${o.sl}</code>`,
@@ -1217,19 +1256,33 @@ async function main() {
     }
   }
 
-  // 3. Nếu giá đạt TP1 -> gửi reply ngay vào tin lệnh đó: "Đạt TP1, Chốt 1/2"
+  // 3. Cập nhật khi đạt TP1 / TP2 / TP3 (reply ngay vào tin lệnh, tô xanh TP đã đạt bằng badge 🟢)
   for (const o of activeOrRecent) {
-    const hitTp1 = Boolean(o.hitTp1 || o.status === 'win');
-    if (!hitTp1 || st.tp1Sent[o.id] || !st.sent[o.id]) continue;
+    if (!st.sent[o.id]) continue;
     const replyId = typeof st.msgIds[o.id] === 'number' ? st.msgIds[o.id] : null;
-    const msg = [
-      `<b>🎯 Đạt TP1, Chốt 1/2</b>`,
-      `XAUUSD [${o.setupTag}] · ${sideLbl(o.side)} · TP1 <code>${o.tp1}</code>`
-    ].join('\n');
-    const mid = await sendTelegram(msg, replyId);
-    if (mid) {
-      st.tp1Sent[o.id] = now;
-      sentAnything = true;
+    const h1 = Boolean(o.hitTp1 || o.status === 'win');
+    const h2 = Boolean(o.hitTp2);
+    const h3 = Boolean(o.hitTp3);
+    const fmtTpLine = () => {
+      const t1 = h1 ? `🟢 <b><u>TP1: ${o.tp1}</u></b>` : `TP1: <code>${o.tp1}</code>`;
+      const t2 = o.tp2 != null ? (h2 ? `🟢 <b><u>TP2: ${o.tp2}</u></b>` : `TP2: <code>${o.tp2}</code>`) : 'TP2: —';
+      const t3 = o.tp3 != null ? (h3 ? `🟢 <b><u>TP3: ${o.tp3}</u></b>` : `TP3: <code>${o.tp3}</code>`) : 'TP3: —';
+      return `${t1} | ${t2} | ${t3}`;
+    };
+    if (h1 && !st.tp1Sent[o.id]) {
+      const msg = [`<b>🎯 Đạt TP1, Chốt 1/2</b>`, `XAUUSD [${tagLbl(o.setupTag)}] · ${sideLbl(o.side)}`, fmtTpLine()].join('\n');
+      const mid = await sendTelegram(msg, replyId);
+      if (mid) { st.tp1Sent[o.id] = now; sentAnything = true; }
+    }
+    if (h2 && !st.tp2Sent[o.id]) {
+      const msg = [`<b>🎯 Đạt TP2</b>`, `XAUUSD [${tagLbl(o.setupTag)}] · ${sideLbl(o.side)}`, fmtTpLine()].join('\n');
+      const mid = await sendTelegram(msg, replyId);
+      if (mid) { st.tp2Sent[o.id] = now; sentAnything = true; }
+    }
+    if (h3 && !st.tp3Sent[o.id]) {
+      const msg = [`<b>🏆 Đạt TP3 (Hoàn tất)</b>`, `XAUUSD [${tagLbl(o.setupTag)}] · ${sideLbl(o.side)}`, fmtTpLine()].join('\n');
+      const mid = await sendTelegram(msg, replyId);
+      if (mid) { st.tp3Sent[o.id] = now; sentAnything = true; }
     }
   }
 
