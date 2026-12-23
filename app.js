@@ -2999,9 +2999,10 @@
       }
     }
 
-    // Swing High / Low Pivot (HH/LH/HL/LL)
+    // Swing High / Low Pivot (HH/LH/HL/LL) — đồng bộ V114 theo công thức PDF (_getSmcTaggedPivots)
     if (state.indicators.swing) {
-      const pv = detectPivots(arr, state.cfg?.swingLen || 5);
+      const pvAll = _getSmcTaggedPivots(arr, state.cfg?.swingLen || 5);
+      const pv = { highs: pvAll.filter(p => p.kind === 'H'), lows: pvAll.filter(p => p.kind === 'L') };
       ctx.font = 'bold 9px sans-serif';
       ctx.textAlign = 'center';
       pv.highs.slice(-10).forEach(p => {
@@ -3020,9 +3021,10 @@
       });
     }
 
-    // Auto Fibonacci Retracement (Pivot 5 default + OTE 0.705 + Ext 1.272 / 1.414)
+    // Auto Fibonacci Retracement (Pivot 5 default + OTE 0.705) — đồng bộ V114 theo công thức PDF (_getSmcTaggedPivots)
     if (state.indicators.fibauto) {
-      const fp = detectPivots(arr, state.cfg?.fibLen || 5);
+      const fpAll = _getSmcTaggedPivots(arr, state.cfg?.fibLen || 5);
+      const fp = { highs: fpAll.filter(p => p.kind === 'H'), lows: fpAll.filter(p => p.kind === 'L') };
       const lastH = fp.highs[fp.highs.length - 1];
       const lastL = fp.lows[fp.lows.length - 1];
       if (lastH && lastL) {
@@ -5827,14 +5829,61 @@
   // Giữ nguyên toàn bộ nhãn HH/LH/HL/LL của SMC — KHÔNG gộp đỉnh LH với đỉnh HH cao hơn trước đó!
   // Giảm: LH (gần nhất trước LL) -> LL -> LH (TP1 = Ext 1.0, TP2 = Ext 1.272)
   // Tăng: HL (gần nhất trước HH) -> HH -> HL (TP1 = Ext 1.0, TP2 = Ext 1.272)
-  function _getSmcTaggedPivots(arr, swingLen = 5) {
+  // V113: Theo tài liệu Market Structure (PDF):
+  // 1. Pivot Engine: Major Pivot L/L (mặc định 5/5)
+  // 2. Swing Filter: Lọc trùng cùng phía (giữ cực trị), lọc dao động nhỏ (< 1.0 ATR14 độ dịch chuyển giữa các swing)
+  // 3. Structure Engine: Gắn lại nhãn HH/LH/HL/LL trên chuỗi swing hợp lệ xen kẽ H <-> L
+  function _getSmcTaggedPivots(arr, swingLen = 5, atrMult = 1.0) {
     const L = Math.max(2, Math.min(20, (swingLen || 5) | 0));
     if (!arr || arr.length < Math.max(15, L * 3)) return [];
     const pv = detectPivots(arr, L);
-    return [
-      ...pv.highs.map(p => ({ ...p, kind: 'H', t: arr[p.idx]?.t || 0 })),
-      ...pv.lows.map(p => ({ ...p, kind: 'L', t: arr[p.idx]?.t || 0 }))
+    const atrArr = calcATR(arr, 14);
+    const raw = [
+      ...pv.highs.map(p => ({ idx: p.idx, price: p.price, kind: 'H', t: arr[p.idx]?.t || 0 })),
+      ...pv.lows.map(p => ({ idx: p.idx, price: p.price, kind: 'L', t: arr[p.idx]?.t || 0 }))
     ].sort((a, b) => a.idx - b.idx);
+
+    const alt = [];
+    for (const p of raw) {
+      const last = alt[alt.length - 1];
+      if (!last) { alt.push({ ...p }); continue; }
+      if (last.kind === p.kind) {
+        if (p.kind === 'H' ? p.price > last.price : p.price < last.price) alt[alt.length - 1] = { ...p };
+      } else {
+        alt.push({ ...p });
+      }
+    }
+
+    const filt = [];
+    for (const p of alt) {
+      const last = filt[filt.length - 1];
+      if (!last) { filt.push({ ...p }); continue; }
+      if (last.kind === p.kind) {
+        if (p.kind === 'H' ? p.price > last.price : p.price < last.price) filt[filt.length - 1] = { ...p };
+        continue;
+      }
+      const atrNow = atrArr[p.idx] || (p.price * 0.004);
+      if (Math.abs(p.price - last.price) < atrNow * atrMult) {
+        const prevSame = filt.length >= 2 ? filt[filt.length - 2] : null;
+        if (prevSame && prevSame.kind === p.kind && (p.kind === 'H' ? p.price > prevSame.price : p.price < prevSame.price)) {
+          filt[filt.length - 2] = { ...p };
+        }
+        continue;
+      }
+      filt.push({ ...p });
+    }
+
+    let prevH = null, prevL = null;
+    return filt.map(p => {
+      if (p.kind === 'H') {
+        const tag = prevH == null ? 'SH' : (p.price > prevH ? 'HH' : 'LH');
+        prevH = p.price;
+        return { ...p, tag };
+      }
+      const tag = prevL == null ? 'SL' : (p.price < prevL ? 'LL' : 'HL');
+      prevL = p.price;
+      return { ...p, tag };
+    });
   }
 
   function _pickSmc3PointAt(pivs, cPos, allowFallback = true) {
@@ -5845,7 +5894,7 @@
       // Tìm B (đáy gần nhất ngay trước C có giá < C)
       let bPos = -1;
       for (let j = cPos - 1; j >= 0; j--) {
-        if (pivs[j].kind === 'L' && pivs[j].price < C.price) { bPos = j; break; }
+        if (pivs[j].kind === 'L' && pivs[j].price < C.price && (C.idx - pivs[j].idx) >= 5) { bPos = j; break; }
       }
       if (bPos <= 0) return null;
       const B = pivs[bPos];
@@ -5870,7 +5919,7 @@
       // Tìm B (đỉnh gần nhất ngay trước C có giá > C)
       let bPos = -1;
       for (let j = cPos - 1; j >= 0; j--) {
-        if (pivs[j].kind === 'H' && pivs[j].price > C.price) { bPos = j; break; }
+        if (pivs[j].kind === 'H' && pivs[j].price > C.price && (C.idx - pivs[j].idx) >= 5) { bPos = j; break; }
       }
       if (bPos <= 0) return null;
       const B = pivs[bPos];
@@ -5937,7 +5986,7 @@
       let lockSl = null;
       let lockSide = null;
       for (let i = 2; i < confirmedPivs.length; i++) {
-        const cand = _pickSmc3PointAt(confirmedPivs, i, true);
+        const cand = _pickSmc3PointAt(confirmedPivs, i, false); // V112: chỉ nhận swing chuẩn SMC
         if (!cand) continue;
         const cConf = cand.C.idx + L;
         if (cConf >= h1Arr.length) continue;
@@ -5984,7 +6033,7 @@
       if (strictPick) return buildExtObj(strictPick);
     }
     // 2. Fallback: dùng điểm Swing High/Low gần nhất (vẫn giữ đúng thứ tự, không nhảy lên HH cũ)
-    return buildExtObj(_pickSmc3PointAt(pivs, pivs.length - 1, true));
+    return buildExtObj(_pickSmc3PointAt(pivs, pivs.length - 1, false)); // V112: chỉ nhận swing chuẩn SMC
   }
 
   function buildBtcFibExtSignalsForSym(sym, limit = 100) {
@@ -6022,7 +6071,7 @@
     let heldPending = null;
 
     for (let cPos = 2; cPos < confirmedPivs.length; cPos++) {
-      const pick = _pickSmc3PointAt(confirmedPivs, cPos, true);
+      const pick = _pickSmc3PointAt(confirmedPivs, cPos, false); // V112: chỉ nhận swing chuẩn SMC
       if (!pick) continue;
       const { side, pattern, A, B, C } = pick;
       const waveKey = `${B.t}_${C.t}`;
@@ -6268,7 +6317,7 @@
     const out = [];
     const usedCTs = new Set();
     for (let cPos = 2; cPos < pivs.length; cPos++) {
-      const pick = _pickSmc3PointAt(pivs, cPos, true);
+      const pick = _pickSmc3PointAt(pivs, cPos, false); // V112: chỉ nhận swing chuẩn SMC
       if (!pick) continue;
       const { side, pattern, A, B, C } = pick;
       if (usedCTs.has(C.t)) continue;
