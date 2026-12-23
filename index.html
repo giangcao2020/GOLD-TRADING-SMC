@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-<title>XAUUSD SMC PRO V8.0 — SMC M15 (BSL/SSL + MSS) · Telegram 24/7</title>
+<title>XAUUSD SMC PRO V8.1 — SMC M15 (BSL/SSL + MSS) · Telegram 24/7</title>
 <link rel="stylesheet" href="style.css?v=94" />
 </head>
 <body>
@@ -12,11 +12,11 @@
   <header class="topbar">
     <div class="brand">
       <div class="brand-badge">XP</div>
-      <span>XAUUSD SMC PRO</span><span style="font-size:9.5px;font-weight:700;color:var(--gold);background:var(--gold-soft);padding:1px 5px;border-radius:4px">V8.0</span>
+      <span>XAUUSD SMC PRO</span><span style="font-size:9.5px;font-weight:700;color:var(--gold);background:var(--gold-soft);padding:1px 5px;border-radius:4px">V8.1</span>
     </div>
     <div class="sep"></div>
 
-    <button class="tb-btn sym" id="btnSymXau" title="Vàng XAU/USD (Twelve Data / PAXG+Spot)">🥇 XAUUSD</button>
+    <button class="tb-btn sym" id="btnSymXau" title="Vàng XAU/USD (Twelve Data duy nhất)">🥇 XAUUSD</button>
     <button class="tb-btn sym" id="btnSymBtc" title="Bitcoin BTC/USDT (TradingView Binance / Coinbase)">₿ BTCUSDT</button>
     <div class="sep"></div>
     <div class="mode-pill" title="Chuyển giữa TradingView Live và Canvas SMC tự vẽ">
@@ -376,33 +376,24 @@
           <div id="atrTfTable"></div>
         </div>
         <div class="card">
-          <div class="card-hd"><span>Nguồn nến XAUUSD (Canvas)</span><span id="xauFeedStatus" style="font-size:10px;color:var(--gold)">PAXGUSDT + Spot</span></div>
+          <div class="card-hd"><span>Nguồn nến XAUUSD (Canvas)</span><span id="xauFeedStatus" style="font-size:10px;color:var(--gold)">Twelve Data XAU/USD</span></div>
           <div class="field" style="margin-bottom:6px">
-            <label>Nhà cung cấp dữ liệu XAUUSD</label>
-            <select id="xauFeedProvider">
-              <option value="paxg">Binance PAXGUSDT + XAU Spot (Mặc định)</option>
-              <option value="twelvedata">Twelve Data XAU/USD (API Key)</option>
-              <option value="oanda">OANDA v20 XAU_USD (Token)</option>
-            </select>
-          </div>
-          <div class="field" id="oandaEnvWrap" style="margin-bottom:6px;display:none">
-            <label>Môi trường OANDA</label>
-            <select id="oandaEnv">
-              <option value="practice">Practice (Demo)</option>
-              <option value="live">Live (Thật)</option>
+            <label>Nhà cung cấp dữ liệu XAUUSD (Duy nhất)</label>
+            <select id="xauFeedProvider" disabled>
+              <option value="twelvedata" selected>Twelve Data XAU/USD (Nguồn duy nhất)</option>
             </select>
           </div>
           <div class="field" style="margin-bottom:7px">
-            <label>API Key / OANDA Token (chỉ lưu local trên máy bạn)</label>
-            <input id="xauApiKey" type="password" placeholder="Dán API Key Twelve Data hoặc OANDA Token..." />
+            <label>API Key Twelve Data (lưu local trên máy bạn)</label>
+            <input id="xauApiKey" type="password" placeholder="Dán API Key Twelve Data..." />
           </div>
           <div style="display:flex;gap:6px">
-            <button class="btn-primary" id="btnSaveXauFeed" style="flex:1;height:28px;font-size:11px">Lưu &amp; Tải lại XAUUSD</button>
+            <button class="btn-primary" id="btnSaveXauFeed" style="flex:1;height:28px;font-size:11px">Lưu &amp; Tải lại Twelve Data</button>
             <button class="btn-sec" id="btnTestXauFeed" style="height:28px;font-size:11px;padding:0 10px">Kiểm tra API</button>
           </div>
           <div id="xauFeedTestMsg" style="font-size:10px;margin-top:5px;line-height:1.4;color:var(--text-2)"></div>
           <div style="font-size:10.5px;color:var(--text-3);line-height:1.45;margin-top:6px">
-            Khi để trống key hoặc API lỗi/hết lượt, Canvas tự động quay về <code>PAXGUSDT + XAU Spot</code>. Chế độ <b>TV Live</b> luôn dùng trực tiếp <b>OANDA:XAUUSD</b>.
+            Đã khoá duy nhất <b>Twelve Data XAU/USD</b> cho toàn bộ biểu đồ và tín hiệu vàng (không dùng PAXGUSDT hay OANDA). Khi API lỗi/chạm quota, web giữ nguyên dữ liệu Twelve Data đã cache.
           </div>
         </div>
         <div class="card" id="tgAlertCard">
@@ -680,6 +671,6 @@
 
 <div id="toast"></div>
 
-<script src="app.js?v=130"></script>
+<script src="app.js?v=132"></script>
 </body>
 </html>

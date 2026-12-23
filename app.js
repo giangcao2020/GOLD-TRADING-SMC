@@ -79,10 +79,11 @@
     spotXau: null,
     xauOffset: 0,
     xauFeed: (() => {
-      const def = { provider: 'twelvedata', apiKey: 'c42cb28a207a4b259629ad65e57c7a19', oandaEnv: 'practice' };
+      const def = { provider: 'twelvedata', apiKey: 'c42cb28a207a4b259629ad65e57c7a19' };
       const saved = storage.get('t49_xau_feed_v43', null);
-      if (!saved || !(saved.apiKey || '').trim()) return def;
-      return { ...def, ...saved };
+      const apiKey = (saved && (saved.apiKey || '').trim()) ? saved.apiKey.trim() : def.apiKey;
+      // V8.1: Chỉ dùng DUY NHẤT Twelve Data XAU/USD (không dùng PAXGUSDT hay OANDA)
+      return { provider: 'twelvedata', apiKey };
     })(),
     xauActiveSource: 'Twelve Data XAU/USD',
     xauFeedLastErr: '',
@@ -649,45 +650,28 @@
 
   async function testXauFeedConnection() {
     const msgEl = $('#xauFeedTestMsg');
-    const prov = $('#xauFeedProvider')?.value || state.xauFeed?.provider || 'paxg';
     const key = ($('#xauApiKey')?.value || state.xauFeed?.apiKey || '').trim();
     if (!msgEl) return;
-    if (prov === 'paxg') {
-      msgEl.innerHTML = '<span class="up">✓ Đang dùng mặc định Binance PAXGUSDT + XAU Spot (không cần API key).</span>';
-      return;
-    }
     if (!key) {
-      msgEl.innerHTML = '<span class="down">⚠ Vui lòng dán API Key / Token trước khi kiểm tra.</span>';
+      msgEl.innerHTML = '<span class="down">⚠ Vui lòng dán API Key Twelve Data trước khi kiểm tra.</span>';
       return;
     }
-    msgEl.innerHTML = '⏳ Đang kiểm tra kết nối API XAU/USD...';
+    msgEl.innerHTML = '⏳ Đang kiểm tra kết nối Twelve Data XAU/USD...';
     try {
-      if (prov === 'twelvedata') {
-        const res = await fetch(`https://api.twelvedata.com/price?symbol=XAU/USD&apikey=${encodeURIComponent(key)}`);
-        const d = await res.json();
-        if (d && d.price) {
-          msgEl.innerHTML = `<span class="up">✓ Kết nối Twelve Data OK · <b>XAU/USD = ${(+d.price).toFixed(2)}</b> (bấm Lưu &amp; Tải lại để vẽ biểu đồ).</span>`;
-        } else {
-          msgEl.innerHTML = `<span class="down">✕ Lỗi Twelve Data: ${d?.message || 'Không lấy được giá'}</span>`;
-        }
+      const res = await fetch(`https://api.twelvedata.com/price?symbol=XAU/USD&apikey=${encodeURIComponent(key)}`);
+      const d = await res.json();
+      if (d && d.price) {
+        msgEl.innerHTML = `<span class="up">✓ Kết nối Twelve Data OK · <b>XAU/USD = ${(+d.price).toFixed(2)}</b> (bấm Lưu &amp; Tải lại để vẽ biểu đồ).</span>`;
       } else {
-        const env = $('#oandaEnv')?.value || state.xauFeed?.oandaEnv || 'practice';
-        const host = env === 'live' ? 'https://api-fxtrade.oanda.com' : 'https://api-fxpractice.oanda.com';
-        const res = await fetch(`${host}/v3/instruments/XAU_USD/candles?granularity=H1&count=2&price=M`, { headers: { Authorization: `Bearer ${key}` } });
-        const d = await res.json();
-        if (Array.isArray(d?.candles) && d.candles.length) {
-          const p = +d.candles[d.candles.length - 1].mid.c;
-          msgEl.innerHTML = `<span class="up">✓ Kết nối OANDA OK · <b>XAU_USD = ${p.toFixed(2)}</b></span>`;
-        } else {
-          msgEl.innerHTML = `<span class="down">✕ Lỗi OANDA: ${d?.errorMessage || ('HTTP ' + res.status)}</span>`;
-        }
+        msgEl.innerHTML = `<span class="down">✕ Lỗi Twelve Data: ${d?.message || 'Không lấy được giá'}</span>`;
       }
     } catch (e) {
-      msgEl.innerHTML = `<span class="down">✕ Không thể kết nối: ${e?.message || 'Lỗi mạng/CORS'}</span>`;
+      msgEl.innerHTML = `<span class="down">✕ Không thể kết nối Twelve Data: ${e?.message || 'Lỗi mạng/CORS'}</span>`;
     }
   }
 
   async function fetchOandaXau(tf, limit = 500) {
+    return null; // V8.1: Disabled — Twelve Data only
     const token = (state.xauFeed?.apiKey || '').trim();
     if (!token) return null;
     const gran = OANDA_TF[tf] || 'H1';
@@ -733,14 +717,11 @@
       return false;
     }
     const k = keyOf(sym, tf);
-    // V5.9: Đồng nhất 1 nguồn duy nhất cho XAUUSD — TUYỆT ĐỐI KHÔNG trộn Twelve Data / OANDA với PAXGUSDT
-    const wantExtXau = (sym === 'PAXGUSDT' && state.xauFeed && state.xauFeed.provider !== 'paxg' && (state.xauFeed.apiKey || '').trim());
-    if (wantExtXau) {
-      const provTag = state.xauFeed.provider === 'oanda' ? 'oanda' : 'twelvedata';
-      const provLbl = provTag === 'oanda' ? 'OANDA XAU_USD' : 'Twelve Data XAU/USD';
-      const extArr = provTag === 'oanda'
-        ? await fetchOandaXau(tf, limit)
-        : await fetchTwelveDataXau(tf, limit);
+    // V8.1: XAUUSD dùng DUY NHẤT 1 nguồn Twelve Data (không dùng PAXGUSDT hay OANDA)
+    if (sym === 'PAXGUSDT') {
+      const provTag = 'twelvedata';
+      const provLbl = 'Twelve Data XAU/USD';
+      const extArr = await fetchTwelveDataXau(tf, limit);
       if (extArr && extArr.length >= 30) {
         state.candles[k] = extArr;
         state.rawCandles[k] = extArr.map(b => ({ ...b }));
@@ -759,17 +740,14 @@
         updateTickerFromCandles(sym, extArr);
         updateXauFeedStatus();
         return true;
-      } else {
-        // Giữ nguyên dữ liệu Twelve Data cũ (nếu có); không tự ý fallback sang PAXGUSDT để tránh trộn biểu đồ
-        state.xauActiveSource = `${provLbl} (Chờ/Lỗi API)`;
-        if (state.candleSource[k] !== provTag) {
-          state.isLive[k] = false;
-        }
-        updateXauFeedStatus();
-        return false;
       }
-    } else if (sym === 'PAXGUSDT') {
-      state.xauActiveSource = 'PAXGUSDT + Spot';
+      // Tuyệt đối không fallback sang PAXGUSDT hay OANDA
+      state.xauActiveSource = `${provLbl} (Chờ/Lỗi API)`;
+      if (state.candleSource[k] !== provTag) {
+        state.isLive[k] = false;
+      }
+      updateXauFeedStatus();
+      return false;
     }
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), 5500);
@@ -831,6 +809,7 @@
   }
 
   async function fetchSpotXau() {
+    return; // V8.1: Disabled — Twelve Data XAU/USD only
     try {
       const ctrl = new AbortController();
       const t = setTimeout(() => ctrl.abort(), 4500);
@@ -894,7 +873,7 @@
     pill.classList.remove('live', 'mock', 'err');
     if (live) {
       pill.classList.add('live');
-      $('#connText').textContent = state.sym === 'PAXGUSDT' ? `Live · ${state.xauActiveSource || 'XAU Spot'}` : 'Live · Binance';
+      $('#connText').textContent = state.sym === 'PAXGUSDT' ? `Live · ${state.xauActiveSource || 'Twelve Data XAU/USD'}` : 'Live · Binance';
     } else {
       pill.classList.add('mock');
       $('#connText').textContent = 'Mô phỏng dự phòng';
@@ -912,7 +891,7 @@
       return fetchKlines(_symLoad, tfReq, lim);
     }));
     if (_symLoad !== state.sym) return;
-    if (_symLoad === 'PAXGUSDT' && !_isExtXau) await fetchSpotXau();
+    // V8.1: Đã tắt fetchSpotXau — XAUUSD dùng duy nhất Twelve Data
     updateXauFeedStatus();
     updateConnPill();
     prefillPaperFromSignal(false);
@@ -1926,6 +1905,258 @@
       lastChoch,
       lastMss,
       ruleVersion: 'V8.0'
+    };
+  }
+
+  // V8.1 Wave Intelligence: Build non-calendar Wave Registry from confirmed H1 structure events
+  function buildWaveRegistryV8(h1Arr, sym = 'XAUUSD', parentTf = '1h') {
+    if (!h1Arr || h1Arr.length < 25) return { waves: [], structure: null };
+    const st = detectStructure(h1Arr, 5, { symbol: sym, timeframe: parentTf, level: 'MAJOR' });
+    const events = st.allEvents || [];
+    const waves = [];
+    let active = null;
+    let seq = 0;
+
+    const nextId = () => `W${String(++seq).padStart(3, '0')}`;
+    const closeActive = (endTime, reason) => {
+      if (!active) return;
+      active.endTime = endTime;
+      active.status = reason === 'COMPLETED' ? 'CLOSED' : 'INVALIDATED';
+      active.invalidationReason = reason;
+      active = null;
+    };
+
+    for (const ev of events) {
+      const evDir = ev.direction === 'BULLISH' ? 'BULLISH' : (ev.direction === 'BEARISH' ? 'BEARISH' : null);
+      if (ev.eventType === 'AMBIGUOUS') {
+        closeActive(ev.candleTime, 'AMBIGUOUS_BREAK');
+        continue;
+      }
+      if (ev.eventType === 'INIT_BREAK') {
+        closeActive(ev.candleTime, 'INIT_RESET');
+        if (evDir) {
+          active = {
+            waveId: nextId(),
+            symbol: sym,
+            direction: evDir,
+            parentTf,
+            startTime: ev.candleTime,
+            endTime: null,
+            status: 'ACTIVE',
+            invalidationReason: null,
+            structureAnchor: { eventId: ev.eventId, eventType: ev.eventType, swingId: ev.swingId, levelPrice: ev.levelPrice },
+            bosCount: 0,
+            lastEventId: ev.eventId,
+            lastEventTime: ev.candleTime
+          };
+          waves.push(active);
+        }
+        continue;
+      }
+      if (ev.eventType === 'BOS') {
+        // Continuation extends the SAME Wave ID (never resets at 00:00 or new day)
+        if (active && evDir === active.direction) {
+          active.bosCount += 1;
+          active.lastEventId = ev.eventId;
+          active.lastEventTime = ev.candleTime;
+        } else if (evDir) {
+          closeActive(ev.candleTime, 'STRUCTURE_SHIFT');
+          active = {
+            waveId: nextId(),
+            symbol: sym,
+            direction: evDir,
+            parentTf,
+            startTime: ev.candleTime,
+            endTime: null,
+            status: 'ACTIVE',
+            invalidationReason: null,
+            structureAnchor: { eventId: ev.eventId, eventType: ev.eventType, swingId: ev.swingId, levelPrice: ev.levelPrice },
+            bosCount: 0,
+            lastEventId: ev.eventId,
+            lastEventTime: ev.candleTime
+          };
+          waves.push(active);
+        }
+        continue;
+      }
+      if (ev.eventType === 'CHoCH' || ev.eventType === 'MSS') {
+        const flipsDir = Boolean(active && evDir && evDir !== active.direction);
+        if (ev.isProtectedBreak || flipsDir || !active) {
+          closeActive(ev.candleTime, ev.eventType);
+          if (evDir) {
+            active = {
+              waveId: nextId(),
+              symbol: sym,
+              direction: evDir,
+              parentTf,
+              startTime: ev.candleTime,
+              endTime: null,
+              status: 'ACTIVE',
+              invalidationReason: null,
+              structureAnchor: { eventId: ev.eventId, eventType: ev.eventType, swingId: ev.swingId, levelPrice: ev.levelPrice },
+              bosCount: 0,
+              lastEventId: ev.eventId,
+              lastEventTime: ev.candleTime
+            };
+            waves.push(active);
+          }
+        } else {
+          // Non-protected internal pullback stays tied to current wave until protected break
+          active.lastEventId = ev.eventId;
+          active.lastEventTime = ev.candleTime;
+        }
+      }
+    }
+    return { waves, structure: st };
+  }
+
+  // V8.1 Option B (Group & Label): Keep ALL trades, attach Wave ID, Setup ID & duplicate status
+  function annotateSignalsWithWaveV8(signals, sym = 'XAUUSD', h1Arr = []) {
+    const reg = buildWaveRegistryV8(h1Arr, sym, '1h');
+    const waves = reg.waves;
+    const priceStep = sym === 'BTCUSDT' ? 250 : 10;
+
+    const findWaveAt = (t) => {
+      for (let i = waves.length - 1; i >= 0; i--) {
+        const w = waves[i];
+        if (t >= w.startTime && (w.endTime == null || t <= w.endTime)) return w;
+      }
+      return null;
+    };
+
+    const chrono = (signals || []).slice().sort((a, b) => (a.time || 0) - (b.time || 0));
+    const seenEventKeys = new Map();     // exact event dup -> first signalId
+    const seenSetupKeys = new Map();     // waveId + fingerprint -> { setupId, firstSigId }
+    const seenWaveDirs = new Map();      // waveId + dir -> first signalId
+    let setupSeq = 0;
+
+    for (const s of chrono) {
+      const t = s.time || 0;
+      const dir = s.side === 'long' ? 'BULLISH' : 'BEARISH';
+      const w = findWaveAt(t);
+      const waveId = w ? w.waveId : 'W000';
+      const setupTag = String(s.srcSetupLbl || s.setup || s.ictTag || 'STD').replace(/\s+/g, '_').toUpperCase();
+      const entryBucket = Number.isFinite(s.entry) ? Math.round(s.entry / priceStep) * priceStep : 0;
+      const sigId = s.id || `${sym}_${s.tf || '15m'}_${dir}_${t}_${entryBucket}`;
+      const evKey = `${sym}|${dir}|${s.tf || '15m'}|${t}|${entryBucket}`;
+      const fp = `${sym}|${dir}|${setupTag}|${s.tf || '15m'}|${entryBucket}`;
+      const setupKey = `${waveId}|${fp}`;
+      const wdKey = `${waveId}|${dir}`;
+
+      let duplicateStatus = 'independent_setup';
+      let duplicateOf = null;
+      let setupId = null;
+
+      if (seenEventKeys.has(evKey)) {
+        duplicateStatus = 'duplicate_of';
+        duplicateOf = seenEventKeys.get(evKey);
+        setupId = seenSetupKeys.get(setupKey)?.setupId || `S${String(setupSeq).padStart(3, '0')}`;
+      } else if (seenSetupKeys.has(setupKey)) {
+        duplicateStatus = 'same_setup';
+        duplicateOf = seenSetupKeys.get(setupKey).firstSigId;
+        setupId = seenSetupKeys.get(setupKey).setupId;
+      } else {
+        setupId = `S${String(++setupSeq).padStart(3, '0')}`;
+        seenSetupKeys.set(setupKey, { setupId, firstSigId: sigId });
+        if (w && seenWaveDirs.has(wdKey)) {
+          duplicateStatus = 'same_wave';
+          duplicateOf = seenWaveDirs.get(wdKey);
+        } else {
+          duplicateStatus = 'independent_setup';
+          seenWaveDirs.set(wdKey, sigId);
+        }
+      }
+      if (!seenEventKeys.has(evKey)) seenEventKeys.set(evKey, sigId);
+
+      s.waveId = waveId;
+      s.waveDir = w ? w.direction : 'UNKNOWN';
+      s.setupId = setupId;
+      s.setupFingerprint = fp;
+      s.duplicateStatus = duplicateStatus;
+      s.duplicateOf = duplicateOf;
+    }
+
+    return computeWaveAnalyticsV8(chrono, waves);
+  }
+
+  function computeWaveAnalyticsV8(signals, waves = []) {
+    const list = signals || [];
+    const closed = list.filter(s => s.status === 'win' || s.status === 'loss');
+    const tradeWins = closed.filter(s => s.status === 'win').length;
+    const tradeLosses = closed.filter(s => s.status === 'loss').length;
+    const rOf = (s) => s.status === 'win' ? Number(s.rr || 1.3) : (s.status === 'loss' ? -1.0 : 0);
+
+    // Group by Setup ID
+    const setupMap = new Map();
+    const waveMap = new Map();
+    let cumR = 0, peakR = 0, maxDdR = 0, sumR = 0;
+
+    for (const s of list) {
+      const sid = s.setupId || 'S000';
+      if (!setupMap.has(sid)) setupMap.set(sid, []);
+      setupMap.get(sid).push(s);
+
+      const wid = s.waveId || 'W000';
+      if (!waveMap.has(wid)) waveMap.set(wid, []);
+      waveMap.get(wid).push(s);
+
+      if (s.status === 'win' || s.status === 'loss') {
+        const r = rOf(s);
+        sumR += r;
+        cumR += r;
+        if (cumR > peakR) peakR = cumR;
+        const dd = peakR - cumR;
+        if (dd > maxDdR) maxDdR = dd;
+      }
+    }
+
+    let setupWins = 0, setupLosses = 0, setupSumR = 0;
+    for (const arr of setupMap.values()) {
+      const cl = arr.filter(x => x.status === 'win' || x.status === 'loss');
+      if (!cl.length) continue;
+      // Representative = first closed trade in setup (Option B/C transparent rule)
+      const rep = cl[0];
+      const sr = cl.reduce((a, x) => a + rOf(x), 0) / cl.length;
+      setupSumR += sr;
+      if (rep.status === 'win') setupWins++;
+      else setupLosses++;
+    }
+
+    let waveWins = 0, waveLosses = 0;
+    for (const arr of waveMap.values()) {
+      const cl = arr.filter(x => x.status === 'win' || x.status === 'loss');
+      if (!cl.length) continue;
+      const netWaveR = cl.reduce((a, x) => a + rOf(x), 0);
+      if (netWaveR > 0) waveWins++;
+      else waveLosses++;
+    }
+
+    const closedSetups = setupWins + setupLosses;
+    const closedWaves = waveWins + waveLosses;
+    const sameWaveCount = list.filter(s => s.duplicateStatus === 'same_wave' || s.duplicateStatus === 'same_setup' || s.duplicateStatus === 'duplicate_of').length;
+
+    return {
+      totalTrades: list.length,
+      closedTrades: closed.length,
+      tradeWins,
+      tradeLosses,
+      tradeWr: closed.length > 0 ? Math.round((tradeWins / closed.length) * 100) : 0,
+      totalSetups: setupMap.size,
+      closedSetups,
+      setupWins,
+      setupLosses,
+      setupWr: closedSetups > 0 ? Math.round((setupWins / closedSetups) * 100) : 0,
+      totalWaves: waveMap.size,
+      closedWaves,
+      waveWins,
+      waveLosses,
+      waveWr: closedWaves > 0 ? Math.round((waveWins / closedWaves) * 100) : 0,
+      sameWaveCount,
+      avgR: closed.length > 0 ? +(sumR / closed.length).toFixed(2) : 0,
+      expectancyTradeR: closed.length > 0 ? +(sumR / closed.length).toFixed(2) : 0,
+      expectancySetupR: closedSetups > 0 ? +(setupSumR / closedSetups).toFixed(2) : 0,
+      maxDrawdownR: +maxDdR.toFixed(2),
+      waves
     };
   }
 
@@ -7023,12 +7254,15 @@
 
     const cur = state.shSym === 'BTCUSDT' ? rBtc : rXau;
     enforceConflictAndPriorityRules(cur.list);
+    const _h1ForWave = state.candles[keyOf(state.shSym, '1h')] || [];
+    const _waveRegAll = annotateSignalsWithWaveV8(cur.list, state.shSym, _h1ForWave);
     const _todayKey = utc7DayKey(Date.now());
     const _thisWkKey = utcWeekKey(Date.now());
     const _dayList = cur.list.filter(x => utc7DayKey(x.time || 0) === _todayKey);
     const _wkList = cur.list.filter(x => utcWeekKey(x.time || 0) === _thisWkKey);
     const _timeMode = state.shTimeFilter || 'day';
     const all = _timeMode === 'day' ? _dayList : (_timeMode === 'week' ? _wkList : cur.list);
+    const _v81 = computeWaveAnalyticsV8(all, _waveRegAll.waves);
     const wins = all.filter(x => x.status === 'win').length;
     const losses = all.filter(x => x.status === 'loss').length;
     const closed = wins + losses;
@@ -7075,6 +7309,13 @@
         <div class="tp-rate-box"><span>Đạt TP2 / TP3</span><b style="color:#0ea5e9">${tpr.p2}% / ${tpr.p3}%</b><small>${tpr.t2}/${tpr.t3}</small></div>
       </div>
       <div style="font-size:9.3px;color:var(--text-3);margin-bottom:4px">Vào lệnh: <b>${state.shSetup === 'intraday' ? 'M15 / 1H' : (state.shSetup === 'h1_div' ? '1H' : (state.shSetup === 'fib_ext' ? 'M15 (OTE 0.618–0.786 / 0.705)' : 'M15'))}</b> · Biên độ SL/TP theo <b>${atrUseLbl}</b></div>
+      <div style="display:flex;flex-wrap:wrap;gap:6px;margin:4px 0 5px;padding:5px 7px;border-radius:6px;background:var(--bg-2);border:1px solid var(--border);font-size:9.3px;line-height:1.35">
+        <span><b>V8.1</b></span>
+        <span>Setup WR: <b class="gold">${_v81.closedSetups > 0 ? _v81.setupWr + '% (' + _v81.setupWins + '/' + _v81.closedSetups + ')' : '—'}</b></span>
+        <span>Wave WR: <b style="color:#2563eb">${_v81.closedWaves > 0 ? _v81.waveWr + '% (' + _v81.waveWins + '/' + _v81.closedWaves + ')' : '—'}</b></span>
+        <span>Sóng: <b>${_v81.totalWaves}W</b> (${_v81.sameWaveCount} cùng sóng)</span>
+        <span>AvgR: <b class="${_v81.avgR >= 0 ? 'up' : 'down'}">${_v81.avgR >= 0 ? '+' : ''}${_v81.avgR}R</b> · DD: <b class="down">-${_v81.maxDrawdownR}R</b></span>
+      </div>
       <div class="acc-meter"><i style="width:${wr}%;background:${wr >= 55 ? 'var(--up)' : (wr >= 45 ? 'var(--gold)' : 'var(--down)')}"></i></div>
     `;
 
@@ -7114,7 +7355,7 @@
       </div>`;
       return `<div class="sh-row ${s.status}">
         <div class="sh-top">
-          <b>${symMeta(s.sym).label} · ${TF_LBL[s.tf]} <span class="${s.side === 'long' ? 'up' : 'down'}">${s.side === 'long' ? 'BUY' : 'SELL'}</span>${s.grade ? `<span class="grade-badge ${s.grade === 'A+' ? 'ap' : (s.grade === 'A' ? 'a' : 'b')}">${s.grade}</span>` : ''}${s.srcSetupLbl ? `<span class="sess-tag">${s.srcSetupLbl}</span>` : ''}${s.ictTag ? `<span class="ict-tag">${s.ictTag}</span>` : ''}${s.intradayScore ? `<span class="id-score-tag">XS ${s.intradayScore}%</span>` : ''}${s.session ? `<span class="sess-tag">${s.session}</span>` : ''}</b>
+          <b>${symMeta(s.sym).label} · ${TF_LBL[s.tf]} <span class="${s.side === 'long' ? 'up' : 'down'}">${s.side === 'long' ? 'BUY' : 'SELL'}</span>${s.grade ? `<span class="grade-badge ${s.grade === 'A+' ? 'ap' : (s.grade === 'A' ? 'a' : 'b')}">${s.grade}</span>` : ''}${s.waveId ? `<span class="sess-tag" style="background:#eff6ff;color:#1d4ed8;border:1px solid #bfdbfe">${s.waveId}</span>` : ''}${s.duplicateStatus === 'independent_setup' ? `<span class="sess-tag" style="background:#ecfdf5;color:#047857;border:1px solid #a7f3d0">Độc lập</span>` : (s.duplicateStatus === 'same_wave' ? `<span class="sess-tag" style="background:#fffbeb;color:#b45309;border:1px solid #fde68a">Cùng sóng</span>` : (s.duplicateStatus === 'same_setup' ? `<span class="sess-tag" style="background:#f1f5f9;color:#475569;border:1px solid #cbd5e1">Trùng setup</span>` : (s.duplicateStatus === 'duplicate_of' ? `<span class="sess-tag" style="background:#fef2f2;color:#b91c1c;border:1px solid #fecaca">Trùng</span>` : '')))}${s.srcSetupLbl ? `<span class="sess-tag">${s.srcSetupLbl}</span>` : ''}${s.ictTag ? `<span class="ict-tag">${s.ictTag}</span>` : ''}${s.intradayScore ? `<span class="id-score-tag">XS ${s.intradayScore}%</span>` : ''}${s.session ? `<span class="sess-tag">${s.session}</span>` : ''}</b>
           <span class="sh-res ${s.status}">${resLbl}</span>
         </div>
         <div class="sh-meta">
@@ -9227,7 +9468,8 @@
 
   function connectLiveWs() {
     if (state.tf === '45m') { closeLiveWs(); return; }
-    if (state.sym === 'PAXGUSDT' && (state.xauActiveSource === 'OANDA XAU_USD' || state.xauActiveSource === 'Twelve Data XAU/USD')) {
+    if (state.sym === 'PAXGUSDT') {
+      // V8.1: XAUUSD dùng duy nhất Twelve Data, không mở stream Binance PAXGUSDT
       closeLiveWs();
       return;
     }
@@ -9387,35 +9629,28 @@
     const el = $('#xauFeedStatus');
     if (el) {
       const errNote = state.xauFeedLastErr ? ` · Lỗi API: ${state.xauFeedLastErr}` : '';
-      el.textContent = `Đang dùng: ${state.xauActiveSource || 'PAXGUSDT + Spot'}${errNote}`;
-    }
-    const envWrap = $('#oandaEnvWrap');
-    if (envWrap && $('#xauFeedProvider')) {
-      envWrap.style.display = $('#xauFeedProvider').value === 'oanda' ? 'block' : 'none';
+      el.textContent = `Đang dùng: ${state.xauActiveSource || 'Twelve Data XAU/USD'}${errNote}`;
     }
   }
 
-  // Init XAU feed config UI
+  // Init XAU feed config UI (V8.1: Twelve Data XAU/USD duy nhất)
   if ($('#xauFeedProvider')) {
-    $('#xauFeedProvider').value = state.xauFeed?.provider || 'paxg';
+    $('#xauFeedProvider').value = 'twelvedata';
     if ($('#xauApiKey')) $('#xauApiKey').value = state.xauFeed?.apiKey || '';
-    if ($('#oandaEnv')) $('#oandaEnv').value = state.xauFeed?.oandaEnv || 'practice';
     updateXauFeedStatus();
-    $('#xauFeedProvider').addEventListener('change', () => updateXauFeedStatus());
     $('#btnTestXauFeed')?.addEventListener('click', () => testXauFeedConnection());
-  $('#btnSaveXauFeed')?.addEventListener('click', async () => {
+    $('#btnSaveXauFeed')?.addEventListener('click', async () => {
       state.xauFeed = {
-        provider: $('#xauFeedProvider').value || 'paxg',
-        apiKey: ($('#xauApiKey')?.value || '').trim(),
-        oandaEnv: $('#oandaEnv')?.value || 'practice'
+        provider: 'twelvedata',
+        apiKey: ($('#xauApiKey')?.value || '').trim()
       };
       storage.set('t49_xau_feed_v43', state.xauFeed);
       state.xauOffset = 0;
-      if (state.xauFeed.provider !== 'paxg' && !state.xauFeed.apiKey) {
-        toast('Vui lòng nhập API key để dùng ' + (state.xauFeed.provider === 'oanda' ? 'OANDA' : 'Twelve Data'));
+      if (!state.xauFeed.apiKey) {
+        toast('Vui lòng nhập API key Twelve Data');
         return;
       }
-      toast('Đang tải lại dữ liệu XAUUSD...');
+      toast('Đang tải lại dữ liệu Twelve Data XAU/USD...');
       closeLiveWs();
       await loadAllForCurrent();
       toast(`Đã cập nhật nguồn XAU: ${state.xauActiveSource}`);
