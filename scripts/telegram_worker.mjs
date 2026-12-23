@@ -674,18 +674,28 @@ function analyzeBtcFibExt(symLabel, m15, h1, dec = 2) {
   const used = new Set();
   let activeOpen = false;
   let lastWaveEndH1 = -1;
+  let breakoutLockIdx = -1;
   let lastExitM15 = -1;
 
   for (let cPos = 2; cPos < pivs.length; cPos++) {
     if (activeOpen) break;
+    const pCur = pivs[cPos];
+    if (pCur.tag === 'HH' || pCur.tag === 'LL') {
+      breakoutLockIdx = Math.max(breakoutLockIdx, pCur.idx);
+      continue;
+    }
     const pick = _pick3Tw(pivs, cPos);
     if (!pick) continue;
     const { side, A, B, C } = pick;
     const wk = `${B.t}_${C.t}`;
     if (used.has(wk)) continue;
+    if (breakoutLockIdx >= 0) {
+      const afterBo = pivs.filter(p => p.idx > breakoutLockIdx);
+      if (afterBo.length < 2 || B.idx <= breakoutLockIdx || C.idx <= breakoutLockIdx) continue;
+    }
     if (lastWaveEndH1 >= 0) {
       const after = pivs.filter(p => p.idx > lastWaveEndH1);
-      if (!after.some(p => p.kind === 'L') || !after.some(p => p.kind === 'H') || B.idx <= lastWaveEndH1 || C.idx <= lastWaveEndH1) {
+      if (after.length < 2 || !after.some(p => p.kind === 'L') || !after.some(p => p.kind === 'H') || B.idx <= lastWaveEndH1 || C.idx <= lastWaveEndH1) {
         continue;
       }
     }
@@ -747,6 +757,7 @@ function analyzeBtcFibExt(symLabel, m15, h1, dec = 2) {
       time: m15[entryIdx].t, closeTime, closePrice, closeReason, priceDelta
     });
     used.add(wk);
+    breakoutLockIdx = -1;
     if (status === 'open') activeOpen = true;
     else {
       lastWaveEndH1 = Math.max(C.idx, findH1(closeTime));
