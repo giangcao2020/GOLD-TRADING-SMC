@@ -702,6 +702,7 @@ function analyzeBtcFibExt(symLabel, m15, h1, dec = 2) {
     const tp3 = +(isLong ? (C.price + leg * 2.618) : (C.price - leg * 2.618)).toFixed(dec);
     const sl = +(isLong ? (Math.min(C.price, A.price) - buf) : (Math.max(C.price, A.price) + buf)).toFixed(dec);
     const confIdx = C.idx + swingLen;
+    if (holdUntilH1 >= 0 && confIdx <= holdUntilH1) continue;
     let mB = -1, mC = -1, mConf = -1;
     for (let k = 0; k < m15.length; k++) {
       if (mB === -1 && m15[k].t >= B.t) mB = k;
@@ -711,15 +712,38 @@ function analyzeBtcFibExt(symLabel, m15, h1, dec = 2) {
     if (mC < 0 || mConf < 0) continue;
 
     let activeOb = null, entry = null, entryIdx = -1;
-    const scanStart = Math.max(3, mB >= 0 ? mB : (mC + 1));
+    const scanStart = Math.max(5, mB >= 0 ? mB : (mC + 1));
     const scanEnd = Math.min(m15.length, mConf + 192);
     for (let k = scanStart; k < scanEnd; k++) {
-      const prev = m15[k - 1], cur = m15[k];
+      const cur = m15[k];
       const atr = atr15[k] || cur.c * 0.004;
       if ((isLong && cur.l <= sl) || (!isLong && cur.h >= sl)) break;
       if (Math.abs(cur.c - cur.o) >= atr * 0.9) {
-        if (isLong && prev.c < prev.o && cur.c > cur.o && cur.c > prev.h) activeOb = { top: prev.h, bot: prev.l, mid: (prev.h + prev.l) / 2, bornIdx: k };
-        else if (!isLong && prev.c > prev.o && cur.c < cur.o && cur.c < prev.l) activeOb = { top: prev.h, bot: prev.l, mid: (prev.h + prev.l) / 2, bornIdx: k };
+        let obIdx = -1;
+        if (isLong && cur.c > cur.o) {
+          for (let b = k - 1; b >= Math.max(2, k - 3); b--) {
+            if (m15[b].c < m15[b].o) { obIdx = b; break; }
+          }
+        } else if (!isLong && cur.c < cur.o) {
+          for (let b = k - 1; b >= Math.max(2, k - 3); b--) {
+            if (m15[b].c > m15[b].o) { obIdx = b; break; }
+          }
+        }
+        if (obIdx >= 0) {
+          const ob = m15[obIdx];
+          if (isLong ? (cur.c > ob.h) : (cur.c < ob.l)) {
+            let flip = null;
+            for (let f = obIdx - 1; f >= Math.max(0, obIdx - 5); f--) {
+              const v = isLong ? m15[f].h : m15[f].l;
+              if (flip == null || (isLong ? v > flip : v < flip)) flip = v;
+            }
+            if (flip != null) {
+              if (isLong) flip = Math.min(flip, ob.h + atr * 1.0);
+              else flip = Math.max(flip, ob.l - atr * 1.0);
+            }
+            activeOb = { top: ob.h, bot: ob.l, mid: (ob.h + ob.l) / 2, bornIdx: k, flip };
+          }
+        }
       }
       if (!activeOb || k <= activeOb.bornIdx || k < mConf) continue;
       if (isLong && cur.c < activeOb.bot) { activeOb = null; continue; }
@@ -731,6 +755,9 @@ function analyzeBtcFibExt(symLabel, m15, h1, dec = 2) {
         ce = isLong ? Math.min(cur.o, activeOb.top) : Math.max(cur.o, activeOb.bot);
         if (isLong && ce < activeOb.bot) ce = activeOb.mid;
         if (!isLong && ce > activeOb.top) ce = activeOb.mid;
+      } else if (activeOb.flip != null) {
+        const hitFlip = isLong ? (cur.l <= activeOb.flip && cur.c >= activeOb.bot) : (cur.h >= activeOb.flip && cur.c <= activeOb.top);
+        if (hitFlip) ce = isLong ? Math.min(cur.o, activeOb.flip) : Math.max(cur.o, activeOb.flip);
       } else if (distToOb <= atr * 0.35) {
         ce = cur.c;
       }
@@ -772,6 +799,8 @@ function analyzeBtcFibExt(symLabel, m15, h1, dec = 2) {
       time: m15[entryIdx].t, closeTime, closePrice, closeReason, priceDelta
     });
     used.add(wk);
+    const closeH1 = closeTime != null ? findH1(closeTime) : (h1.length - 1);
+    holdUntilH1 = Math.max(holdUntilH1, closeH1);
   }
   return out.sort((a, b) => (b.time || 0) - (a.time || 0));
 }
