@@ -5871,25 +5871,37 @@
       };
     };
 
-    // BTC: chỉ chuyển sang setup mới khi sau đỉnh/đáy (HH/LL) trước đó đã tạo đủ ĐÁY + ĐỈNH xác nhận; chưa đủ thì GIỮ setup hiện tại
+    // BTC: KHÔNG tính HH/LL vừa phá làm setup mới — lùi lại giữ setup trước đó cho tới khi có đủ 2 SWING xác nhận phía sau HH/LL
     if (sym === 'BTCUSDT') {
       const confirmedPivs = pivs.filter(p => (p.idx + L) < h1Arr.length);
       if (confirmedPivs.length < 3) return null;
       let heldObj = null;
       let lastEndIdx = -1;
+      let breakoutLockIdx = -1;
       for (let i = 2; i < confirmedPivs.length; i++) {
+        const pCur = confirmedPivs[i];
         const cand = _pickSmc3PointAt(confirmedPivs, i, true);
+        if (pCur.tag === 'HH' || pCur.tag === 'LL') {
+          // Mới phá tạo HH/LL -> không tính vào setup, lùi lại chờ thêm 2 swing xác nhận phía sau
+          breakoutLockIdx = Math.max(breakoutLockIdx, pCur.idx);
+          continue;
+        }
         if (!cand) continue;
+        if (breakoutLockIdx >= 0) {
+          const swingsAfterBo = confirmedPivs.filter(p => p.idx > breakoutLockIdx);
+          if (swingsAfterBo.length < 2 || cand.B.idx <= breakoutLockIdx || cand.C.idx <= breakoutLockIdx) {
+            continue; // Chưa đủ 2 swing xác nhận sau HH/LL -> giữ setup trước
+          }
+        }
         if (lastEndIdx >= 0) {
           const afterPivs = confirmedPivs.filter(p => p.idx > lastEndIdx);
-          const hasConfirmedLow = afterPivs.some(p => p.kind === 'L');
-          const hasConfirmedHigh = afterPivs.some(p => p.kind === 'H');
-          if (!hasConfirmedLow || !hasConfirmedHigh || cand.B.idx <= lastEndIdx || cand.C.idx <= lastEndIdx) {
-            continue; // Giữ nguyên setup hiện tại
+          if (afterPivs.length < 2 || !afterPivs.some(p => p.kind === 'L') || !afterPivs.some(p => p.kind === 'H') || cand.B.idx <= lastEndIdx || cand.C.idx <= lastEndIdx) {
+            continue; // Chưa đủ 2 swing xác nhận sau sóng cũ -> giữ setup trước
           }
         }
         heldObj = buildExtObj(cand);
         lastEndIdx = cand.C.idx;
+        breakoutLockIdx = -1;
       }
       return heldObj;
     }
@@ -5934,6 +5946,7 @@
     const usedWaveKeys = new Set();
     let activeTradeOpen = false;
     let lastWaveEndH1Idx = -1;
+    let breakoutLockIdx = -1;
     let lastExitM15Idx = -1;
     let heldPending = null;
 
@@ -5941,18 +5954,33 @@
       // Quy tắc 1: BTC chỉ có DUY NHẤT 1 lệnh đang mở tại một thời điểm — giữ setup hiện tại nếu chưa đóng
       if (activeTradeOpen) break;
 
+      const pCur = confirmedPivs[cPos];
+      if (pCur.tag === 'HH' || pCur.tag === 'LL') {
+        // Mới phá tạo HH/LL -> không tính làm điểm C vào lệnh ngay, lùi lại chờ thêm 2 swing xác nhận phía sau
+        breakoutLockIdx = Math.max(breakoutLockIdx, pCur.idx);
+        continue;
+      }
+
       const pick = _pickSmc3PointAt(confirmedPivs, cPos, true);
       if (!pick) continue;
       const { side, pattern, A, B, C } = pick;
       const waveKey = `${B.t}_${C.t}`;
       if (usedWaveKeys.has(waveKey)) continue;
 
-      // Quy tắc 2 & 3: Sóng cũ đã đạt / vừa tạo HH hoặc LL -> bắt buộc chờ ĐÁY (L) + ĐỈNH (H) xác nhận phía sau rồi mới chuẩn bị setup tiếp
+      // Quy tắc 2: Từ điểm HH/LL mới phá phải có thêm >= 2 SWING xác nhận phía sau mới chuẩn bị setup tiếp
+      if (breakoutLockIdx >= 0) {
+        const swingsAfterBo = confirmedPivs.filter(p => p.idx > breakoutLockIdx);
+        if (swingsAfterBo.length < 2 || B.idx <= breakoutLockIdx || C.idx <= breakoutLockIdx) {
+          continue;
+        }
+      }
+
+      // Quy tắc 3: Sóng cũ đã đạt -> bắt buộc chờ ĐÁY (L) + ĐỈNH (H) (tối thiểu 2 swing) xác nhận phía sau rồi mới chuẩn bị setup tiếp
       if (lastWaveEndH1Idx >= 0) {
         const afterPivs = confirmedPivs.filter(p => p.idx > lastWaveEndH1Idx);
         const hasNewLow = afterPivs.some(p => p.kind === 'L');
         const hasNewHigh = afterPivs.some(p => p.kind === 'H');
-        if (!hasNewLow || !hasNewHigh || B.idx <= lastWaveEndH1Idx || C.idx <= lastWaveEndH1Idx) {
+        if (afterPivs.length < 2 || !hasNewLow || !hasNewHigh || B.idx <= lastWaveEndH1Idx || C.idx <= lastWaveEndH1Idx) {
           continue; // Chưa đủ điều kiện sóng mới -> giữ setup hiện tại
         }
       }
@@ -6104,6 +6132,7 @@
         source: 'Binance BTCUSDT'
       });
       usedWaveKeys.add(waveKey);
+      breakoutLockIdx = -1;
       heldPending = null;
 
       if (status === 'open') {
