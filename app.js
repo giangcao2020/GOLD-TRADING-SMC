@@ -32,7 +32,9 @@
     { id: 'ob', name: 'OB (Order Block)', desc: 'Khối lệnh Swing trước nhịp phá vỡ', color: '#12936d' },
     { id: 'iob', name: 'IOB (Internal OB)', desc: 'Khối lệnh cấu trúc nội bộ ngắn hạn', color: '#14b8a6' },
     { id: 'fibauto', name: 'Auto Fib Retracement', desc: 'Chỉ kẻ Fib hồi từ Pivot 5 (0.382 · 0.5 · 0.618 · 0.705 · 0.786 OTE)', color: '#d19c22' },
-    { id: 'fibext', name: 'Swing Fib Ext (A→B→C & TP)', desc: '3 đường sóng A→B→C khung H1 và 3 mốc TP1/TP2/TP3 riêng biệt', color: '#0d9488' },
+    { id: 'fibext', name: 'Swing Fib Ext H1 (A→B→C & TP)', desc: '3 đường sóng A→B→C khung H1, line giá tại SWING và TP1/TP2/TP3', color: '#0d9488' },
+    { id: 'fibext_h4', name: 'Swing Fib Ext H4 (A→B→C & TP)', desc: '3 đường sóng A→B→C khung H4, line giá tại SWING và TP1/TP2/TP3', color: '#d97706' },
+    { id: 'fibext_d1', name: 'Swing Fib Ext D1 (A→B→C & TP)', desc: '3 đường sóng A→B→C khung D1, line giá tại SWING và TP1/TP2/TP3', color: '#2563eb' },
     { id: 'fibmtf', name: 'Target TP1/TP2/TP3 (FVG · Fib 0.5 · OB)', desc: 'TP1: FVG gần nhất · TP2: Fib 0.5 · TP3: OB phía trên/dưới', color: '#10b981' },
     { id: 'liq', name: 'Thanh khoản (4 nhóm)', desc: 'EQH/EQL, PDH/PDL, Swing H/L, Asia H/L', color: '#f97316' },
     { id: 'chartpat', name: 'Mô hình giá (VĐV · Cốc · 2 Đỉnh/Đáy)', desc: 'Vai-Đầu-Vai, Cốc & Tay Cầm, 2/3 Đỉnh Đáy, Tam giác, Cái nêm', color: '#06b6d4' },
@@ -70,7 +72,7 @@
     scalePct: false,
     scaleLog: false,
     scaleAuto: true,
-    indicators: storage.get('t49_inds_v31', { swing: true, bos: true, sweep: true, fvg: true, ifvg: true, ob: true, iob: true, fibauto: false, fibext: true, fibmtf: false, liq: true, chartpat: true, reversal: true, dailybias: true, ema50: true, vol: true, rsi: true, atr: true }),
+    indicators: storage.get('t49_inds_v31', { swing: true, bos: true, sweep: true, fvg: true, ifvg: true, ob: true, iob: true, fibauto: false, fibext: true, fibext_h4: false, fibext_d1: false, fibmtf: false, liq: true, chartpat: true, reversal: true, dailybias: true, ema50: true, vol: true, rsi: true, atr: true }),
     cfg: storage.get('t49_cfg_v25', { swingLen: 5, fibLen: 5, iobLen: 3 }),
     candles: {},      // key: `${sym}_${tf}` -> [{t,o,h,l,c,v}]
     rawCandles: {},   // unshifted PAXGUSDT candles to prevent offset drift
@@ -3058,83 +3060,106 @@
       }
     }
 
-    // Chỉ báo riêng: Swing Fibonacci Extension khung H1 (3 đường A->B->C + TP1/TP2/TP3, độc lập với Retracement)
-    if (state.indicators.fibext !== false) {
-      const h1ForExt = state.candles[keyOf(state.sym, '1h')] || [];
-      const extSetup = typeof detectH1FibExtension === 'function' ? detectH1FibExtension(h1ForExt, state.cfg?.swingLen || 5, state.sym) : null;
-      if (extSetup) {
-        const nearestIdxByTime = (targetT) => {
-          let bestI = 0, bestD = Infinity;
-          for (let k = 0; k < arr.length; k++) {
-            const d = Math.abs((arr[k].t || 0) - targetT);
-            if (d < bestD) { bestD = d; bestI = k; }
-          }
-          return bestI;
-        };
-        const iA = nearestIdxByTime(extSetup.A.t);
-        const iB = nearestIdxByTime(extSetup.B.t);
-        const iC = nearestIdxByTime(extSetup.C.t);
-        const xA = xOf(Math.max(b.startIdx, iA)), yA = yOf(extSetup.A.price);
-        const xB = xOf(Math.max(b.startIdx, iB)), yB = yOf(extSetup.B.price);
-        const xC = xOf(Math.max(b.startIdx, iC)), yC = yOf(extSetup.C.price);
-        const xEndExt = PAD.left + layout.plotW;
-        const extCol = extSetup.side === 'long' ? '#0d9488' : '#e11d48';
+    // Chỉ báo riêng: Swing Fibonacci Extension cho H1, H4, D1 (3 đường A->B->C + line giá tại từng điểm SWING + TP1/TP2/TP3)
+    const drawFibExtForTf = (tfKey, tfLabel, colLong, colShort) => {
+      const tfArr = state.candles[keyOf(state.sym, tfKey)] || [];
+      const extSetup = typeof detectH1FibExtension === 'function' ? detectH1FibExtension(tfArr, state.cfg?.swingLen || 5, state.sym) : null;
+      if (!extSetup) return;
+      const nearestIdxByTime = (targetT) => {
+        let bestI = 0, bestD = Infinity;
+        for (let k = 0; k < arr.length; k++) {
+          const d = Math.abs((arr[k].t || 0) - targetT);
+          if (d < bestD) { bestD = d; bestI = k; }
+        }
+        return bestI;
+      };
+      const iA = nearestIdxByTime(extSetup.A.t);
+      const iB = nearestIdxByTime(extSetup.B.t);
+      const iC = nearestIdxByTime(extSetup.C.t);
+      const xA = xOf(Math.max(b.startIdx, iA)), yA = yOf(extSetup.A.price);
+      const xB = xOf(Math.max(b.startIdx, iB)), yB = yOf(extSetup.B.price);
+      const xC = xOf(Math.max(b.startIdx, iC)), yC = yOf(extSetup.C.price);
+      const xEndExt = PAD.left + layout.plotW;
+      const extCol = extSetup.side === 'long' ? colLong : colShort;
 
-        ctx.save();
-        // Vẽ đường nối 3 điểm A -> B -> C
-        ctx.strokeStyle = extCol;
-        ctx.lineWidth = 1.6;
-        ctx.setLineDash([4, 3]);
-        ctx.beginPath();
-        ctx.moveTo(xA, yA);
-        ctx.lineTo(xB, yB);
-        ctx.lineTo(xC, yC);
-        ctx.stroke();
-        ctx.setLineDash([]);
+      ctx.save();
+      // 1. Vẽ 3 đường nối SWING A -> B -> C
+      ctx.strokeStyle = extCol;
+      ctx.lineWidth = tfKey === '1d' ? 2.0 : (tfKey === '4h' ? 1.8 : 1.6);
+      ctx.setLineDash([4, 3]);
+      ctx.beginPath();
+      ctx.moveTo(xA, yA);
+      ctx.lineTo(xB, yB);
+      ctx.lineTo(xC, yC);
+      ctx.stroke();
+      ctx.setLineDash([]);
 
-        // Vẽ điểm và nhãn (LH/LL/LH hoặc HL/HH/HL hoặc Swing H/L)
-        const drawPt = (x, y, lbl, isTop) => {
-          ctx.fillStyle = extCol;
-          ctx.beginPath(); ctx.arc(x, y, 3, 0, Math.PI * 2); ctx.fill();
-          ctx.font = 'bold 9px monospace';
-          ctx.textAlign = 'center';
-          ctx.fillText(lbl, x, isTop ? y - 6 : y + 12);
-        };
-        drawPt(xA, yA, extSetup.A.label, extSetup.A.kind === 'H');
-        drawPt(xB, yB, extSetup.B.label, extSetup.B.kind === 'H');
-        drawPt(xC, yC, extSetup.C.label, extSetup.C.kind === 'H');
+      // 2. Vẽ điểm SWING và đường line ngang hiện giá từ A, B, C sang mép phải
+      const pts = [
+        { key: 'A', x: xA, y: yA, pt: extSetup.A },
+        { key: 'B', x: xB, y: yB, pt: extSetup.B },
+        { key: 'C', x: xC, y: yC, pt: extSetup.C }
+      ];
+      pts.forEach(({ key, x, y, pt }) => {
+        const isTop = pt.kind === 'H';
+        ctx.fillStyle = extCol;
+        ctx.beginPath(); ctx.arc(x, y, 3.2, 0, Math.PI * 2); ctx.fill();
+        ctx.font = 'bold 9px monospace';
+        ctx.textAlign = 'center';
+        ctx.fillText(`${tfLabel} ${key}·${pt.label}`, x, isTop ? y - 6 : y + 12);
 
-        const _isBtcExt = state.sym === 'BTCUSDT';
-        const _tp1Px = _isBtcExt ? extSetup.ext1272 : (extSetup.ext085 ?? extSetup.ext1);
-        const _tp2Px = _isBtcExt ? (extSetup.ext1886 ?? extSetup.ext1272) : extSetup.ext1272;
-        const _tp3Px = _isBtcExt ? (extSetup.ext2618 ?? extSetup.ext1414) : (extSetup.ext1414 ?? extSetup.ext1618);
-        const yTp1 = yOf(_tp1Px);
-        const yTp2 = yOf(_tp2Px);
-        const xStartExt = Math.min(xEndExt - 10, xC);
-        ctx.fillStyle = extSetup.side === 'long' ? 'rgba(13,148,136,0.08)' : 'rgba(225,29,72,0.08)';
-        ctx.fillRect(xStartExt, Math.min(yTp1, yTp2), xEndExt - xStartExt, Math.abs(yTp2 - yTp1));
-
-        // Vẽ 3 mốc Extension tách biệt XAU (0.85/1.272/1.414) và BTC (1.272/1.886/2.618)
-        [
-          { price: _tp1Px, lbl: `H1 Ext ${_isBtcExt ? '1.272' : '0.85'} TP1 (${fmtP(_tp1Px)})` },
-          { price: _tp2Px, lbl: `H1 Ext ${_isBtcExt ? '1.886' : '1.272'} TP2 (${fmtP(_tp2Px)})` },
-          { price: _tp3Px, lbl: `H1 Ext ${_isBtcExt ? '2.618' : '1.414'} TP3 (${fmtP(_tp3Px)})` }
-        ].forEach(lv => {
-          const y = yOf(lv.price);
-          if (y < PAD.top - 4 || y > PAD.top + layout.plotH + 4) return;
+        if (y >= PAD.top - 4 && y <= PAD.top + layout.plotH + 4) {
           ctx.strokeStyle = extCol;
-          ctx.lineWidth = 1.3;
-          ctx.setLineDash([6, 3]);
-          ctx.beginPath(); ctx.moveTo(xStartExt, y); ctx.lineTo(xEndExt, y); ctx.stroke();
+          ctx.globalAlpha = 0.45;
+          ctx.lineWidth = 0.9;
+          ctx.setLineDash([2, 3]);
+          ctx.beginPath();
+          ctx.moveTo(Math.min(xEndExt - 10, x), y);
+          ctx.lineTo(xEndExt, y);
+          ctx.stroke();
           ctx.setLineDash([]);
+          ctx.globalAlpha = 1;
           ctx.fillStyle = extCol;
-          ctx.font = 'bold 9.2px monospace';
+          ctx.font = 'bold 8.5px monospace';
           ctx.textAlign = 'right';
-          ctx.fillText(lv.lbl, xEndExt - 6, y - 3);
-        });
-        ctx.restore();
-      }
-    }
+          ctx.fillText(`${tfLabel} ${key}·${pt.label} (${fmtP(pt.price)})`, xEndExt - 6, y - 2.5);
+        }
+      });
+
+      // 3. Vẽ vùng & 3 mốc Extension TP1/TP2/TP3
+      const _isBtcExt = state.sym === 'BTCUSDT';
+      const _tp1Px = _isBtcExt ? extSetup.ext1272 : (extSetup.ext085 ?? extSetup.ext1);
+      const _tp2Px = _isBtcExt ? (extSetup.ext1886 ?? extSetup.ext1272) : extSetup.ext1272;
+      const _tp3Px = _isBtcExt ? (extSetup.ext2618 ?? extSetup.ext1414) : (extSetup.ext1414 ?? extSetup.ext1618);
+      const yTp1 = yOf(_tp1Px);
+      const yTp2 = yOf(_tp2Px);
+      const xStartExt = Math.min(xEndExt - 10, xC);
+      ctx.fillStyle = extSetup.side === 'long' ? 'rgba(13,148,136,0.08)' : 'rgba(225,29,72,0.08)';
+      ctx.fillRect(xStartExt, Math.min(yTp1, yTp2), xEndExt - xStartExt, Math.abs(yTp2 - yTp1));
+
+      [
+        { price: _tp1Px, lbl: `${tfLabel} Ext ${_isBtcExt ? '1.272' : '0.85'} TP1 (${fmtP(_tp1Px)})` },
+        { price: _tp2Px, lbl: `${tfLabel} Ext ${_isBtcExt ? '1.886' : '1.272'} TP2 (${fmtP(_tp2Px)})` },
+        { price: _tp3Px, lbl: `${tfLabel} Ext ${_isBtcExt ? '2.618' : '1.414'} TP3 (${fmtP(_tp3Px)})` }
+      ].forEach(lv => {
+        const y = yOf(lv.price);
+        if (y < PAD.top - 4 || y > PAD.top + layout.plotH + 4) return;
+        ctx.strokeStyle = extCol;
+        ctx.lineWidth = 1.3;
+        ctx.setLineDash([6, 3]);
+        ctx.beginPath(); ctx.moveTo(xStartExt, y); ctx.lineTo(xEndExt, y); ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.fillStyle = extCol;
+        ctx.font = 'bold 9.2px monospace';
+        ctx.textAlign = 'right';
+        ctx.fillText(lv.lbl, xEndExt - 6, y - 3);
+      });
+      ctx.restore();
+    };
+
+    if (state.indicators.fibext !== false) drawFibExtForTf('1h', 'H1', '#0d9488', '#e11d48');
+    if (state.indicators.fibext_h4) drawFibExtForTf('4h', 'H4', '#d97706', '#9333ea');
+    if (state.indicators.fibext_d1) drawFibExtForTf('1d', 'D1', '#2563eb', '#be123c');
 
     // Auto BOS / CHoCH / MSS (Trend Continuation & Reversal)
     if (state.indicators.bos) {
@@ -8400,6 +8425,8 @@
       state.indicators.sweep = false;
       state.indicators.fibauto = false;
       state.indicators.fibext = false;
+      state.indicators.fibext_h4 = false;
+      state.indicators.fibext_d1 = false;
       state.indicators.chartpat = false;
       state.indicators.reversal = false;
       state.indicators.dailybias = false;
@@ -8542,7 +8569,7 @@
   if ($('#btnIndDefaultSmc')) {
     $('#btnIndDefaultSmc').addEventListener('click', () => {
       INDICATOR_DEFS.forEach(d => { state.indicators[d.id] = false; });
-      ['swing', 'bos', 'sweep', 'fvg', 'ifvg', 'ob', 'iob', 'fibauto', 'fibext', 'liq', 'chartpat', 'reversal', 'dailybias', 'ema50', 'vol', 'rsi', 'atr'].forEach(k => { state.indicators[k] = true; });
+      ['swing', 'bos', 'sweep', 'fvg', 'ifvg', 'ob', 'iob', 'fibauto', 'fibext', 'fibext_h4', 'fibext_d1', 'liq', 'chartpat', 'reversal', 'dailybias', 'ema50', 'vol', 'rsi', 'atr'].forEach(k => { state.indicators[k] = true; });
       storage.set('t49_inds_v31', state.indicators);
       renderIndModal();
       refreshUI();
