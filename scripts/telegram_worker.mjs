@@ -1402,31 +1402,44 @@ async function main() {
     }
   }
 
-  // 3. Cập nhật khi đạt TP1 / TP2 / TP3 (reply ngay vào tin lệnh, tô xanh TP đã đạt bằng badge 🟢)
+  // 3. V8.2: Báo NGAY TỨC THÌ khi lệnh ĐANG MỞ chạm TP1 / TP2 / TP3 (kiểm tra cả giá live & râu nến hiện tại)
+  const _lastM15 = gold.m15[gold.m15.length - 1] || null;
+  const _liveHi = _lastM15 ? Math.max(_lastM15.h ?? -Infinity, lastPx ?? -Infinity) : (lastPx ?? -Infinity);
+  const _liveLo = _lastM15 ? Math.min(_lastM15.l ?? Infinity, lastPx ?? Infinity) : (lastPx ?? Infinity);
+  const _touchedTp = (o, tpVal) => {
+    if (tpVal == null || !Number.isFinite(+tpVal)) return false;
+    return o.side === 'long' ? _liveHi >= +tpVal : _liveLo <= +tpVal;
+  };
   for (const o of activeOrRecent) {
-    if (!st.sent[o.id]) continue;
-    const replyId = typeof st.msgIds[o.id] === 'number' ? st.msgIds[o.id] : null;
-    const h1 = Boolean(o.hitTp1 || o.status === 'win');
-    const h2 = Boolean(o.hitTp2);
-    const h3 = Boolean(o.hitTp3);
+    if (o.status !== 'open' && o.status !== 'win') continue;
+    if (!st.sent[o.id] && !st.msgIds[o.id] && !st.pendingMsgIds[o.id]) continue;
+    const replyId = typeof st.msgIds[o.id] === 'number'
+      ? st.msgIds[o.id]
+      : (typeof st.pendingMsgIds[o.id] === 'number' ? st.pendingMsgIds[o.id] : null);
+    const liveCheck = o.status === 'open';
+    const h1 = Boolean(o.hitTp1 || o.status === 'win' || (liveCheck && _touchedTp(o, o.tp1)));
+    const h2 = Boolean(o.hitTp2 || (liveCheck && _touchedTp(o, o.tp2)));
+    const h3 = Boolean(o.hitTp3 || (liveCheck && _touchedTp(o, o.tp3)));
+    const hitPrice = o.side === 'long' ? (Number.isFinite(_liveHi) ? _liveHi.toFixed(2) : (lastPx ?? '—')) : (Number.isFinite(_liveLo) ? _liveLo.toFixed(2) : (lastPx ?? '—'));
     const fmtTpLine = () => {
       const t1 = h1 ? `🟢 <b><u>TP1: ${o.tp1}</u></b>` : `TP1: <code>${o.tp1}</code>`;
       const t2 = o.tp2 != null ? (h2 ? `🟢 <b><u>TP2: ${o.tp2}</u></b>` : `TP2: <code>${o.tp2}</code>`) : 'TP2: —';
       const t3 = o.tp3 != null ? (h3 ? `🟢 <b><u>TP3: ${o.tp3}</u></b>` : `TP3: <code>${o.tp3}</code>`) : 'TP3: —';
       return `${t1} | ${t2} | ${t3}`;
     };
+    const metaLine = `Entry: <code>${o.entry}</code> · Chạm: <code>${hitPrice}</code> · ${fmtVn(now)}`;
     if (h1 && !st.tp1Sent[o.id]) {
-      const msg = [`<b>🎯 Đạt TP1, Chốt 1/2</b>`, `XAUUSD [${tagLbl(o.setupTag)}] · ${sideLbl(o.side)}`, fmtTpLine()].join('\n');
+      const msg = [`<b>🎯 ĐẠT TP1 (Chốt 1/2) · XAUUSD</b> [${tagLbl(o.setupTag)}] <i>(Twelve Data)</i>`, `${sideLbl(o.side)} · ${metaLine}`, fmtTpLine(), `<code>id: ${o.id}</code>`].join('\n');
       const mid = await sendTelegram(msg, replyId);
       if (mid) { st.tp1Sent[o.id] = now; sentAnything = true; }
     }
     if (h2 && !st.tp2Sent[o.id]) {
-      const msg = [`<b>🎯 Đạt TP2</b>`, `XAUUSD [${tagLbl(o.setupTag)}] · ${sideLbl(o.side)}`, fmtTpLine()].join('\n');
+      const msg = [`<b>🎯 ĐẠT TP2 · XAUUSD</b> [${tagLbl(o.setupTag)}] <i>(Twelve Data)</i>`, `${sideLbl(o.side)} · ${metaLine}`, fmtTpLine(), `<code>id: ${o.id}</code>`].join('\n');
       const mid = await sendTelegram(msg, replyId);
       if (mid) { st.tp2Sent[o.id] = now; sentAnything = true; }
     }
     if (h3 && !st.tp3Sent[o.id]) {
-      const msg = [`<b>🏆 Đạt TP3 (Hoàn tất)</b>`, `XAUUSD [${tagLbl(o.setupTag)}] · ${sideLbl(o.side)}`, fmtTpLine()].join('\n');
+      const msg = [`<b>🏆 ĐẠT TP3 (Hoàn tất) · XAUUSD</b> [${tagLbl(o.setupTag)}] <i>(Twelve Data)</i>`, `${sideLbl(o.side)} · ${metaLine}`, fmtTpLine(), `<code>id: ${o.id}</code>`].join('\n');
       const mid = await sendTelegram(msg, replyId);
       if (mid) { st.tp3Sent[o.id] = now; sentAnything = true; }
     }
