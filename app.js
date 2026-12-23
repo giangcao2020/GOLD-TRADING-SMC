@@ -31,7 +31,8 @@
     { id: 'ifvg', name: 'IFVG (Đảo chiều)', desc: 'FVG bị đóng nến xuyên qua giữ nguyên khung', color: '#8b5cf6' },
     { id: 'ob', name: 'OB (Order Block)', desc: 'Khối lệnh Swing trước nhịp phá vỡ', color: '#12936d' },
     { id: 'iob', name: 'IOB (Internal OB)', desc: 'Khối lệnh cấu trúc nội bộ ngắn hạn', color: '#14b8a6' },
-    { id: 'fibauto', name: 'Auto Fib Retracement', desc: 'Tự kẻ Fib từ Pivot 5 (0.5 · 0.618 · 0.705 · 0.786 OTE)', color: '#d19c22' },
+    { id: 'fibauto', name: 'Auto Fib Retracement', desc: 'Chỉ kẻ Fib hồi từ Pivot 5 (0.382 · 0.5 · 0.618 · 0.705 · 0.786 OTE)', color: '#d19c22' },
+    { id: 'fibext', name: 'Swing Fib Ext (A→B→C & TP)', desc: '3 đường sóng A→B→C khung H1 và 3 mốc TP1/TP2/TP3 riêng biệt', color: '#0d9488' },
     { id: 'fibmtf', name: 'Target TP1/TP2/TP3 (FVG · Fib 0.5 · OB)', desc: 'TP1: FVG gần nhất · TP2: Fib 0.5 · TP3: OB phía trên/dưới', color: '#10b981' },
     { id: 'liq', name: 'Thanh khoản (4 nhóm)', desc: 'EQH/EQL, PDH/PDL, Swing H/L, Asia H/L', color: '#f97316' },
     { id: 'chartpat', name: 'Mô hình giá (VĐV · Cốc · 2 Đỉnh/Đáy)', desc: 'Vai-Đầu-Vai, Cốc & Tay Cầm, 2/3 Đỉnh Đáy, Tam giác, Cái nêm', color: '#06b6d4' },
@@ -69,7 +70,7 @@
     scalePct: false,
     scaleLog: false,
     scaleAuto: true,
-    indicators: storage.get('t49_inds_v31', { swing: true, bos: true, sweep: true, fvg: true, ifvg: true, ob: true, iob: true, fibauto: true, fibmtf: false, liq: true, chartpat: true, reversal: true, dailybias: true, ema50: true, vol: true, rsi: true, atr: true }),
+    indicators: storage.get('t49_inds_v31', { swing: true, bos: true, sweep: true, fvg: true, ifvg: true, ob: true, iob: true, fibauto: false, fibext: true, fibmtf: false, liq: true, chartpat: true, reversal: true, dailybias: true, ema50: true, vol: true, rsi: true, atr: true }),
     cfg: storage.get('t49_cfg_v25', { swingLen: 5, fibLen: 5, iobLen: 3 }),
     candles: {},      // key: `${sym}_${tf}` -> [{t,o,h,l,c,v}]
     rawCandles: {},   // unshifted PAXGUSDT candles to prevent offset drift
@@ -3055,8 +3056,10 @@
           }
         });
       }
+    }
 
-      // V6.6: Vẽ SMC Fibonacci Extension khung H1 (LH-LL-LH / HL-HH-HL, TP1 = 1.0, TP2 = 1.272)
+    // Chỉ báo riêng: Swing Fibonacci Extension khung H1 (3 đường A->B->C + TP1/TP2/TP3, độc lập với Retracement)
+    if (state.indicators.fibext !== false) {
       const h1ForExt = state.candles[keyOf(state.sym, '1h')] || [];
       const extSetup = typeof detectH1FibExtension === 'function' ? detectH1FibExtension(h1ForExt, state.cfg?.swingLen || 5, state.sym) : null;
       if (extSetup) {
@@ -8396,6 +8399,7 @@
       state.indicators.bos = false;
       state.indicators.sweep = false;
       state.indicators.fibauto = false;
+      state.indicators.fibext = false;
       state.indicators.chartpat = false;
       state.indicators.reversal = false;
       state.indicators.dailybias = false;
@@ -8538,7 +8542,7 @@
   if ($('#btnIndDefaultSmc')) {
     $('#btnIndDefaultSmc').addEventListener('click', () => {
       INDICATOR_DEFS.forEach(d => { state.indicators[d.id] = false; });
-      ['swing', 'bos', 'sweep', 'fvg', 'ifvg', 'ob', 'iob', 'fibauto', 'liq', 'chartpat', 'reversal', 'dailybias', 'ema50', 'vol', 'rsi', 'atr'].forEach(k => { state.indicators[k] = true; });
+      ['swing', 'bos', 'sweep', 'fvg', 'ifvg', 'ob', 'iob', 'fibauto', 'fibext', 'liq', 'chartpat', 'reversal', 'dailybias', 'ema50', 'vol', 'rsi', 'atr'].forEach(k => { state.indicators[k] = true; });
       storage.set('t49_inds_v31', state.indicators);
       renderIndModal();
       refreshUI();
