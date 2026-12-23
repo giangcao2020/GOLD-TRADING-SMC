@@ -6026,25 +6026,30 @@
       if (confIdx >= h1.length) continue;
       if (holdUntilH1 >= 0 && confIdx <= holdUntilH1) continue;
 
-      let mB = -1, mC = -1, mConf = -1;
+      let mA = -1, mB = -1, mC = -1, mConf = -1;
       for (let k = 0; k < m15.length; k++) {
+        if (mA === -1 && m15[k].t >= A.t) mA = k;
         if (mB === -1 && m15[k].t >= B.t) mB = k;
         if (mC === -1 && m15[k].t >= C.t) mC = k;
         if (mConf === -1 && m15[k].t >= h1[confIdx].t) { mConf = k; break; }
       }
       if (mC < 0 || mConf < 0) continue;
 
-      // Dò OB M15 (lấy nến ngược chiều gần nhất trong 1-3 nến trước xung lực >= 0.9 ATR15)
-      // + Flip trước OB (đỉnh/đáy nhỏ trong 2-5 nến trước OB, giới hạn <= 1.0 ATR15 từ biên OB)
+      // V109: Dò Swing OB M15 từ 2 swing trước (từ điểm A của sóng A->B->C, kể cả OB ở chân sóng A->B)
+      // Khi giá về tạo HL (BUY) / LH (SELL) chạm biên OB đó -> vào lệnh ngay phía trên OB (BUY) / dưới OB (SELL)
+      const obPool = [];
       let activeOb = null;
       let entry = null, entryIdx = -1, entryTag = '';
-      const scanStart = Math.max(5, mB >= 0 ? mB : (mC + 1));
+      const scanStart = Math.max(5, mA >= 0 ? mA : (mB >= 0 ? mB : (mC + 1)));
       const scanEnd = Math.min(m15.length, mConf + 192);
+      const triggerFrom = Math.max(scanStart + 1, mB >= 0 ? mB : mC);
+
       for (let k = scanStart; k < scanEnd; k++) {
         const cur = m15[k];
         const atr = atr15[k] || (cur.c * 0.004);
         if ((isLong && cur.l <= sl) || (!isLong && cur.h >= sl)) break;
 
+        // Phát hiện Swing OB M15 (nến ngược chiều gần nhất trong 1-3 nến trước xung lực >= 0.9 ATR15)
         if (Math.abs(cur.c - cur.o) >= atr * 0.9) {
           let obIdx = -1;
           if (isLong && cur.c > cur.o) {
@@ -6058,56 +6063,48 @@
           }
           if (obIdx >= 0) {
             const ob = m15[obIdx];
-            const broke = isLong ? (cur.c > ob.h) : (cur.c < ob.l);
-            if (broke) {
-              let flip = null;
-              for (let f = obIdx - 1; f >= Math.max(0, obIdx - 5); f--) {
-                const v = isLong ? m15[f].h : m15[f].l;
-                if (flip == null || (isLong ? v > flip : v < flip)) flip = v;
-              }
-              if (flip != null) {
-                if (isLong) flip = Math.min(flip, ob.h + atr * 1.0);
-                else flip = Math.max(flip, ob.l - atr * 1.0);
-              }
-              activeOb = { top: ob.h, bot: ob.l, mid: (ob.h + ob.l) / 2, bornIdx: k, flip };
+            if (isLong ? (cur.c > ob.h) : (cur.c < ob.l)) {
+              const obj = { top: ob.h, bot: ob.l, mid: (ob.h + ob.l) / 2, bornIdx: k };
+              obPool.push(obj);
+              activeOb = obj;
+              if (obPool.length > 6) obPool.shift();
             }
           }
         }
-        if (!activeOb || k <= activeOb.bornIdx || k < mConf) continue;
 
-        if (isLong && cur.c < activeOb.bot) { activeOb = null; continue; }
-        if (!isLong && cur.c > activeOb.top) { activeOb = null; continue; }
-
-        let candEntry = null, candTag = '';
-        const hitOb = isLong ? (cur.l <= activeOb.top) : (cur.h >= activeOb.bot);
-        const distToOb = isLong ? Math.max(0, cur.l - activeOb.top) : Math.max(0, activeOb.bot - cur.h);
-        if (hitOb) {
-          candEntry = isLong ? Math.min(cur.o, activeOb.top) : Math.max(cur.o, activeOb.bot);
-          if (isLong && candEntry < activeOb.bot) candEntry = activeOb.mid;
-          if (!isLong && candEntry > activeOb.top) candEntry = activeOb.mid;
-          candTag = 'M15 OB Retest';
-        } else if (activeOb.flip != null) {
-          const hitFlip = isLong ? (cur.l <= activeOb.flip && cur.c >= activeOb.bot) : (cur.h >= activeOb.flip && cur.c <= activeOb.top);
-          if (hitFlip) {
-            candEntry = isLong ? Math.min(cur.o, activeOb.flip) : Math.max(cur.o, activeOb.flip);
-            candTag = 'Flip trước OB';
+        // Loại bỏ OB đã bị đóng nến xuyên thủng
+        for (let p = obPool.length - 1; p >= 0; p--) {
+          const z = obPool[p];
+          if (k <= z.bornIdx) continue;
+          if ((isLong && cur.c < z.bot) || (!isLong && cur.c > z.top)) {
+            obPool.splice(p, 1);
           }
-        } else if (distToOb <= atr * 0.35) {
-          candEntry = cur.c;
-          candTag = 'Gần sát biên OB';
+        }
+        activeOb = obPool.length ? obPool[obPool.length - 1] : null;
+        if (!obPool.length || k < triggerFrom) continue;
+
+        // Kiểm tra chạm/test lại OB cũ (từ 2 swing trước) ngay quanh vùng tạo HL/LH (kể cả trước mConf)
+        let matched = null, candEntry = null, candTag = '';
+        for (let p = obPool.length - 1; p >= 0; p--) {
+          const z = obPool[p];
+          if (k <= z.bornIdx) continue;
+          const hitOb = isLong ? (cur.l <= z.top && cur.c >= z.bot) : (cur.h >= z.bot && cur.c <= z.top);
+          if (hitOb) {
+            matched = z;
+            // Vào lệnh ngay biên trên OB (BUY) / biên dưới OB (SELL)
+            candEntry = isLong ? z.top : z.bot;
+            candTag = k < mConf ? 'M15 OB (2 Swing) tại C' : 'M15 OB (2 Swing) Retest';
+            break;
+          }
         }
         if (candEntry != null) {
           const validGeom = isLong ? (candEntry > sl && candEntry < tp1) : (candEntry < sl && candEntry > tp1);
           if (!validGeom) continue;
-          // Lọc xu hướng H1 EMA50 (2 chiều) tại thời điểm vào lệnh
-          const hi = findH1IdxAt(cur.t);
-          if (hi < 0 || ema50h1[hi] == null) continue;
-          const emaOk = isLong ? (h1[hi].c > ema50h1[hi]) : (h1[hi].c < ema50h1[hi]);
-          if (!emaOk) continue;
-
+          // V109: Không chặn H1 EMA50 ngay tại cú chạm OB (khi tạo HL/LH giá thường nằm dưới/trên EMA50)
           entry = +candEntry.toFixed(dec);
           entryIdx = k;
           entryTag = candTag;
+          activeOb = matched;
           break;
         }
       }
