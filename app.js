@@ -3060,8 +3060,8 @@
       }
     }
 
-    // Chỉ báo riêng: Swing Fibonacci Extension cho H1, H4, D1 (3 đường A->B->C + line giá tại từng điểm SWING + TP1/TP2/TP3)
-    const drawFibExtForTf = (tfKey, tfLabel, colLong, colShort) => {
+    // Chỉ báo riêng: Swing Fibonacci Extension cho H1, H4, D1 (3 đường A->B->C + line giá SWING + 6 mức đồng bộ + chống trùng nhãn)
+    const drawFibExtForTf = (tfKey, tfLabel, colLong, colShort, accentCol) => {
       const tfArr = state.candles[keyOf(state.sym, tfKey)] || [];
       const extSetup = typeof detectH1FibExtension === 'function' ? detectH1FibExtension(tfArr, state.cfg?.swingLen || 5, state.sym) : null;
       if (!extSetup) return;
@@ -3094,7 +3094,11 @@
       ctx.stroke();
       ctx.setLineDash([]);
 
-      // 2. Vẽ điểm SWING và đường line ngang hiện giá từ A, B, C sang mép phải
+      // Thu thập nhãn bên mép phải để chống đè lên nhau
+      const rightLabels = [];
+      const xStartExt = Math.min(xEndExt - 10, xC);
+
+      // 2. Vẽ điểm SWING + line ngang từ A, B, C
       const pts = [
         { key: 'A', x: xA, y: yA, pt: extSetup.A },
         { key: 'B', x: xB, y: yB, pt: extSetup.B },
@@ -3104,13 +3108,13 @@
         const isTop = pt.kind === 'H';
         ctx.fillStyle = extCol;
         ctx.beginPath(); ctx.arc(x, y, 3.2, 0, Math.PI * 2); ctx.fill();
-        ctx.font = 'bold 9px monospace';
+        ctx.font = 'bold 8.8px monospace';
         ctx.textAlign = 'center';
-        ctx.fillText(`${tfLabel} ${key}·${pt.label}`, x, isTop ? y - 6 : y + 12);
+        ctx.fillText(`${tfLabel} ${key}·${pt.label}`, x, isTop ? y - 10 : y + 15);
 
         if (y >= PAD.top - 4 && y <= PAD.top + layout.plotH + 4) {
           ctx.strokeStyle = extCol;
-          ctx.globalAlpha = 0.45;
+          ctx.globalAlpha = 0.4;
           ctx.lineWidth = 0.9;
           ctx.setLineDash([2, 3]);
           ctx.beginPath();
@@ -3119,47 +3123,68 @@
           ctx.stroke();
           ctx.setLineDash([]);
           ctx.globalAlpha = 1;
-          ctx.fillStyle = extCol;
-          ctx.font = 'bold 8.5px monospace';
-          ctx.textAlign = 'right';
-          ctx.fillText(`${tfLabel} ${key}·${pt.label} (${fmtP(pt.price)})`, xEndExt - 6, y - 2.5);
+          rightLabels.push({ y, text: `${tfLabel} ${key}·${pt.label} (${fmtP(pt.price)})`, color: extCol, prio: 1 });
         }
       });
 
-      // 3. Vẽ vùng & 3 mốc Extension TP1/TP2/TP3
-      const _isBtcExt = state.sym === 'BTCUSDT';
-      const _tp1Px = _isBtcExt ? extSetup.ext1272 : (extSetup.ext085 ?? extSetup.ext1);
-      const _tp2Px = _isBtcExt ? (extSetup.ext1886 ?? extSetup.ext1272) : extSetup.ext1272;
-      const _tp3Px = _isBtcExt ? (extSetup.ext2618 ?? extSetup.ext1414) : (extSetup.ext1414 ?? extSetup.ext1618);
-      const yTp1 = yOf(_tp1Px);
-      const yTp2 = yOf(_tp2Px);
-      const xStartExt = Math.min(xEndExt - 10, xC);
-      ctx.fillStyle = extSetup.side === 'long' ? 'rgba(13,148,136,0.08)' : 'rgba(225,29,72,0.08)';
-      ctx.fillRect(xStartExt, Math.min(yTp1, yTp2), xEndExt - xStartExt, Math.abs(yTp2 - yTp1));
+      // 3. Đồng bộ đủ 6 mức Extension cho cả BTC & XAU: 0.85, 1.0, 1.272, 1.414, 1.886, 2.618
+      // Các mức nhấn màu khác nổi bật: 0.85, 1.272, 1.886
+      const extLevels = [
+        { k: '0.85',  price: extSetup.ext085,  hi: true },
+        { k: '1.0',   price: extSetup.ext1,    hi: false },
+        { k: '1.272', price: extSetup.ext1272, hi: true },
+        { k: '1.414', price: extSetup.ext1414, hi: false },
+        { k: '1.886', price: extSetup.ext1886, hi: true },
+        { k: '2.618', price: extSetup.ext2618, hi: false }
+      ].filter(lv => Number.isFinite(lv.price));
 
-      [
-        { price: _tp1Px, lbl: `${tfLabel} Ext ${_isBtcExt ? '1.272' : '0.85'} TP1 (${fmtP(_tp1Px)})` },
-        { price: _tp2Px, lbl: `${tfLabel} Ext ${_isBtcExt ? '1.886' : '1.272'} TP2 (${fmtP(_tp2Px)})` },
-        { price: _tp3Px, lbl: `${tfLabel} Ext ${_isBtcExt ? '2.618' : '1.414'} TP3 (${fmtP(_tp3Px)})` }
-      ].forEach(lv => {
+      // Tô vùng mờ giữa 0.85 và 1.272
+      if (Number.isFinite(extSetup.ext085) && Number.isFinite(extSetup.ext1272)) {
+        const y085 = yOf(extSetup.ext085);
+        const y1272 = yOf(extSetup.ext1272);
+        ctx.fillStyle = extSetup.side === 'long' ? 'rgba(13,148,136,0.07)' : 'rgba(225,29,72,0.07)';
+        ctx.fillRect(xStartExt, Math.min(y085, y1272), xEndExt - xStartExt, Math.abs(y1272 - y085));
+      }
+
+      extLevels.forEach(lv => {
         const y = yOf(lv.price);
         if (y < PAD.top - 4 || y > PAD.top + layout.plotH + 4) return;
-        ctx.strokeStyle = extCol;
-        ctx.lineWidth = 1.3;
-        ctx.setLineDash([6, 3]);
+        const lineCol = lv.hi ? accentCol : extCol;
+        ctx.strokeStyle = lineCol;
+        ctx.lineWidth = lv.hi ? 1.5 : 1.0;
+        ctx.setLineDash(lv.hi ? [6, 3] : [3, 4]);
         ctx.beginPath(); ctx.moveTo(xStartExt, y); ctx.lineTo(xEndExt, y); ctx.stroke();
         ctx.setLineDash([]);
-        ctx.fillStyle = extCol;
-        ctx.font = 'bold 9.2px monospace';
-        ctx.textAlign = 'right';
-        ctx.fillText(lv.lbl, xEndExt - 6, y - 3);
+        rightLabels.push({
+          y,
+          text: `${tfLabel} Ext ${lv.k} (${fmtP(lv.price)})`,
+          color: lineCol,
+          prio: lv.hi ? 3 : 2
+        });
+      });
+
+      // 4. Sắp xếp chống đè nhãn mép phải (tối thiểu cách nhau 13px) + nền pill mờ dễ đọc
+      rightLabels.sort((a, b) => a.y - b.y || b.prio - a.prio);
+      let lastDrawnY = -999;
+      ctx.font = 'bold 8.5px monospace';
+      ctx.textAlign = 'right';
+      rightLabels.forEach(lb => {
+        let drawY = lb.y - 3;
+        if (drawY - lastDrawnY < 13) drawY = lastDrawnY + 13;
+        if (drawY > PAD.top + layout.plotH + 2) return;
+        lastDrawnY = drawY;
+        const tw = ctx.measureText(lb.text).width;
+        ctx.fillStyle = 'rgba(255,255,255,0.86)';
+        ctx.fillRect(xEndExt - tw - 10, drawY - 9, tw + 6, 11.5);
+        ctx.fillStyle = lb.color;
+        ctx.fillText(lb.text, xEndExt - 6, drawY);
       });
       ctx.restore();
     };
 
-    if (state.indicators.fibext !== false) drawFibExtForTf('1h', 'H1', '#0d9488', '#e11d48');
-    if (state.indicators.fibext_h4) drawFibExtForTf('4h', 'H4', '#d97706', '#9333ea');
-    if (state.indicators.fibext_d1) drawFibExtForTf('1d', 'D1', '#2563eb', '#be123c');
+    if (state.indicators.fibext !== false) drawFibExtForTf('1h', 'H1', '#0d9488', '#e11d48', '#d97706');
+    if (state.indicators.fibext_h4) drawFibExtForTf('4h', 'H4', '#0284c7', '#9333ea', '#f59e0b');
+    if (state.indicators.fibext_d1) drawFibExtForTf('1d', 'D1', '#2563eb', '#be123c', '#0891b2');
 
     // Auto BOS / CHoCH / MSS (Trend Continuation & Reversal)
     if (state.indicators.bos) {
