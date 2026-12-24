@@ -1402,6 +1402,21 @@ async function main() {
     }
   }
 
+  // V8.7: Hàm xử lý chung duy nhất thứ tự chạm SL / TP1 / TP2 / TP3 trên 1 nến OHLC (đồng nhất với app.js)
+  const resolveBarOutcomeV87 = (side, bar, sl, tp1, tp2 = null, tp3 = null) => {
+    if (!bar) return { outcome: 'UNKNOWN', hitSl: false, hitTp1: false, hitTp2: false, hitTp3: false };
+    const isLong = side === 'long';
+    const hitSl = Number.isFinite(+sl) && (isLong ? bar.l <= +sl : bar.h >= +sl);
+    const hitTp1 = Number.isFinite(+tp1) && (isLong ? bar.h >= +tp1 : bar.l <= +tp1);
+    const hitTp2 = tp2 != null && Number.isFinite(+tp2) && (isLong ? bar.h >= +tp2 : bar.l <= +tp2);
+    const hitTp3 = tp3 != null && Number.isFinite(+tp3) && (isLong ? bar.h >= +tp3 : bar.l <= +tp3);
+    if (hitSl && (hitTp1 || hitTp2 || hitTp3)) return { outcome: 'AMBIGUOUS_BAR', hitSl: true, hitTp1, hitTp2, hitTp3 };
+    if (hitSl) return { outcome: 'SL', hitSl: true, hitTp1: false, hitTp2: false, hitTp3: false };
+    if (hitTp3) return { outcome: 'TP3', hitSl: false, hitTp1: true, hitTp2: true, hitTp3: true };
+    if (hitTp2) return { outcome: 'TP2', hitSl: false, hitTp1: true, hitTp2: true, hitTp3: false };
+    if (hitTp1) return { outcome: 'TP1', hitSl: false, hitTp1: true, hitTp2: false, hitTp3: false };
+    return { outcome: 'NONE', hitSl: false, hitTp1: false, hitTp2: false, hitTp3: false };
+  };
   // 3. V8.2: Báo NGAY TỨC THÌ khi lệnh ĐANG MỞ chạm TP1 / TP2 / TP3 (kiểm tra cả giá live & râu nến hiện tại)
   const _lastM15 = gold.m15[gold.m15.length - 1] || null;
   const _liveHi = _lastM15 ? Math.max(_lastM15.h ?? -Infinity, lastPx ?? -Infinity) : (lastPx ?? -Infinity);
