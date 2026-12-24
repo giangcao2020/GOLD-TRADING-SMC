@@ -6363,7 +6363,150 @@
     return { ok: false, tag: '' };
   }
 
+  // V9.9.3 (v158): Port 1-1 từ scripts/telegram_worker.mjs (getHtfBiasAt + analyzeH4M15) để web khớp tuyệt đối Telegram
+  function getHtfBiasAtTelegram(htfArr, targetT) {
+    if (!Array.isArray(htfArr) || htfArr.length < 25) return 'flat';
+    let idx = -1;
+    for (let i = 0; i < htfArr.length; i++) {
+      if (htfArr[i].t <= targetT) idx = i;
+      else break;
+    }
+    if (idx < 20) return 'flat';
+    const sub = htfArr.slice(0, idx + 1);
+    const e20 = calcEMA(sub, 20);
+    const e50 = calcEMA(sub, 50);
+    const lastE20 = e20[idx], lastE50 = e50[idx];
+    const lastC = sub[idx].c;
+    if (lastE20 != null && lastE50 != null) {
+      if (lastC > lastE50 && lastE20 >= lastE50) return 'up';
+      if (lastC < lastE50 && lastE20 <= lastE50) return 'dn';
+    }
+    return lastE20 != null ? (lastC >= lastE20 ? 'up' : 'dn') : 'flat';
+  }
+
+  function buildExactTelegramH4M15(sym, limit = 100) {
+    if (sym === 'PAXGUSDT' && !isXauSourceUnified()) return [];
+    const m15 = state.candles[keyOf(sym, '15m')] || [];
+    const h4 = state.candles[keyOf(sym, '4h')] || [];
+    if (!Array.isArray(m15) || m15.length < 65 || !Array.isArray(h4) || h4.length < 25) return [];
+    const isXau = sym === 'PAXGUSDT' || sym === 'XAUUSD';
+    const symLabel = isXau ? 'XAUUSD' : sym;
+    const dec = isXau ? 2 : 2;
+    const atrArr = calcATR(m15, 14);
+    const h4AtrArr = calcATR(h4, 14).filter(v => Number.isFinite(v) && v > 0);
+    const h4Atr = h4AtrArr.length ? h4AtrArr[h4AtrArr.length - 1] : 0;
+    const ema50 = calcEMA(m15, 50);
+    const ema20 = calcEMA(m15, 20);
+    const rsiArr = calcRSI(m15, 14);
+    const macdObj = calcMACD(m15, 12, 26, 9);
+    const out = [];
+    let lastEntryIdx = -99;
+    let hasOpen = false;
+
+    for (let i = 52; i < m15.length - 1; i++) {
+      if (i - lastEntryIdx < 6) continue;
+      const c = m15[i], p = m15[i - 1];
+      const hrUtc7 = new Date(c.t + 7 * 3600 * 1000).getUTCHours();
+      if (hrUtc7 >= 2 && hrUtc7 < 7) continue;
+
+      const atr = atrArr[i] || (c.c * 0.004);
+      const e50 = ema50[i] || c.c;
+      const e50Prev = ema50[i - 8] || e50;
+      const e20 = ema20[i] || c.c;
+      const rsi = rsiArr[i] || 50;
+      const body = Math.abs(c.c - c.o);
+      const rng = Math.max(1e-6, c.h - c.l);
+
+      const htfBias = getHtfBiasAtTelegram(h4, c.t);
+      let isLong = e20 >= e50;
+      if (htfBias === 'up' && !isLong) continue;
+      if (htfBias === 'dn' && isLong) continue;
+
+      const divSig = typeof detectRsiMacdDivAt === 'function' ? detectRsiMacdDivAt(m15, rsiArr, macdObj, i) : null;
+      if (divSig) isLong = divSig.isLong;
+
+      const pastWin = m15.slice(Math.max(0, i - 20), i - 2);
+      const prevHigh20 = pastWin.length ? Math.max(...pastWin.map(b => b.h)) : c.h;
+      const prevLow20 = pastWin.length ? Math.min(...pastWin.map(b => b.l)) : c.l;
+      const mid20 = (prevHigh20 + prevLow20) / 2;
+      const slopeOk = isLong ? (e50 >= e50Prev) : (e50 <= e50Prev);
+      const trendOk = slopeOk && (isLong ? (c.c >= e50 && c.c >= mid20 * 0.996) : (c.c <= e50 && c.c <= mid20 * 1.004));
+      const rsiOk = isLong ? (rsi >= 36 && rsi <= 68) : (rsi <= 64 && rsi >= 32);
+      const pullbackOk = Math.abs(c.c - e20) <= atr * 2.0;
+      const prevHighs = Math.max(m15[i - 2].h, m15[i - 3].h, m15[i - 4].h, p.h);
+      const prevLows = Math.min(m15[i - 2].l, m15[i - 3].l, m15[i - 4].l, p.l);
+      const sweepLike = isLong ? (c.l < prevLows && c.c > p.l) : (c.h > prevHighs && c.c < p.h);
+      const dispLike = isLong ? (c.c > c.o && body >= atr * 0.7) : (c.c < c.o && body >= atr * 0.7);
+      const lw = (Math.min(c.o, c.c) - c.l) / rng;
+      const uw = (c.h - Math.max(c.o, c.c)) / rng;
+      const confirmCandle = isLong
+        ? ((c.c > c.o && p.c < p.o && c.c >= p.o) || (lw >= 0.4 && c.c >= c.o) || (c.c > c.o && body / rng >= 0.52))
+        : ((c.c < c.o && p.c > p.o && c.c <= p.o) || (uw >= 0.4 && c.c <= c.o) || (c.c < c.o && body / rng >= 0.52));
+
+      const stdOk = trendOk && rsiOk && pullbackOk && confirmCandle && (sweepLike || dispLike);
+      if (!divSig && !stdOk) continue;
+
+      const entry = c.c;
+      const effAtr = Math.max(h4Atr || atr, atr);
+      const slDistRaw = Math.max(effAtr * 1.45, entry * (symLabel === 'XAUUSD' ? 0.004 : 0.0065));
+      const sl = divSig
+        ? +(isLong ? (divSig.swingExtreme - Math.max(atr * 0.15, entry * 0.0006)) : (divSig.swingExtreme + Math.max(atr * 0.15, entry * 0.0006))).toFixed(dec)
+        : +(isLong ? entry - slDistRaw : entry + slDistRaw).toFixed(dec);
+      const slDist = Math.max(entry * 0.0008, Math.abs(entry - sl));
+      const fib = getFibRetracementTargets(sym, m15, i, isLong, entry, BOT_MIN_PROFIT_USD);
+      const tp1 = +fib.tp1.toFixed(dec), tp2 = +fib.tp2.toFixed(dec), tp3 = +fib.tp3.toFixed(dec);
+
+      let status = 'open', closeTime = null, closePrice = null, closeReason = 'Đang mở';
+      let hitTp1 = false;
+      const endScan = Math.min(m15.length - 1, i + 576);
+      for (let j = i + 1; j <= endScan; j++) {
+        if (isLong) {
+          if (!hitTp1 && m15[j].l <= sl) { status = 'loss'; closePrice = sl; closeTime = m15[j].t; closeReason = 'Chạm SL'; break; }
+          if (!hitTp1 && m15[j].h >= tp1) { hitTp1 = true; closePrice = tp1; closeTime = m15[j].t; closeReason = 'Chạm TP1'; status = 'win'; }
+          if (hitTp1 && m15[j].l <= sl) break;
+        } else {
+          if (!hitTp1 && m15[j].h >= sl) { status = 'loss'; closePrice = sl; closeTime = m15[j].t; closeReason = 'Chạm SL'; break; }
+          if (!hitTp1 && m15[j].l <= tp1) { hitTp1 = true; closePrice = tp1; closeTime = m15[j].t; closeReason = 'Chạm TP1'; status = 'win'; }
+          if (hitTp1 && m15[j].h >= sl) break;
+        }
+        if (utcWeekKey(m15[j].t) !== utcWeekKey(c.t)) {
+          const eowP = m15[j - 1] ? m15[j - 1].c : m15[j].o;
+          const eowD = isLong ? (eowP - entry) : (entry - eowP);
+          closePrice = eowP;
+          closeTime = m15[j - 1] ? m15[j - 1].t : m15[j].t;
+          status = (hitTp1 || eowD >= 0) ? 'win' : 'loss';
+          closeReason = 'Đóng cuối tuần';
+          break;
+        }
+      }
+      if (status === 'open') {
+        if (hasOpen) continue;
+        hasOpen = true;
+      }
+      const priceDelta = closePrice != null ? +(isLong ? closePrice - entry : entry - closePrice).toFixed(dec) : null;
+      const rr1 = +(Math.abs(tp1 - entry) / Math.max(1e-6, slDist)).toFixed(2);
+      const rr2 = +(Math.abs(tp2 - entry) / Math.max(1e-6, slDist)).toFixed(2);
+      const rr3 = +(Math.abs(tp3 - entry) / Math.max(1e-6, slDist)).toFixed(2);
+      const trig = divSig ? divSig.tag : 'H4/M15 Pullback';
+      out.push({
+        id: `h4m15_${symLabel}_${c.t}`,
+        sym, tf: '15m', setup: 'h4', setupTag: 'H4/M15', side: isLong ? 'long' : 'short',
+        entry: +entry.toFixed(dec), sl, tp1, tp2, tp3,
+        tpLabel: fib.tpLabel, trigger: trig, entryTrigger: trig,
+        rr: rr1, rr1, rr2, rr3,
+        status, session: getSessionNameUtc7(c.t), grade: 'A', ictTag: trig, ictName: '',
+        time: c.t, cancelCond: isLong ? `Chạm SL ${sl}` : `Chạm SL ${sl}`,
+        closeTime, closePrice: closePrice != null ? +closePrice.toFixed(dec) : null, closeReason, priceDelta,
+        isSideway: false, tightRange: false, source: 'tg_exact'
+      });
+      lastEntryIdx = i;
+    }
+    out.sort((a, b) => (b.time || 0) - (a.time || 0));
+    return out.slice(0, limit);
+  }
+
   function buildRecentSignalHistoryForSym(sym, limit = 100, setup = 'h4') {
+    if (setup === 'h4') return buildExactTelegramH4M15(sym, limit);
     if (sym === 'PAXGUSDT' && !isXauSourceUnified()) return [];
     const items = [];
     const tfs = setup === 'm5_h1' ? ['5m'] : ['15m']; // M5·H1 vào lệnh từ M5; H2 & H4 vào lệnh từ M15
