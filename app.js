@@ -9302,7 +9302,7 @@
   }
 
   function detectH1FibExtension(h1Arr, swingLen = 5, sym = '', tfKey = '1h') {
-    const L = Math.max(2, Math.min(20, (swingLen || 5) | 0));
+    const L = tfKey === '15m' ? 5 : Math.max(2, Math.min(20, (swingLen || 5) | 0));
     if (!h1Arr || h1Arr.length < Math.max(20, L * 3)) return null;
     const pivs = (tfKey === '15m' && typeof _getSmcCloseConfirmedPivotsM15 === 'function') ? _getSmcCloseConfirmedPivotsM15(h1Arr, L) : _getSmcTaggedPivots(h1Arr, L);
     if (pivs.length < 3) return null;
@@ -9333,6 +9333,49 @@
         confirmIdx: Math.min(h1Arr.length - 1, C.idx + L)
       };
     };
+
+    // V11.0 (M15): Pivot 5 nến — khóa & giữ Fibonacci khi tạo HH/LL mới cho tới khi đủ 2 đỉnh/đáy xác nhận sau HH/LL đó (giống H1/H4)
+    if (tfKey === '15m') {
+      const confirmedPivs = pivs.filter(p => (p.idx + L) < h1Arr.length);
+      if (confirmedPivs.length < 3) return null;
+      let heldObj = null;
+      let holdUntilIdx = -1;
+      let lockCIdx = -1;
+      let lockSl = null;
+      let lockSide = null;
+      for (let i = 2; i < confirmedPivs.length; i++) {
+        const cand = _pickSmc3PointAt(confirmedPivs, i, false);
+        if (!cand) continue;
+        const cConf = cand.C.idx + L;
+        if (cConf >= h1Arr.length) continue;
+        if (heldObj && holdUntilIdx >= 0) {
+          let broken = false;
+          for (let h = Math.max(lockCIdx + 1, 0); h <= cConf; h++) {
+            if (lockSide === 'long' ? (h1Arr[h].c <= lockSl) : (h1Arr[h].c >= lockSl)) { broken = true; break; }
+          }
+          if (!broken && cConf <= holdUntilIdx) continue;
+        }
+        const obj = buildExtObj(cand);
+        if (!obj) continue;
+        heldObj = obj;
+        lockCIdx = cand.C.idx;
+        lockSl = obj.sl;
+        lockSide = cand.side;
+        const wantTag = cand.side === 'long' ? 'HH' : 'LL';
+        let extPos = -1;
+        for (let p = i + 1; p < confirmedPivs.length; p++) {
+          if (confirmedPivs[p].tag === wantTag) { extPos = p; break; }
+        }
+        if (extPos >= 0) {
+          holdUntilIdx = (confirmedPivs.length - 1 < extPos + 2)
+            ? (h1Arr.length + 10)
+            : (confirmedPivs[extPos + 2].idx + L);
+        } else {
+          holdUntilIdx = cConf + 10;
+        }
+      }
+      return heldObj;
+    }
 
     // BTC: Khóa sóng Fibo (holdUntilIdx) — giữ sóng cũ cho đến khi đóng qua SL, hết 10 nến H1 sau C hoặc có 2 swing mới sau breakout
     if (sym === 'BTCUSDT') {
@@ -9723,19 +9766,30 @@
     const rawH1 = state.candles[keyOf(sym, '1h')] || [];
     const m15 = (typeof getClosedCandlesStrict === 'function' ? getClosedCandlesStrict(rawM15, '15m').candles : rawM15);
     const h1 = (typeof getClosedCandlesStrict === 'function' ? getClosedCandlesStrict(rawH1, '1h').candles : rawH1);
-    const swingLen = state.cfg?.swingLen || 5;
+    const swingLen = 5; // V11.0: Cố định Pivot 5 nến cho M15
     if (m15.length < Math.max(40, swingLen * 4)) return [];
     const dec = symMeta(sym).dec || 2;
     const atr15 = calcATR(m15, 14);
     const pivs = _getSmcCloseConfirmedPivotsM15(m15, swingLen);
     if (pivs.length < 3) return [];
 
+    const confirmedPivs = pivs.filter(p => (p.idx + swingLen) < m15.length);
     const out = [];
     const usedCTs = new Set();
-    for (let cPos = 2; cPos < pivs.length; cPos++) {
-      const pick = _pickSmc3PointAt(pivs, cPos, false);
+    let holdUntilIdx = -1, lockCIdx = -1, lockSl = null, lockSide = null;
+    for (let cPos = 2; cPos < confirmedPivs.length; cPos++) {
+      const pick = _pickSmc3PointAt(confirmedPivs, cPos, false);
       if (!pick) continue;
       const { side, pattern, A, B, C } = pick;
+      const cConf = C.idx + swingLen;
+      if (cConf >= m15.length) continue;
+      if (holdUntilIdx >= 0 && lockSl != null) {
+        let broken = false;
+        for (let h = Math.max(lockCIdx + 1, 0); h <= cConf; h++) {
+          if (lockSide === 'long' ? (m15[h].c <= lockSl) : (m15[h].c >= lockSl)) { broken = true; break; }
+        }
+        if (!broken && cConf <= holdUntilIdx) continue;
+      }
       if (usedCTs.has(C.t)) continue;
       if (typeof isDeadHourUtc7 === 'function' && isDeadHourUtc7(C.t)) continue;
 
@@ -9843,6 +9897,17 @@
 
       const id = `fibm15_${sym}_${C.t}`;
       usedCTs.add(C.t);
+      lockCIdx = C.idx;
+      lockSl = sl;
+      lockSide = isLong ? 'long' : 'short';
+      const wantTag = isLong ? 'HH' : 'LL';
+      let extPos = -1;
+      for (let p = cPos + 1; p < confirmedPivs.length; p++) {
+        if (confirmedPivs[p].tag === wantTag) { extPos = p; break; }
+      }
+      holdUntilIdx = extPos >= 0
+        ? (confirmedPivs.length - 1 < extPos + 2 ? (m15.length + 10) : (confirmedPivs[extPos + 2].idx + swingLen))
+        : (cConf + 10);
       const rr = +(tp1Dist / Math.max(1e-6, slDist)).toFixed(2);
       const baseScore = Math.min(96, Math.round(70 + (hasOb ? 8 : 0) + (bestFvg ? 6 : 0) + (rr >= 1.5 ? 10 : (rr >= 1.2 ? 6 : 2))));
       const grade = baseScore >= 88 ? 'A+' : (baseScore >= 80 ? 'A' : 'B');
@@ -10307,7 +10372,7 @@
         <span>AvgR: <b class="${_v81.avgR >= 0 ? 'up' : 'down'}">${_v81.avgR >= 0 ? '+' : ''}${_v81.avgR}R</b> · DD: <b class="down">-${_v81.maxDrawdownR}R</b></span>
       </div>
       <div style="display:flex;flex-wrap:wrap;gap:6px;margin:0 0 5px;padding:4px 7px;border-radius:6px;background:var(--bg-2);border:1px dashed var(--border);font-size:9px;color:var(--text-2);line-height:1.35">
-        <span><b>Kiểm toán V10.9</b></span>
+        <span><b>Kiểm toán V11.0</b></span>
         <button type="button" id="btnExportAuditJson" style="margin-left:auto;font-size:8.8px;padding:1px 6px;border-radius:4px;border:1px solid var(--border);background:var(--bg-1);color:var(--text-1);cursor:pointer">Xuất JSON kiểm toán</button>
         <span>Gốc: <b>${_audit.totalRaw}</b> · Hợp lệ: <b class="up">${_audit.validCount}</b> · Trùng: <b>${_audit.duplicateCount}</b></span>
         <span>Lỗi TS: <b class="${(_audit.missingClosedAt + _audit.unexpectedClosedAt) > 0 ? 'down' : 'up'}">${_audit.missingClosedAt + _audit.unexpectedClosedAt}</b> · Cũ&gt;24h: <b>${_audit.staleCount}</b></span>
