@@ -1270,12 +1270,23 @@ function analyzeXauFibExtM15(symLabel, m15, h1 = [], dec = 2) {
   const atr15 = _calcAtrTw(m15, 14);
   const pivs = _detectCloseConfirmedPivotsM15Tw(m15, swingLen);
   if (pivs.length < 3) return [];
+  const confirmedPivs = pivs.filter(p => (p.idx + swingLen) < m15.length);
   const out = [];
   const usedCTs = new Set();
-  for (let cPos = 2; cPos < pivs.length; cPos++) {
-    const pick = _pick3Tw(pivs, cPos);
+  let holdUntilIdx = -1, lockCIdx = -1, lockSl = null, lockSide = null;
+  for (let cPos = 2; cPos < confirmedPivs.length; cPos++) {
+    const pick = _pick3Tw(confirmedPivs, cPos);
     if (!pick) continue;
     const { side, A, B, C } = pick;
+    const cConf = C.idx + swingLen;
+    if (cConf >= m15.length) continue;
+    if (holdUntilIdx >= 0 && lockSl != null) {
+      let broken = false;
+      for (let h = Math.max(lockCIdx + 1, 0); h <= cConf; h++) {
+        if (lockSide === 'long' ? (m15[h].c <= lockSl) : (m15[h].c >= lockSl)) { broken = true; break; }
+      }
+      if (!broken && cConf <= holdUntilIdx) continue;
+    }
     if (usedCTs.has(C.t)) continue;
     const hrUtc7 = new Date(C.t + 7 * 3600000).getUTCHours();
     if (hrUtc7 >= 1 && hrUtc7 < 7) continue;
@@ -1353,6 +1364,15 @@ function analyzeXauFibExtM15(symLabel, m15, h1 = [], dec = 2) {
     }
     const id = `fibm15_${symLabel}_${C.t}`;
     usedCTs.add(C.t);
+    lockCIdx = C.idx; lockSl = sl; lockSide = isLong ? 'long' : 'short';
+    const wantTag = isLong ? 'HH' : 'LL';
+    let extPos = -1;
+    for (let p = cPos + 1; p < confirmedPivs.length; p++) {
+      if (confirmedPivs[p].tag === wantTag) { extPos = p; break; }
+    }
+    holdUntilIdx = extPos >= 0
+      ? (confirmedPivs.length - 1 < extPos + 2 ? (m15.length + 10) : (confirmedPivs[extPos + 2].idx + swingLen))
+      : (cConf + 10);
 
     if (cancelReason) {
       out.push({ id, sym: symLabel, setupTag: hasOb ? 'Fib Ext M15 (OB)' : 'Fib Ext M15', side, status: 'cancelled', time: m15[confIdx].t, entry, sl, tp1, tp2, tp3, closeReason: cancelReason });
