@@ -31,6 +31,7 @@
     { id: 'ob', name: 'OB (Order Block)', desc: 'Khối lệnh Swing trước nhịp phá vỡ', color: '#12936d' },
     { id: 'iob', name: 'IOB (Internal OB)', desc: 'Khối lệnh cấu trúc nội bộ ngắn hạn', color: '#14b8a6' },
     { id: 'fibauto', name: 'Auto Fib Retracement', desc: 'Chỉ kẻ Fib hồi từ Pivot 5 (0.382 · 0.5 · 0.618 · 0.705 · 0.786 OTE)', color: '#d19c22' },
+    { id: 'fibext_m15', name: 'Swing Fib Ext M15 (A→B→C & TP)', desc: '3 đường sóng A→B→C khung M15, line giá tại SWING và TP1/TP2/TP3', color: '#8b5cf6' },
     { id: 'fibext', name: 'Swing Fib Ext H1 (A→B→C & TP)', desc: '3 đường sóng A→B→C khung H1, line giá tại SWING và TP1/TP2/TP3', color: '#0d9488' },
     { id: 'fibext_h4', name: 'Swing Fib Ext H4 (A→B→C & TP)', desc: '3 đường sóng A→B→C khung H4, line giá tại SWING và TP1/TP2/TP3', color: '#d97706' },
     { id: 'fibext_d1', name: 'Swing Fib Ext D1 (A→B→C & TP)', desc: '3 đường sóng A→B→C khung D1, line giá tại SWING và TP1/TP2/TP3', color: '#2563eb' },
@@ -71,7 +72,7 @@
     scalePct: false,
     scaleLog: false,
     scaleAuto: true,
-    indicators: storage.get('t49_inds_v31', { swing: true, bos: true, sweep: true, fvg: true, ifvg: true, ob: true, iob: true, fibauto: false, fibext: true, fibext_h4: false, fibext_d1: false, fibmtf: false, liq: true, chartpat: true, reversal: true, dailybias: true, ema50: true, vol: true, rsi: true, atr: true }),
+    indicators: storage.get('t49_inds_v31', { swing: true, bos: true, sweep: true, fvg: true, ifvg: true, ob: true, iob: true, fibauto: false, fibext_m15: false, fibext: true, fibext_h4: false, fibext_d1: false, fibmtf: false, liq: true, chartpat: true, reversal: true, dailybias: true, ema50: true, vol: true, rsi: true, atr: true }),
     cfg: storage.get('t49_cfg_v25', { swingLen: 5, fibLen: 5, iobLen: 3 }),
     candles: {},      // key: `${sym}_${tf}` -> [{t,o,h,l,c,v}]
     rawCandles: {},   // unshifted PAXGUSDT candles to prevent offset drift
@@ -282,6 +283,146 @@
       `🕒 ${fmtTimeUtc7(sig.time || Date.now())}`
     ].filter(Boolean).join('\n');
     sendTelegramMessage(msg);
+  }
+  // V10.6: Tự động gửi Telegram theo vòng đời lệnh (Lệnh chờ mới -> Khớp/Mở mới -> Chạm TP1/TP2/TP3 -> Chạm SL/Đóng)
+  let _lastTgLifecycleTs = 0;
+  function syncTelegramLifecycleAlerts(sym = 'PAXGUSDT') {
+    const cfg = getTgConfig();
+    if (!cfg.enabled || !cfg.token || !cfg.chatId) return;
+    const now = Date.now();
+    if (now - _lastTgLifecycleTs < 15000) return;
+    _lastTgLifecycleTs = now;
+
+    const st = storage.get('t49_tg_events_v106', { seeded: false, pending: {}, opened: {}, tp1: {}, tp2: {}, tp3: {}, sl: {}, closed: {} }) || {};
+    for (const k of ['pending', 'opened', 'tp1', 'tp2', 'tp3', 'sl', 'closed']) {
+      if (!st[k] || typeof st[k] !== 'object') st[k] = {};
+    }
+
+    const rawPool = [
+      ...(typeof buildIntradaySignalsForSym === 'function' ? buildIntradaySignalsForSym(sym, 150) : []),
+      ...(typeof buildFvgH1SignalsForSym === 'function' ? buildFvgH1SignalsForSym(sym, 100) : []),
+      ...(typeof buildSmcSignalsForSym === 'function' ? buildSmcSignalsForSym(sym, 100) : []),
+      ...(typeof buildFibExtSignalsForSym === 'function' ? buildFibExtSignalsForSym(sym, 100) : []),
+      ...(typeof buildFibExtM15SignalsForSym === 'function' ? buildFibExtM15SignalsForSym(sym, 100) : []),
+      ...(typeof buildH1DivSignalsForSym === 'function' ? buildH1DivSignalsForSym(sym, 100) : [])
+    ].filter(x => x && x.status !== 'expired' && isSignalPriceSane(x));
+
+    const seen = new Set();
+    const list = [];
+    for (const x of rawPool) {
+      const kId = x.id || '';
+      const kGeo = `${sym}_${x.side}_${Math.round((Number(x.entry) || 0) * 10)}_${Math.round((x.time || 0) / 900000)}`;
+      if ((kId && seen.has(kId)) || seen.has(kGeo)) continue;
+      if (kId) seen.add(kId);
+      seen.add(kGeo);
+      list.push(x);
+    }
+
+    // Lần đầu tiên chạy: đánh dấu lệnh cũ để không spam hàng loạt tin quá khứ
+    if (!st.seeded) {
+      for (const s of list) {
+        const id = s.id || `${s.side}_${Math.round(s.entry * 10)}_${s.time}`;
+        if (s.status === 'pending') st.pending[id] = now;
+        if (s.status === 'open') st.opened[id] = now;
+        if (s.hitTp1) st.tp1[id] = now;
+        if (s.hitTp2) st.tp2[id] = now;
+        if (s.hitTp3) st.tp3[id] = now;
+        if (s.status === 'win' || s.status === 'loss') {
+          st.closed[id] = now;
+          if (s.status === 'loss') st.sl[id] = now;
+        }
+      }
+      st.seeded = true;
+      storage.set('t49_tg_events_v106', st);
+      return;
+    }
+
+    const bars15 = state.candles[keyOf(sym, '15m')] || [];
+    const lastBar = bars15[bars15.length - 1] || null;
+    const lastPx = lastBar ? Number(lastBar.c) : null;
+    const liveHi = lastBar ? Math.max(Number(lastBar.h), lastPx ?? -Infinity) : (lastPx ?? -Infinity);
+    const liveLo = lastBar ? Math.min(Number(lastBar.l), lastPx ?? Infinity) : (lastPx ?? Infinity);
+    const dec = symMeta(sym).dec || 2;
+    const sideLbl = (sd) => sd === 'long' ? '🟢 BUY' : '🔴 SELL';
+    const metaLbl = (o) => {
+      const g = o.grade ? ` ${o.grade}` : '';
+      const sc = Number.isFinite(o.decisionTrace?.score)
+        ? ` (${o.decisionTrace.score}đ)`
+        : (Number.isFinite(o.intradayScore) ? ` (${Math.round(o.intradayScore)}đ)` : '');
+      return `[${o.srcSetupLbl || o.ictTag || o.setup}${g}${sc}]`;
+    };
+    const queue = [];
+
+    for (const o of list) {
+      const id = o.id || `${o.side}_${Math.round(o.entry * 10)}_${o.time}`;
+      const isLong = o.side === 'long';
+      const tpLine = `TP1: <code>${fmtP(o.tp1, sym)}</code>${o.tp2 != null ? ` | TP2: <code>${fmtP(o.tp2, sym)}</code>` : ''}${o.tp3 != null ? ` | TP3: <code>${fmtP(o.tp3, sym)}</code>` : ''}`;
+
+      if (o.status === 'pending' && !st.pending[id]) {
+        st.pending[id] = now;
+        queue.push([
+          `<b>⏳ LỆNH CHỜ MỚI · ${symMeta(sym).label}</b> ${metaLbl(o)}`,
+          `${sideLbl(o.side)} · Entry <code>${fmtP(o.entry, sym)}</code> · SL <code>${fmtP(o.sl, sym)}</code>`,
+          tpLine,
+          `🕒 ${fmtTimeUtc7(o.time || now)}`
+        ].join('\n'));
+        continue;
+      }
+
+      if (o.status === 'open' && !st.opened[id]) {
+        const wasPend = Boolean(st.pending[id]);
+        st.opened[id] = now;
+        queue.push([
+          `<b>${wasPend ? '✅ ĐÃ KHỚP LỆNH → ĐANG MỞ' : '📌 LỆNH MỞ MỚI'} · ${symMeta(sym).label}</b> ${metaLbl(o)}`,
+          `${sideLbl(o.side)} · Entry <code>${fmtP(o.entry, sym)}</code> · SL <code>${fmtP(o.sl, sym)}</code>`,
+          tpLine,
+          `🕒 ${fmtTimeUtc7(o.time || now)}`
+        ].join('\n'));
+      }
+
+      if (o.status === 'open' || o.status === 'win' || o.status === 'loss') {
+        const h1 = Boolean(o.hitTp1 || (o.status === 'open' && o.tp1 != null && (isLong ? liveHi >= +o.tp1 : liveLo <= +o.tp1)));
+        const h2 = Boolean(o.hitTp2 || (o.status === 'open' && o.tp2 != null && (isLong ? liveHi >= +o.tp2 : liveLo <= +o.tp2)));
+        const h3 = Boolean(o.hitTp3 || (o.status === 'open' && o.tp3 != null && (isLong ? liveHi >= +o.tp3 : liveLo <= +o.tp3)));
+        const hitSlLive = o.status === 'open' && o.sl != null && (isLong ? liveLo <= +o.sl : liveHi >= +o.sl);
+
+        if (h1 && !st.tp1[id]) {
+          st.tp1[id] = now;
+          queue.push(`<b>🎯 ĐẠT TP1 · ${symMeta(sym).label}</b> ${metaLbl(o)}\n${sideLbl(o.side)} · E <code>${fmtP(o.entry, sym)}</code> → TP1 <code>${fmtP(o.tp1, sym)}</code>`);
+        }
+        if (h2 && !st.tp2[id]) {
+          st.tp2[id] = now;
+          queue.push(`<b>🎯 ĐẠT TP2 · ${symMeta(sym).label}</b> ${metaLbl(o)}\n${sideLbl(o.side)} · E <code>${fmtP(o.entry, sym)}</code> → TP2 <code>${fmtP(o.tp2, sym)}</code>`);
+        }
+        if (h3 && !st.tp3[id]) {
+          st.tp3[id] = now;
+          queue.push(`<b>🏆 ĐẠT TP3 · ${symMeta(sym).label}</b> ${metaLbl(o)}\n${sideLbl(o.side)} · E <code>${fmtP(o.entry, sym)}</code> → TP3 <code>${fmtP(o.tp3, sym)}</code>`);
+        }
+        if ((hitSlLive || o.status === 'loss') && !st.sl[id] && !st.closed[id]) {
+          st.sl[id] = now;
+          const delta = o.priceDelta != null ? `${o.priceDelta >= 0 ? '+' : ''}${Number(o.priceDelta).toFixed(dec)}` : `${(isLong ? (+o.sl - +o.entry) : (+o.entry - +o.sl)).toFixed(dec)}`;
+          queue.push(`<b>🛑 CHẠM SL · ${symMeta(sym).label}</b> ${metaLbl(o)}\n${sideLbl(o.side)} · E <code>${fmtP(o.entry, sym)}</code> → SL <code>${fmtP(o.sl, sym)}</code> (<b>${delta} giá</b>)`);
+        }
+        if ((o.status === 'win' || o.status === 'loss') && !st.closed[id]) {
+          st.closed[id] = now;
+          if (o.status === 'win') {
+            const delta = o.priceDelta != null ? `${o.priceDelta >= 0 ? '+' : ''}${Number(o.priceDelta).toFixed(dec)}` : '—';
+            queue.push(`<b>💰 CHỐT LÃI (WIN) · ${symMeta(sym).label}</b> ${metaLbl(o)}\n${sideLbl(o.side)} · E <code>${fmtP(o.entry, sym)}</code> → <code>${o.closePrice != null ? fmtP(o.closePrice, sym) : '—'}</code> (<b>${delta} giá</b>)`);
+          }
+        }
+      }
+    }
+
+    const trimObj = (obj) => {
+      const ks = Object.keys(obj);
+      if (ks.length > 250) ks.sort((a, b) => obj[a] - obj[b]).slice(0, ks.length - 250).forEach(k => delete obj[k]);
+    };
+    ['pending', 'opened', 'tp1', 'tp2', 'tp3', 'sl', 'closed'].forEach(k => trimObj(st[k]));
+    storage.set('t49_tg_events_v106', st);
+
+    queue.slice(0, 6).forEach((msg, idx) => {
+      setTimeout(() => { try { sendTelegramMessage(msg); } catch (_) {} }, idx * 450);
+    });
   }
   function initTelegramUI() {
     const chk = $('#tgEnabled'), tok = $('#tgBotToken'), cid = $('#tgChatId');
@@ -5030,7 +5171,7 @@
       ctx.save();
       // 1. Vẽ 3 đường nối SWING A -> B -> C
       ctx.strokeStyle = extCol;
-      ctx.lineWidth = tfKey === '1d' ? 2.0 : (tfKey === '4h' ? 1.8 : 1.6);
+      ctx.lineWidth = tfKey === '1d' ? 2.0 : (tfKey === '4h' ? 1.8 : (tfKey === '15m' ? 1.35 : 1.6));
       ctx.setLineDash([4, 3]);
       ctx.beginPath();
       ctx.moveTo(xA, yA);
@@ -5127,6 +5268,7 @@
       ctx.restore();
     };
 
+    if (state.indicators.fibext_m15) drawFibExtForTf('15m', 'M15', '#7c3aed', '#ec4899', '#f97316');
     if (state.indicators.fibext !== false) drawFibExtForTf('1h', 'H1', '#0d9488', '#e11d48', '#d97706');
     if (state.indicators.fibext_h4) drawFibExtForTf('4h', 'H4', '#0284c7', '#9333ea', '#f59e0b');
     if (state.indicators.fibext_d1) drawFibExtForTf('1d', 'D1', '#2563eb', '#be123c', '#0891b2');
@@ -9462,6 +9604,146 @@
     return out.sort((a, b) => (b.time || 0) - (a.time || 0)).slice(0, limit);
   }
 
+  // V10.6: Chỉ báo & Tín hiệu Fibonacci Extension khung M15 (tương tự H1/H4)
+  function buildFibExtM15SignalsForSym(sym, limit = 100) {
+    if (sym === 'BTCUSDT') return [];
+    if (sym === 'PAXGUSDT' && !isXauSourceUnified()) return [];
+    const rawM15 = state.candles[keyOf(sym, '15m')] || [];
+    const rawH1 = state.candles[keyOf(sym, '1h')] || [];
+    const m15 = (typeof getClosedCandlesStrict === 'function' ? getClosedCandlesStrict(rawM15, '15m').candles : rawM15);
+    const h1 = (typeof getClosedCandlesStrict === 'function' ? getClosedCandlesStrict(rawH1, '1h').candles : rawH1);
+    const swingLen = state.cfg?.swingLen || 5;
+    if (m15.length < Math.max(40, swingLen * 4)) return [];
+    const dec = symMeta(sym).dec || 2;
+    const atr15 = calcATR(m15, 14);
+    const rsi15 = calcRSI(m15, 14);
+    const ema14 = calcEMA(m15, 14);
+    const pivs = _getSmcTaggedPivots(m15, swingLen);
+    if (pivs.length < 3) return [];
+
+    const out = [];
+    const usedCTs = new Set();
+    for (let cPos = 2; cPos < pivs.length; cPos++) {
+      const pick = _pickSmc3PointAt(pivs, cPos, false);
+      if (!pick) continue;
+      const { side, pattern, A, B, C } = pick;
+      if (usedCTs.has(C.t)) continue;
+      if (typeof isDeadHourUtc7 === 'function' && isDeadHourUtc7(C.t)) continue;
+
+      const isLong = side === 'long';
+      const leg = Math.abs(B.price - A.price);
+      if (leg <= 0) continue;
+      const aVal = atr15[C.idx] || (C.price * 0.002);
+      if (leg < aVal * 0.8) continue;
+
+      // Lọc xu hướng H1 đã đóng trước thời điểm C.t
+      if (h1.length >= 30) {
+        let hi1 = -1;
+        for (let k = h1.length - 1; k >= 0; k--) {
+          if ((h1[k].t + 3600000) <= C.t) { hi1 = k; break; }
+        }
+        if (hi1 >= 25) {
+          const sub1 = h1.slice(Math.max(0, hi1 - 60), hi1 + 1);
+          const e20 = calcEMA(sub1, 20), e50 = calcEMA(sub1, 50), n1 = sub1.length - 1;
+          if (e20[n1] != null && e50[n1] != null) {
+            const up1 = e20[n1] > e50[n1] && sub1[n1].c >= e50[n1] * 0.9985;
+            const dn1 = e20[n1] < e50[n1] && sub1[n1].c <= e50[n1] * 1.0015;
+            if ((isLong && dn1) || (!isLong && up1)) continue;
+          }
+        }
+      }
+
+      const buf = Math.max(aVal * 0.25, C.price * 0.0004);
+      const entry = +C.price.toFixed(dec);
+      const tp1 = +(isLong ? (C.price + leg * 1.0) : (C.price - leg * 1.0)).toFixed(dec);
+      const tp2 = +(isLong ? (C.price + leg * 1.272) : (C.price - leg * 1.272)).toFixed(dec);
+      const tp3 = +(isLong ? (C.price + leg * 1.414) : (C.price - leg * 1.414)).toFixed(dec);
+      let sl = +(isLong ? (Math.min(C.price, A.price) - buf) : (Math.max(C.price, A.price) + buf)).toFixed(dec);
+
+      const slDist = Math.abs(entry - sl);
+      const tp1Dist = Math.abs(tp1 - entry);
+      if (slDist <= 0 || tp1Dist <= 0) continue;
+      if ((isLong && !(sl < entry && entry < tp1)) || (!isLong && !(sl > entry && entry > tp1))) continue;
+
+      const confIdx = C.idx + swingLen;
+      if (confIdx >= m15.length) continue;
+
+      // Chờ M15 xác nhận EMA14 + RSI 50 hoặc mô phỏng pending -> open -> close
+      const eBar = m15[confIdx];
+      let filledIdx = -1;
+      let cancelReason = '';
+      for (let j = confIdx; j < Math.min(m15.length, confIdx + 24); j++) {
+        const b = m15[j];
+        if ((isLong && b.l <= sl) || (!isLong && b.h >= sl)) { cancelReason = `Phá SL ${sl}`; break; }
+        if ((isLong && b.h >= tp1) || (!isLong && b.l <= tp1)) { cancelReason = `Chạm TP1 ${tp1} trước Entry`; break; }
+        const touched = (b.l <= entry && b.h >= entry) || j === confIdx;
+        const emaOk = ema14[j] == null || (isLong ? b.c >= ema14[j] : b.c <= ema14[j]);
+        const rsiOk = rsi15[j] == null || (isLong ? rsi15[j] >= 48 : rsi15[j] <= 52);
+        if (touched && emaOk && rsiOk) { filledIdx = j; break; }
+      }
+      if (cancelReason) continue;
+
+      const id = `fibm15_${sym}_${C.t}`;
+      usedCTs.add(C.t);
+      const rr = +(tp1Dist / Math.max(1e-6, slDist)).toFixed(2);
+      const baseScore = Math.min(95, Math.round(70 + (rr >= 1.5 ? 12 : (rr >= 1.2 ? 7 : 3)) + (leg >= aVal * 1.5 ? 8 : 4)));
+      const grade = baseScore >= 88 ? 'A+' : (baseScore >= 80 ? 'A' : 'B');
+
+      if (filledIdx < 0) {
+        if ((m15.length - 1 - confIdx) <= 24) {
+          out.push({
+            id, sym, tf: '15m', setup: 'fib_ext_m15', atrTf: '15m',
+            side, pattern, status: 'pending',
+            time: eBar.t, signalTime: C.t,
+            entry, sl, tp1, tp2, tp3, rr,
+            grade, intradayScore: baseScore,
+            ictTag: 'Fib Ext M15', srcSetupLbl: 'Fib M15',
+            entryTrigger: `Fib Ext M15 (${pattern} A→B→C)`,
+            tpLabel: 'Ext 1.0 / 1.272 / 1.414',
+            hitTp1: false, hitTp2: false, hitTp3: false,
+          });
+        }
+        continue;
+      }
+
+      let status = 'open', hitTp1 = false, hitTp2 = false, hitTp3 = false;
+      let closePrice = null, closeTime = null, closeReason = '';
+      for (let j = filledIdx + 1; j < m15.length; j++) {
+        const b = m15[j];
+        const hitSlBar = isLong ? (b.l <= sl) : (b.h >= sl);
+        const h1Bar = isLong ? (b.h >= tp1) : (b.l <= tp1);
+        const h2Bar = isLong ? (b.h >= tp2) : (b.l <= tp2);
+        const h3Bar = isLong ? (b.h >= tp3) : (b.l <= tp3);
+        if (hitSlBar && (h1Bar || h2Bar || h3Bar) && !hitTp1) {
+          status = 'loss'; closePrice = sl; closeTime = b.t; closeReason = 'AMBIGUOUS_BAR (ưu tiên SL)'; break;
+        }
+        if (!hitTp1 && hitSlBar) {
+          status = 'loss'; closePrice = sl; closeTime = b.t; closeReason = 'Chạm SL'; break;
+        }
+        if (h1Bar) hitTp1 = true;
+        if (h2Bar) hitTp2 = true;
+        if (h3Bar) hitTp3 = true;
+        if (hitTp1 && status === 'open') {
+          status = 'win'; closePrice = tp1; closeTime = b.t; closeReason = 'Chạm TP1 (Ext 1.0)';
+        }
+      }
+      const priceDelta = closePrice != null ? +((isLong ? closePrice - entry : entry - closePrice)).toFixed(dec) : null;
+      out.push({
+        id, sym, tf: '15m', setup: 'fib_ext_m15', atrTf: '15m',
+        side, pattern, status,
+        time: m15[filledIdx].t, signalTime: C.t,
+        entry, sl, tp1, tp2, tp3, rr,
+        grade, intradayScore: baseScore,
+        ictTag: 'Fib Ext M15', srcSetupLbl: 'Fib M15',
+        entryTrigger: `Fib Ext M15 (${pattern} A→B→C)`,
+        tpLabel: 'Ext 1.0 / 1.272 / 1.414',
+        hitTp1, hitTp2, hitTp3,
+        closePrice, closeTime, closeReason, priceDelta,
+      });
+    }
+    return out.sort((a, b) => (b.time || 0) - (a.time || 0)).slice(0, limit);
+  }
+
   function buildFibExtSignalsForSym(sym, limit = 100) {
     if (sym === 'BTCUSDT') return buildBtcFibExtSignalsForSym(sym, limit);
     if (sym === 'PAXGUSDT' && !isXauSourceUnified()) return [];
@@ -9864,7 +10146,7 @@
         <span>AvgR: <b class="${_v81.avgR >= 0 ? 'up' : 'down'}">${_v81.avgR >= 0 ? '+' : ''}${_v81.avgR}R</b> · DD: <b class="down">-${_v81.maxDrawdownR}R</b></span>
       </div>
       <div style="display:flex;flex-wrap:wrap;gap:6px;margin:0 0 5px;padding:4px 7px;border-radius:6px;background:var(--bg-2);border:1px dashed var(--border);font-size:9px;color:var(--text-2);line-height:1.35">
-        <span><b>Kiểm toán V10.5</b></span>
+        <span><b>Kiểm toán V10.6</b></span>
         <button type="button" id="btnExportAuditJson" style="margin-left:auto;font-size:8.8px;padding:1px 6px;border-radius:4px;border:1px solid var(--border);background:var(--bg-1);color:var(--text-1);cursor:pointer">Xuất JSON kiểm toán</button>
         <span>Gốc: <b>${_audit.totalRaw}</b> · Hợp lệ: <b class="up">${_audit.validCount}</b> · Trùng: <b>${_audit.duplicateCount}</b></span>
         <span>Lỗi TS: <b class="${(_audit.missingClosedAt + _audit.unexpectedClosedAt) > 0 ? 'down' : 'up'}">${_audit.missingClosedAt + _audit.unexpectedClosedAt}</b> · Cũ&gt;24h: <b>${_audit.staleCount}</b></span>
@@ -10713,6 +10995,7 @@
     for (const bSym of ['PAXGUSDT']) {
       if (state.candles[keyOf(bSym, '15m')]?.length >= 65 || state.candles[keyOf(bSym, '5m')]?.length >= 65) {
         syncAutoBotFromAllSignals(state.autoPaper[bSym], bSym);
+        if (typeof syncTelegramLifecycleAlerts === 'function') try { syncTelegramLifecycleAlerts(bSym); } catch (_) {}
       }
     }
     const botDefs = [
@@ -12117,6 +12400,7 @@
       state.indicators.bos = false;
       state.indicators.sweep = false;
       state.indicators.fibauto = false;
+      state.indicators.fibext_m15 = false;
       state.indicators.fibext = false;
       state.indicators.fibext_h4 = false;
       state.indicators.fibext_d1 = false;
@@ -12262,7 +12546,7 @@
   if ($('#btnIndDefaultSmc')) {
     $('#btnIndDefaultSmc').addEventListener('click', () => {
       INDICATOR_DEFS.forEach(d => { state.indicators[d.id] = false; });
-      ['swing', 'bos', 'sweep', 'fvg', 'ifvg', 'ob', 'iob', 'fibauto', 'fibext', 'fibext_h4', 'fibext_d1', 'liq', 'chartpat', 'reversal', 'dailybias', 'ema50', 'vol', 'rsi', 'atr'].forEach(k => { state.indicators[k] = true; });
+      ['swing', 'bos', 'sweep', 'fvg', 'ifvg', 'ob', 'iob', 'fibauto', 'fibext_m15', 'fibext', 'fibext_h4', 'fibext_d1', 'liq', 'chartpat', 'reversal', 'dailybias', 'ema50', 'vol', 'rsi', 'atr'].forEach(k => { state.indicators[k] = true; });
       storage.set('t49_inds_v31', state.indicators);
       renderIndModal();
       refreshUI();
@@ -12545,6 +12829,7 @@
         ...(typeof buildFvgH1SignalsForSym === 'function' ? buildFvgH1SignalsForSym(sym, 100) : []),
         ...(typeof buildSmcSignalsForSym === 'function' ? buildSmcSignalsForSym(sym, 100) : []),
         ...(typeof buildFibExtSignalsForSym === 'function' ? buildFibExtSignalsForSym(sym, 100) : []),
+        ...(typeof buildFibExtM15SignalsForSym === 'function' ? buildFibExtM15SignalsForSym(sym, 100) : []),
         ...(typeof buildH1DivSignalsForSym === 'function' ? buildH1DivSignalsForSym(sym, 100) : [])
       ].filter(x => x && x.status !== 'expired' && isSignalPriceSane(x));
       const _seenTg = new Set();
