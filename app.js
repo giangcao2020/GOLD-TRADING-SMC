@@ -5844,7 +5844,7 @@
     $$('.tf-btn').forEach(b => b.classList.toggle('active', b.dataset.tf === state.tf));
     if ($('#topTfSelect')) $('#topTfSelect').value = state.tf;
     if ($('#canvasTfSelect')) $('#canvasTfSelect').value = state.tf;
-    $('#ptSym').textContent = symMeta().label;
+    if ($('#ptSym')) $('#ptSym').textContent = symMeta().label;
   }
 
   function renderWatchlist() {
@@ -9826,7 +9826,7 @@
         <span>AvgR: <b class="${_v81.avgR >= 0 ? 'up' : 'down'}">${_v81.avgR >= 0 ? '+' : ''}${_v81.avgR}R</b> · DD: <b class="down">-${_v81.maxDrawdownR}R</b></span>
       </div>
       <div style="display:flex;flex-wrap:wrap;gap:6px;margin:0 0 5px;padding:4px 7px;border-radius:6px;background:var(--bg-2);border:1px dashed var(--border);font-size:9px;color:var(--text-2);line-height:1.35">
-        <span><b>Kiểm toán V10.1</b></span>
+        <span><b>Kiểm toán V10.2</b></span>
         <button type="button" id="btnExportAuditJson" style="margin-left:auto;font-size:8.8px;padding:1px 6px;border-radius:4px;border:1px solid var(--border);background:var(--bg-1);color:var(--text-1);cursor:pointer">Xuất JSON kiểm toán</button>
         <span>Gốc: <b>${_audit.totalRaw}</b> · Hợp lệ: <b class="up">${_audit.validCount}</b> · Trùng: <b>${_audit.duplicateCount}</b></span>
         <span>Lỗi TS: <b class="${(_audit.missingClosedAt + _audit.unexpectedClosedAt) > 0 ? 'down' : 'up'}">${_audit.missingClosedAt + _audit.unexpectedClosedAt}</b> · Cũ&gt;24h: <b>${_audit.staleCount}</b></span>
@@ -9927,23 +9927,11 @@
           <span>SL <b class="down">${fmtP(s.sl, s.sym)}</b></span>
         </div>
         <div class="sh-tp-grid">
-          <div class="sh-tp-cell ${tp1H ? 'hit' : ''}"><span>TP1</span><b>${s.tp1 != null ? fmtP(s.tp1, s.sym) : '—'}</b><small>${s.tp1 != null ? '+$' + getExpectedTpUsd(s.sym, s.entry, s.tp1).toFixed(1) : ''}</small></div>
-          <div class="sh-tp-cell ${tp2H ? 'hit' : ''}"><span>TP2</span><b>${s.tp2 != null ? fmtP(s.tp2, s.sym) : '—'}</b><small>${s.tp2 != null ? '+$' + getExpectedTpUsd(s.sym, s.entry, s.tp2).toFixed(1) : ''}</small></div>
-          <div class="sh-tp-cell ${tp3H ? 'hit' : ''}"><span>TP3</span><b>${s.tp3 != null ? fmtP(s.tp3, s.sym) : '—'}</b><small>${s.tp3 != null ? '+$' + getExpectedTpUsd(s.sym, s.entry, s.tp3).toFixed(1) : ''}</small></div>
+          <div class="sh-tp-cell ${tp1H ? 'hit' : ''}"><span>TP1</span><b>${s.tp1 != null ? fmtP(s.tp1, s.sym) : '—'}</b><small>${s.tp1 != null ? (() => { const d = s.side === 'long' ? (s.tp1 - s.entry) : (s.entry - s.tp1); return (d >= 0 ? '+' : '') + d.toFixed(2) + ' giá'; })() : ''}</small></div>
+          <div class="sh-tp-cell ${tp2H ? 'hit' : ''}"><span>TP2</span><b>${s.tp2 != null ? fmtP(s.tp2, s.sym) : '—'}</b><small>${s.tp2 != null ? (() => { const d = s.side === 'long' ? (s.tp2 - s.entry) : (s.entry - s.tp2); return (d >= 0 ? '+' : '') + d.toFixed(2) + ' giá'; })() : ''}</small></div>
+          <div class="sh-tp-cell ${tp3H ? 'hit' : ''}"><span>TP3</span><b>${s.tp3 != null ? fmtP(s.tp3, s.sym) : '—'}</b><small>${s.tp3 != null ? (() => { const d = s.side === 'long' ? (s.tp3 - s.entry) : (s.entry - s.tp3); return (d >= 0 ? '+' : '') + d.toFixed(2) + ' giá'; })() : ''}</small></div>
         </div>
         ${tpBadges}
-        ${(() => {
-          const sg = computeSuggestedEntryM15H1(s.sym, s.side);
-          if (!sg || (!sg.m15 && !sg.h1)) return '';
-          const fmtRow = (lbl, p) => p
-            ? `<div style="display:flex;justify-content:space-between;gap:6px;flex-wrap:wrap"><span><b>${lbl}</b> <span style="opacity:.75">(${p.src})</span></span><span>E <b>${fmtP(p.entry, s.sym)}</b> · SL <b class="down">${fmtP(p.sl, s.sym)}</b> · TP1 <b class="up">${fmtP(p.tp1, s.sym)}</b> · TP2 <b class="up">${fmtP(p.tp2, s.sym)}</b></span></div>`
-            : '';
-          return `<div style="margin-top:4px;padding:4px 6px;border-radius:5px;background:rgba(245,158,11,.08);border:1px dashed rgba(245,158,11,.45);font-size:9.3px;line-height:1.45">
-            <div style="font-weight:700;color:#b45309;margin-bottom:1px">🎯 Entry đề xuất (Lệnh độc lập · tính WR & Giả lập)</div>
-            ${fmtRow('M15', sg.m15)}
-            ${fmtRow('H1', sg.h1)}
-          </div>`;
-        })()}
         <div class="sh-meta" style="margin-top:2px;color:var(--text-3);font-size:9.8px">
           <span>🕒 Vào: ${fmtTimeUtc7(s.time)}</span>
           <span>${s.atrTf ? 'ATR ' + TF_LBL[s.atrTf] : (s.source === 'live' ? 'Live' : 'Lịch sử')}${s.tightRange ? ' · Biên hẹp' : ''}${s.isSideway ? ' · Sideway' : ''}</span>
@@ -11168,7 +11156,7 @@
   function prefillPaperFromSignal(force) {
     const sig = evaluateSignal(state.sym, state.tf);
     if (!sig) return;
-    if (force || !$('#ptEntry').value) {
+    if ($('#ptEntry') && (force || !$('#ptEntry').value)) {
       $('#ptEntry').value = sig.entry.toFixed(symMeta().dec);
       $('#ptSl').value = sig.sl.toFixed(symMeta().dec);
       $('#ptTp').value = sig.tp2.toFixed(symMeta().dec);
@@ -11176,10 +11164,10 @@
   }
 
   function openPaperOrder(side) {
-    const entry = +$('#ptEntry').value || (state.ticker[state.sym]?.price || symMeta().base);
-    const sl = +$('#ptSl').value;
-    const tp = +$('#ptTp').value;
-    const riskPct = Math.max(0.1, Math.min(10, +$('#ptRiskPct').value || 1));
+    const entry = +($('#ptEntry')?.value) || (state.ticker[state.sym]?.price || symMeta().base);
+    const sl = +($('#ptSl')?.value) || 0;
+    const tp = +($('#ptTp')?.value) || 0;
+    const riskPct = Math.max(0.1, Math.min(10, +($('#ptRiskPct')?.value) || 1));
     if (!sl || sl === entry) { toast('Vui lòng nhập Stop Loss hợp lệ khác Entry'); return; }
     const riskUsd = state.paper.balance * (riskPct / 100);
     const contract = symMeta().contract || 1;
@@ -11367,14 +11355,16 @@
 
     $$('#ptOpenList [data-close-pos]').forEach(b => b.addEventListener('click', () => closePaperOrder(b.dataset.closePos)));
 
-    $('#ptBalance').textContent = `$${state.paper.balance.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+    if ($('#ptBalance')) $('#ptBalance').textContent = `$${state.paper.balance.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
     const uEl = $('#ptUnrealized');
-    uEl.textContent = `${unreal >= 0 ? '+$' : '-$'}${Math.abs(unreal).toFixed(2)}`;
-    uEl.className = `mono ${unreal >= 0 ? 'up' : 'down'}`;
+    if (uEl) {
+      uEl.textContent = `${unreal >= 0 ? '+$' : '-$'}${Math.abs(unreal).toFixed(2)}`;
+      uEl.className = `mono ${unreal >= 0 ? 'up' : 'down'}`;
+    }
 
     const wins = state.paper.hist.filter(h => h.pnl > 0).length;
     const tot = state.paper.hist.length;
-    $('#ptWinrate').textContent = `${tot ? Math.round((wins / tot) * 100) : 0}% (${wins}/${tot})`;
+    if ($('#ptWinrate')) $('#ptWinrate').textContent = `${tot ? Math.round((wins / tot) * 100) : 0}% (${wins}/${tot})`;
     $('#ptHistCnt').textContent = tot;
     $('#ptHistList').classList.add('pt-hist-scroll');
     $('#ptHistList').innerHTML = state.paper.hist.map(h =>
@@ -12120,9 +12110,9 @@
   $('#rpSpeed').addEventListener('change', () => { if (state.replay.playing) { toggleReplayPlay(); toggleReplayPlay(); } });
 
   // Paper
-  $('#btnPaperLong').addEventListener('click', () => openPaperOrder('long'));
-  $('#btnPaperShort').addEventListener('click', () => openPaperOrder('short'));
-  $('#btnResetPaper').addEventListener('click', () => {
+  if ($('#btnPaperLong')) $('#btnPaperLong').addEventListener('click', () => openPaperOrder('long'));
+  if ($('#btnPaperShort')) $('#btnPaperShort').addEventListener('click', () => openPaperOrder('short'));
+  if ($('#btnResetPaper')) $('#btnResetPaper').addEventListener('click', () => {
     state.paper = { balance: 10000, open: [], hist: [] };
     storage.set('t49_paper', state.paper);
     renderPaper();
