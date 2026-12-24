@@ -212,6 +212,50 @@
       return { ok: false, error: e.message || 'Lỗi mạng' };
     }
   }
+
+  function buildStructuralSwingTgText(sym, lastPxOverride = null) {
+    try {
+      const ladder = typeof getStructuralPivotLadder === 'function' ? getStructuralPivotLadder(sym) : [];
+      if (!ladder || !ladder.length) return '';
+      const cur = (Number.isFinite(lastPxOverride) && lastPxOverride > 0)
+        ? lastPxOverride
+        : (state.ticker?.[sym]?.price || ((state.candles[keyOf(sym, '15m')] || []).slice(-1)[0]?.c) || 0);
+      const isXau = sym === 'PAXGUSDT';
+      const eqItem = ladder.find(x => x.id === 'EQ') || ladder[3];
+      const eq = eqItem ? eqItem.price : cur;
+      const diffEq = cur ? (cur - eq) : 0;
+      const tol = isXau ? 2.5 : Math.max(10, cur * 0.0025);
+      const isTouch = Math.abs(diffEq) <= tol;
+      const posTxt = isTouch ? 'ĐANG CHẠM EQ' : (diffEq > 0 ? `TRÊN +${fmtP(diffEq, sym)}` : `DƯỚI ${fmtP(diffEq, sym)}`);
+      const st = typeof evalReactionStrength === 'function'
+        ? evalReactionStrength(sym, { type: 'pivot', lo: eq - (isXau ? 1 : cur * 0.0003), hi: eq + (isXau ? 1 : cur * 0.0003) })
+        : { lvl: '—', dir: '' };
+      const labelMap = {
+        R3: 'Bán tại R3',
+        R2: 'Bán tại R2',
+        R1: 'Bán tại R1',
+        EQ: 'Vùng cân bằng chờ phản ứng',
+        S1: 'Mua tại S1',
+        S2: 'Mua tại S2',
+        S3: 'Mua tại S3'
+      };
+      const lines = [
+        `<b>💠 XOAY CẤU TRÚC · Structural Pivot</b>`,
+        `Vị trí: <b>${posTxt}</b> · Phản ứng: <b>${st.lvl}</b>`,
+        st.dir ? `<i>${st.dir}</i>` : ''
+      ];
+      for (const lv of ladder) {
+        const name = labelMap[lv.id] || lv.label;
+        const d = cur ? (cur - lv.price) : lv.diff;
+        const icon = lv.kind === 'res' ? '🔴' : (lv.kind === 'sup' ? '🟢' : '🔵');
+        lines.push(`${icon} ${name}: <code>${fmtP(lv.price, sym)}</code> · ${lv.status} (${d >= 0 ? '+' : ''}${fmtP(d, sym)})`);
+      }
+      return lines.filter(Boolean).join('\n');
+    } catch (e) {
+      return '';
+    }
+  }
+
   function maybeNotifyTelegramSignal(sig) {
     const cfg = getTgConfig();
     if (!cfg.enabled || !cfg.token || !cfg.chatId || !sig) return;
@@ -235,6 +279,7 @@
       `TP1: <b>${fmtP(sig.tp1, sig.sym)}</b> (+$${tpUsd1} @ 0.005 lot)`,
       sig.tp2 != null ? `TP2: <b>${fmtP(sig.tp2, sig.sym)}</b>` : '',
       sig.tpLabel ? `Mục tiêu: ${sig.tpLabel}` : '',
+      buildStructuralSwingTgText(sig.sym, sig.entry),
       `🕒 ${fmtTimeUtc7(sig.time || Date.now())}`
     ].filter(Boolean).join('\n');
     sendTelegramMessage(msg);
@@ -3597,7 +3642,100 @@
   }
 
 
-  // ==================== V9.3: ENTRY ĐỀ XUẤT (M15 & H1) — CHỈ THAM KHẢO, KHÔNG TÍNH WR ====================
+  // ==================== V9.7: ENTRY ĐỀ XUẤT (M15 & H1) — LỆNH ĐỘC LẬP, TÍNH WR & GIẢ LẬP ====================
+
+  // V9.7: Biến Entry đề xuất (M15/H1) thành lệnh độc lập có mô phỏng TP/SL & tính WR/Giả lập (khử trùng theo vùng)
+  function buildSuggestedEntrySignalsForSym(sym, limit = 40) {
+    if (sym === 'PAXGUSDT' && !isXauSourceUnified()) return [];
+    const dec = (typeof symMeta === 'function' ? symMeta(sym).dec : 2) || 2;
+    const isXau = sym === 'PAXGUSDT';
+    const out = [];
+    const seen = new Set();
+
+    for (const side of ['long', 'short']) {
+      const sg = typeof computeSuggestedEntryM15H1 === 'function' ? computeSuggestedEntryM15H1(sym, side) : null;
+      if (!sg) continue;
+      for (const key of ['m15', 'h1']) {
+        const p = sg[key];
+        if (!p || !Number.isFinite(p.entry) || !Number.isFinite(p.sl) || !Number.isFinite(p.tp1)) continue;
+        const zoneKey = `${sym}_${p.tf}_${side}_${p.src}_${Math.round(p.entry)}`;
+        if (seen.has(zoneKey)) continue;
+        seen.add(zoneKey);
+
+        const isLong = side === 'long';
+        const bars = state.candles[keyOf(sym, p.tf)] || [];
+        const look = bars.slice(-96);
+        const curPx = state.ticker?.[sym]?.price || (look.length ? look[look.length - 1].c : p.entry);
+        let fillIdx = -1;
+        for (let i = 0; i < look.length; i++) {
+          const b = look[i];
+          if (b.l <= p.entry && b.h >= p.entry) { fillIdx = i; break; }
+        }
+        let status = 'pending', closeTime = null, closePrice = null, closeReason = 'Chờ retest';
+        let hitTp1 = false, hitTp2 = false, hitTp3 = false;
+        const tp3 = isLong ? +(p.entry + p.slDist * 3.0).toFixed(dec) : +(p.entry - p.slDist * 3.0).toFixed(dec);
+        const barTime = (look.length ? look[Math.max(0, fillIdx >= 0 ? fillIdx : look.length - 1)].t : Date.now());
+
+        if (fillIdx >= 0) {
+          status = 'open';
+          closeReason = 'Đang mở';
+          for (let j = fillIdx + 1; j < look.length; j++) {
+            const b = look[j];
+            if (isLong) {
+              if (!hitTp1 && b.l <= p.sl) { status = 'loss'; closePrice = p.sl; closeTime = b.t; closeReason = 'Chạm SL'; break; }
+              if (!hitTp1 && b.h >= p.tp1) { status = 'win'; hitTp1 = true; closePrice = p.tp1; closeTime = b.t; closeReason = 'Chạm TP1 (1.5R)'; }
+              if (hitTp1 && !hitTp2 && b.h >= p.tp2) hitTp2 = true;
+              if (hitTp2 && !hitTp3 && b.h >= tp3) { hitTp3 = true; break; }
+              if (hitTp1 && b.l <= p.sl) break;
+            } else {
+              if (!hitTp1 && b.h >= p.sl) { status = 'loss'; closePrice = p.sl; closeTime = b.t; closeReason = 'Chạm SL'; break; }
+              if (!hitTp1 && b.l <= p.tp1) { status = 'win'; hitTp1 = true; closePrice = p.tp1; closeTime = b.t; closeReason = 'Chạm TP1 (1.5R)'; }
+              if (hitTp1 && !hitTp2 && b.l <= p.tp2) hitTp2 = true;
+              if (hitTp2 && !hitTp3 && b.l <= tp3) { hitTp3 = true; break; }
+              if (hitTp1 && b.h >= p.sl) break;
+            }
+          }
+        }
+        const risk = Math.max(1e-6, Math.abs(p.entry - p.sl));
+        out.push({
+          id: `sug_${zoneKey}`,
+          sym, tf: p.tf, setup: 'suggested_entry', atrTf: p.tf,
+          side,
+          entry: +p.entry.toFixed(dec),
+          sl: +p.sl.toFixed(dec),
+          tp1: +p.tp1.toFixed(dec),
+          tp2: +p.tp2.toFixed(dec),
+          tp3,
+          hitTp1, hitTp2, hitTp3, beMoved: false,
+          tpReachedPct: hitTp3 ? 100 : (hitTp2 ? 67 : (hitTp1 ? 33 : 0)),
+          tpLabel: '1.5R / 2.2R / 3.0R',
+          entryTrigger: `Entry ĐX (${p.src}) · Độc lập`,
+          ictTag: 'Entry ĐX',
+          srcSetupLbl: 'Entry ĐX',
+          duplicateStatus: 'independent_setup',
+          isSuggestion: true,
+          countsInWr: true,
+          rr: +(Math.abs(p.tp1 - p.entry) / risk).toFixed(2),
+          rr1: +(Math.abs(p.tp1 - p.entry) / risk).toFixed(2),
+          rr2: +(Math.abs(p.tp2 - p.entry) / risk).toFixed(2),
+          rr3: +(Math.abs(tp3 - p.entry) / risk).toFixed(2),
+          status,
+          session: typeof getSessionNameUtc7 === 'function' ? getSessionNameUtc7(barTime) : '',
+          grade: p.tf === '1h' ? 'A+' : 'A',
+          time: barTime,
+          closeTime,
+          closePrice: closePrice != null ? +closePrice.toFixed(dec) : null,
+          closeReason,
+          priceDelta: closePrice != null ? +(isLong ? closePrice - p.entry : p.entry - closePrice).toFixed(dec) : null,
+          source: isXau ? (state.candleSource[keyOf(sym, p.tf)] || state.xauActiveSource || 'Twelve Data XAU/USD') : 'Binance BTCUSDT',
+          curPx
+        });
+      }
+    }
+    out.sort((a, b) => (b.time || 0) - (a.time || 0));
+    return out.slice(0, limit);
+  }
+
   function computeSuggestedEntryM15H1(sym = state.sym, side = 'long') {
     const isLong = side === 'long';
     const buildTfPlan = (tf) => {
@@ -8944,7 +9082,7 @@
         ? buildIntradayH1M15Signals(symId, { lookbackBars: 450 }).signals
         : (state.shSetup === 'intraday'
           ? buildIntradaySignalsForSym(symId, 100)
-          : (state.shSetup === 'h1_div' ? buildH1DivSignalsForSym(symId, 100) : (state.shSetup === 'fvg_h1' ? buildFvgH1SignalsForSym(symId, 100) : (state.shSetup === 'smc_m15' ? buildSmcM15SignalsForSym(symId, 100) : (state.shSetup === 'fib_ext' ? buildFibExtSignalsForSym(symId, 100) : buildRecentSignalHistoryForSym(symId, 100, state.shSetup))))));
+          : (state.shSetup === 'h1_div' ? buildH1DivSignalsForSym(symId, 100) : (state.shSetup === 'fvg_h1' ? buildFvgH1SignalsForSym(symId, 100) : (state.shSetup === 'suggested_entry' ? buildSuggestedEntrySignalsForSym(symId, 40) : (state.shSetup === 'smc_m15' ? buildSmcM15SignalsForSym(symId, 100) : (state.shSetup === 'fib_ext' ? buildFibExtSignalsForSym(symId, 100) : buildRecentSignalHistoryForSym(symId, 100, state.shSetup)))))));
       const list = raw.filter(x => isSignalPriceSane(x));
       const w = list.filter(x => x.status === 'win').length;
       const l = list.filter(x => x.status === 'loss').length;
@@ -9040,7 +9178,7 @@
         <span>AvgR: <b class="${_v81.avgR >= 0 ? 'up' : 'down'}">${_v81.avgR >= 0 ? '+' : ''}${_v81.avgR}R</b> · DD: <b class="down">-${_v81.maxDrawdownR}R</b></span>
       </div>
       <div style="display:flex;flex-wrap:wrap;gap:6px;margin:0 0 5px;padding:4px 7px;border-radius:6px;background:var(--bg-2);border:1px dashed var(--border);font-size:9px;color:var(--text-2);line-height:1.35">
-        <span><b>Kiểm toán V9.6</b></span>
+        <span><b>Kiểm toán V9.7</b></span>
         <button type="button" id="btnExportAuditJson" style="margin-left:auto;font-size:8.8px;padding:1px 6px;border-radius:4px;border:1px solid var(--border);background:var(--bg-1);color:var(--text-1);cursor:pointer">Xuất JSON kiểm toán</button>
         <span>Gốc: <b>${_audit.totalRaw}</b> · Hợp lệ: <b class="up">${_audit.validCount}</b> · Trùng: <b>${_audit.duplicateCount}</b></span>
         <span>Lỗi TS: <b class="${(_audit.missingClosedAt + _audit.unexpectedClosedAt) > 0 ? 'down' : 'up'}">${_audit.missingClosedAt + _audit.unexpectedClosedAt}</b> · Cũ&gt;24h: <b>${_audit.staleCount}</b></span>
@@ -9152,7 +9290,7 @@
             ? `<div style="display:flex;justify-content:space-between;gap:6px;flex-wrap:wrap"><span><b>${lbl}</b> <span style="opacity:.75">(${p.src})</span></span><span>E <b>${fmtP(p.entry, s.sym)}</b> · SL <b class="down">${fmtP(p.sl, s.sym)}</b> · TP1 <b class="up">${fmtP(p.tp1, s.sym)}</b> · TP2 <b class="up">${fmtP(p.tp2, s.sym)}</b></span></div>`
             : '';
           return `<div style="margin-top:4px;padding:4px 6px;border-radius:5px;background:rgba(245,158,11,.08);border:1px dashed rgba(245,158,11,.45);font-size:9.3px;line-height:1.45">
-            <div style="font-weight:700;color:#b45309;margin-bottom:1px">🎯 Entry đề xuất (chờ retest · không tính WR)</div>
+            <div style="font-weight:700;color:#b45309;margin-bottom:1px">🎯 Entry đề xuất (Lệnh độc lập · tính WR & Giả lập)</div>
             ${fmtRow('M15', sg.m15)}
             ${fmtRow('H1', sg.h1)}
           </div>`;
@@ -9644,13 +9782,13 @@
       return { id, label, price, kind, diff, status, stCls };
     };
     return [
-      mk('R3', 'Xoay trên R3', eq + step * 3, 'res'),
-      mk('R2', 'Xoay trên R2', eq + step * 2, 'res'),
-      mk('R1', 'Xoay trên R1', eq + step * 1, 'res'),
-      mk('EQ', 'Cân bằng (EQ)', eq, 'eq'),
-      mk('S1', 'Xoay dưới S1', eq - step * 1, 'sup'),
-      mk('S2', 'Xoay dưới S2', eq - step * 2, 'sup'),
-      mk('S3', 'Xoay dưới S3', eq - step * 3, 'sup')
+      mk('R3', 'Bán tại R3', eq + step * 3, 'res'),
+      mk('R2', 'Bán tại R2', eq + step * 2, 'res'),
+      mk('R1', 'Bán tại R1', eq + step * 1, 'res'),
+      mk('EQ', 'Vùng cân bằng chờ phản ứng', eq, 'eq'),
+      mk('S1', 'Mua tại S1', eq - step * 1, 'sup'),
+      mk('S2', 'Mua tại S2', eq - step * 2, 'sup'),
+      mk('S3', 'Mua tại S3', eq - step * 3, 'sup')
     ];
   }
 
@@ -10262,14 +10400,14 @@
     for (const s of SYMBOLS) {
       let arrS = [];
       if (s.id === 'BTCUSDT') {
-        arrS = state.ptAllSetup === 'fvg_h1' ? buildFvgH1SignalsForSym(s.id, 100) : ((state.ptAllSetup === 'fib_ext' || state.ptAllSetup === 'all') ? buildFibExtSignalsForSym(s.id, 100) : []);
+        arrS = state.ptAllSetup === 'fvg_h1' ? buildFvgH1SignalsForSym(s.id, 100) : (state.ptAllSetup === 'suggested_entry' ? buildSuggestedEntrySignalsForSym(s.id, 40) : ((state.ptAllSetup === 'fib_ext' || state.ptAllSetup === 'all') ? buildFibExtSignalsForSym(s.id, 100) : []));
       } else {
         arrS = state.ptAllSetup === 'intraday'
           ? buildIntradaySignalsForSym(s.id, 100)
           : (state.ptAllSetup === 'h1_div'
               ? buildH1DivSignalsForSym(s.id, 100)
-              : (state.ptAllSetup === 'fvg_h1' ? buildFvgH1SignalsForSym(s.id, 100) : (state.ptAllSetup === 'smc_m15' ? buildSmcM15SignalsForSym(s.id, 100) : (state.ptAllSetup === 'fib_ext' ? buildFibExtSignalsForSym(s.id, 100) : []))));
-        if (state.ptAllSetup !== 'intraday' && state.ptAllSetup !== 'h1_div' && state.ptAllSetup !== 'fvg_h1' && state.ptAllSetup !== 'smc_m15' && state.ptAllSetup !== 'fib_ext') {
+              : (state.ptAllSetup === 'fvg_h1' ? buildFvgH1SignalsForSym(s.id, 100) : (state.ptAllSetup === 'suggested_entry' ? buildSuggestedEntrySignalsForSym(s.id, 40) : (state.ptAllSetup === 'smc_m15' ? buildSmcM15SignalsForSym(s.id, 100) : (state.ptAllSetup === 'fib_ext' ? buildFibExtSignalsForSym(s.id, 100) : [])))));
+        if (state.ptAllSetup !== 'intraday' && state.ptAllSetup !== 'h1_div' && state.ptAllSetup !== 'fvg_h1' && state.ptAllSetup !== 'suggested_entry' && state.ptAllSetup !== 'smc_m15' && state.ptAllSetup !== 'fib_ext') {
           for (const stp of setups) arrS = arrS.concat(buildRecentSignalHistoryForSym(s.id, 100, stp));
         }
       }
@@ -10320,9 +10458,11 @@
       const bList = Array.isArray(state.autoPaper[bSym]?.openList) ? state.autoPaper[bSym].openList : (state.autoPaper[bSym]?.open ? [state.autoPaper[bSym].open] : []);
       const iList = bSym === 'BTCUSDT' ? [] : (buildIntradaySignalsForSym(bSym, 50) || []).filter(x => x.status === 'open' || x.status === 'pending');
       const fList = (typeof buildFibExtSignalsForSym === 'function' ? buildFibExtSignalsForSym(bSym, 50) : []).filter(x => x.status === 'open' || x.status === 'pending');
-      let rawSymList = [...bList, ...iList, ...fList];
+      const fvgH1List = (typeof buildFvgH1SignalsForSym === 'function' ? buildFvgH1SignalsForSym(bSym, 50) : []).filter(x => x.status === 'open' || x.status === 'pending');
+      const sugList = (typeof buildSuggestedEntrySignalsForSym === 'function' ? buildSuggestedEntrySignalsForSym(bSym, 20) : []).filter(x => x.status === 'open' || x.status === 'pending');
+      let rawSymList = [...bList, ...iList, ...fList, ...fvgH1List, ...sugList];
       if (bSym === 'BTCUSDT') {
-        rawSymList = rawSymList.filter(x => x.setup === 'fib_ext' || x.srcSetupLbl === 'Fibonacci');
+        rawSymList = rawSymList.filter(x => x.setup === 'fib_ext' || x.setup === 'fvg_h1' || x.setup === 'suggested_entry' || x.srcSetupLbl === 'Fibonacci');
         const btcOpen = rawSymList.find(x => x.status === 'open');
         const btcPend = rawSymList.find(x => x.status === 'pending');
         rawSymList = btcOpen ? [btcOpen] : (btcPend ? [btcPend] : []);
@@ -10336,7 +10476,7 @@
           ...s,
           sym: s.sym || bSym,
           setup: s.setup || 'intraday',
-          srcSetupLbl: s.srcSetupLbl || (s.setup === 'fib_ext' ? 'Fib' : (s.setup === 'h1_div' ? '1H PK' : 'H4/M15')),
+          srcSetupLbl: s.srcSetupLbl || (s.setup === 'fib_ext' ? 'Fib' : (s.setup === 'fvg_h1' ? 'FVG H1' : (s.setup === 'suggested_entry' ? 'Entry ĐX' : (s.setup === 'h1_div' ? '1H PK' : 'H4/M15')))),
           lot: s.lot || BOT_FIXED_LOT,
           qty: s.qty || (BOT_FIXED_LOT * contract),
           openTime: s.openTime || s.time || s.barT
@@ -11556,6 +11696,8 @@
 
       lines.push('');
       lines.push(`<b>▸ ${label}</b> · Giá: <code>${Number.isFinite(lastPx) ? fmtP(lastPx, sym) : '—'}</code>`);
+      const _swLine = buildStructuralSwingTgText(sym, lastPx);
+      if (_swLine) lines.push(_swLine);
       lines.push(`• Hôm nay: <b>${todaySt.w + todaySt.l} lệnh (${todaySt.w}W/${todaySt.l}L)</b> · WR <b>${todaySt.wr}%</b> · <b>${fmtUsdSigned(todaySt.usd)}</b>`);
       lines.push(`• Tuần này: <b>${wkSt.w + wkSt.l} lệnh (${wkSt.w}W/${wkSt.l}L)</b> · WR <b>${wkSt.wr}%</b> · <b>${fmtUsdSigned(wkSt.usd)}</b>`);
 
