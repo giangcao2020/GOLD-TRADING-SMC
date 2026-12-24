@@ -711,10 +711,14 @@
     const feed = (sym === 'PAXGUSDT' && typeof getXauFeedHealth === 'function')
       ? getXauFeedHealth('15m')
       : { stale: false, status: 'OK', lastSuccessfulFetch: null };
+    if (feed.stale) {
+      ok = false;
+      reasons.push(`feed:${feed.status || 'STALE'}`);
+    }
     return {
       ok,
-      status: ok ? (feed.stale ? 'STALE_CACHE' : 'OK') : 'DATA_UNAVAILABLE',
-      reason: reasons.length ? reasons.join(', ') : (feed.stale ? feed.status : 'ALL_OK'),
+      status: ok ? 'OK' : (feed.stale ? 'STALE_DATA' : 'DATA_UNAVAILABLE'),
+      reason: reasons.length ? reasons.join(', ') : 'ALL_OK',
       feedHealth: feed,
       tfStatus
     };
@@ -4399,8 +4403,11 @@
   }
 
   function evaluateSignal(sym, tf) {
-    const arr = state.candles[keyOf(sym, tf)] || [];
-    if (arr.length < 40) return null;
+    // V10.4 P0: Chỉ xác nhận bằng nến ĐÃ ĐÓNG qua getClosedCandlesStrict()
+    const _rawArr = state.candles[keyOf(sym, tf)] || [];
+    const _ccRes = getClosedCandlesStrict(_rawArr, tf);
+    const arr = _ccRes.candles;
+    if (_ccRes.status !== 'OK' || arr.length < 40) return null;
     const last = arr[arr.length - 1];
     const prev = arr[arr.length - 2] || last;
     const ema20 = calcEMA(arr, 20);
@@ -4442,8 +4449,9 @@
     const prevL = Math.min(...prevSlice.map(c => c.l));
     const recentMax = Math.max(...arr.slice(-10).map(c => c.h));
     const recentMin = Math.min(...arr.slice(-10).map(c => c.l));
-    const bosBull = (structInfo.lastEvent && structInfo.lastEvent.dir === 'up') || recentMax > prevH;
-    const bosBear = (structInfo.lastEvent && structInfo.lastEvent.dir === 'dn') || recentMin < prevL;
+    // V10.4 P0: BOS chỉ xác nhận khi CLOSE vượt swing (không gộp wick sweep thành BOS)
+    const bosBull = Boolean((structInfo.lastEvent && structInfo.lastEvent.dir === 'up') || last.c > prevH);
+    const bosBear = Boolean((structInfo.lastEvent && structInfo.lastEvent.dir === 'dn') || last.c < prevL);
 
     const sweepLow = Boolean(sweepInfo.recentSsl) || arr.slice(-6).some(c => c.l < (liq.pdl || swLow) && c.c > (liq.pdl || swLow));
     const sweepHigh = Boolean(sweepInfo.recentBsl) || arr.slice(-6).some(c => c.h > (liq.pdh || swHigh) && c.c < (liq.pdh || swHigh));
@@ -4491,7 +4499,7 @@
     const liqOk = isLong ? (sweepLow || liq.below.some(x => (last.c - x.price) <= atr * 1.6)) : (sweepHigh || liq.above.some(x => (x.price - last.c) <= atr * 1.6));
     const rsiExt = isLong ? (rsi > 68) : (rsi < 32);
     const rsiSoftDelta = rsiExt ? -5 : (rsi >= 34 && rsi <= 66 ? 3 : 0);
-    const momOk = true; // V9.5: Bỏ khoá cứng RSI 68/32 — chỉ trừ điểm mềm trong Tầng B
+    const momOk = isLong ? (rsi >= 45 && rsi <= 72) : (rsi <= 55 && rsi >= 28); // V10.4 P1: Động lượng RSI thực tế
     // Xác nhận nến: ưu tiên phản ứng khung nhỏ với OB nếu có OB
     const confirmOk = matchOb ? ltfObRx.ok : (isLong ? bullConfirm : bearConfirm);
 
@@ -4538,9 +4546,20 @@
     ];
     const score = checks.filter(c => c.ok).length;
 
+    // V10.4 P0: Kiểm tra hướng hình học SL/TP bắt buộc
+    const validGeom = isLong
+      ? (Number.isFinite(sl) && Number.isFinite(entry) && Number.isFinite(tp1) && sl < entry && entry < tp1)
+      : (Number.isFinite(sl) && Number.isFinite(entry) && Number.isFinite(tp1) && tp1 < entry && entry < sl);
+    const _dataGateEval = checkV10DataGate(sym, [tf]);
     let status = 'skip', statusLbl = 'BỎ QUA';
     let reason = '';
-    if (!isSignalTfAllowed(tf)) {
+    if (!_dataGateEval.ok) {
+      status = 'skip'; statusLbl = 'DỮ LIỆU LỖI/CŨ';
+      reason = `V10.4 Data Gate chặn tín hiệu: ${_dataGateEval.status} (${_dataGateEval.reason}).`;
+    } else if (!validGeom) {
+      status = 'skip'; statusLbl = 'SAI HƯỚNG SL/TP';
+      reason = `Hình học SL/TP không hợp lệ cho ${isLong ? 'BUY (cần SL < Entry < TP)' : 'SELL (cần TP < Entry < SL)'}.`;
+    } else if (!isSignalTfAllowed(tf)) {
       status = 'skip'; statusLbl = 'KHÓA <M15';
       reason = 'Chỉ lọc & vào lệnh từ khung M15 trở lên (không vào lệnh từ M5 / khung nhỏ hơn).';
     } else if (oppositeChoch) {
@@ -4572,6 +4591,12 @@
                    : ((score >= 4 && !oppositeChoch) ? 'B' : 'C'));
     const biasMatrixV95 = evaluateMtfBiasMatrixV95(sym, mtf);
     const twoTierV95 = evaluateTwoTierScoreV95({ sym, tf, side: isLong ? 'long' : 'short', checks, ltfObRx, oppositeChoch, rr1, rr2, rsi, grade: sigGrade }, biasMatrixV95);
+    // V10.4 P0: Tier A là cổng chặn cứng — fail Tier A thì không được trả status = 'valid'
+    if (status === 'valid' && twoTierV95 && twoTierV95.tierAPass === false) {
+      status = 'wait';
+      statusLbl = 'CHỜ (TIER A)';
+      reason = `Chưa qua cổng cứng Tier A (${twoTierV95.tierAFails ? twoTierV95.tierAFails.join(', ') : 'Thiếu điều kiện bắt buộc'}) — giữ trạng thái CHỜ.`;
+    }
     return {
       sym, tf, htfKey, side, status, statusLbl, grade: sigGrade, score, totalChecks: 7, checks, reason, entryType, biasMatrixV95, twoTierV95, rsiSoftDelta,
       entry, sl, tp1, tp2, tp3, tp1Label, tp2Label, tp3Label, sideLiq, htfLow, htfHigh, fib05, rr1, rr2, rr3, atr, rsi, e20, e50,
@@ -6464,9 +6489,10 @@
         const _h1ArrFilt = state.candles[keyOf(sym, '1h')] || [];
         const _h1Ema14Filt = calcEMA(_h1ArrFilt, 14);
         const _h1Rsi14Filt = calcRSI(_h1ArrFilt, 14);
+        // V10.4 P0: Chỉ dùng nến H1 ĐÃ ĐÓNG hoàn toàn trước thời điểm M15 (chống look-ahead)
         const _getH1IdxAtFilt = (targetT) => {
           for (let _k = _h1ArrFilt.length - 1; _k >= 0; _k--) {
-            if (_h1ArrFilt[_k].t <= targetT) return _k;
+            if ((_h1ArrFilt[_k].t + 3600000) <= targetT) return _k;
           }
           return -1;
         };
@@ -6475,9 +6501,9 @@
         for (let i = 52; i < arr.length - 2; i += 1) {
           if (i - lastEntryIdx < 6) continue;
           const c = arr[i], p = arr[i - 1];
-          // Chặn giờ chết 23:00–06:59 UTC+7 (chiếm 38.3% tổng lệnh SL trong phân tích thực tế)
+          // V10.4: Chặn giờ chết 01:00–06:59 UTC+7 theo cấu hình đã chốt
           const hrUtc7 = new Date(c.t + 7 * 3600 * 1000).getUTCHours();
-          if (hrUtc7 >= 2 && hrUtc7 < 7) continue;
+          if (hrUtc7 >= 1 && hrUtc7 < 7) continue;
           const atr = atrArr[i] || (c.c * 0.004);
           const e50 = ema50[i] || c.c;
           const e50Prev = ema50[i - 8] || e50;
@@ -7445,9 +7471,9 @@
       const div = detectRsiMacdDivAt(arr, rsi, macdObj, i);
       if (!div) continue;
       const c = arr[i];
-      // V6.5 (Tối ưu Cân bằng): Chặn giờ chết 23:00–06:59 UTC+7 và lọc không đánh ngược xu hướng H4 (EMA20/50)
+      // V10.4: Chặn giờ chết 01:00–06:59 UTC+7 và lọc không đánh ngược xu hướng H4 (EMA20/50)
       const hrUtc7 = new Date(c.t + 7 * 3600 * 1000).getUTCHours();
-      if (hrUtc7 >= 2 && hrUtc7 < 7) continue;
+      if (hrUtc7 >= 1 && hrUtc7 < 7) continue;
       const isLong = div.isLong;
       const h4Bias = getH4SimpleBiasAt(c.t);
       if ((isLong && h4Bias === 'dn') || (!isLong && h4Bias === 'up')) continue;
@@ -9834,7 +9860,7 @@
         <span>AvgR: <b class="${_v81.avgR >= 0 ? 'up' : 'down'}">${_v81.avgR >= 0 ? '+' : ''}${_v81.avgR}R</b> · DD: <b class="down">-${_v81.maxDrawdownR}R</b></span>
       </div>
       <div style="display:flex;flex-wrap:wrap;gap:6px;margin:0 0 5px;padding:4px 7px;border-radius:6px;background:var(--bg-2);border:1px dashed var(--border);font-size:9px;color:var(--text-2);line-height:1.35">
-        <span><b>Kiểm toán V10.3</b></span>
+        <span><b>Kiểm toán V10.4</b></span>
         <button type="button" id="btnExportAuditJson" style="margin-left:auto;font-size:8.8px;padding:1px 6px;border-radius:4px;border:1px solid var(--border);background:var(--bg-1);color:var(--text-1);cursor:pointer">Xuất JSON kiểm toán</button>
         <span>Gốc: <b>${_audit.totalRaw}</b> · Hợp lệ: <b class="up">${_audit.validCount}</b> · Trùng: <b>${_audit.duplicateCount}</b></span>
         <span>Lỗi TS: <b class="${(_audit.missingClosedAt + _audit.unexpectedClosedAt) > 0 ? 'down' : 'up'}">${_audit.missingClosedAt + _audit.unexpectedClosedAt}</b> · Cũ&gt;24h: <b>${_audit.staleCount}</b></span>
