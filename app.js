@@ -4621,10 +4621,10 @@
     // - Nếu MTF đồng thuận rõ (≥3 khung): theo MTF
     // - Nếu MTF đang PHÂN HOÁ: ưu tiên theo cấu trúc đảo chiều CHoCH/MSS gần nhất của khung hiện tại (tránh CHoCH Giảm mà lại gợi ý LONG!)
     const swInfo = detectSidewayTargetDir(arr, arr.length - 1);
-    const side = dnCnt >= 3 ? 'short'
+    const side = (isFreshChochBear && !isFreshChochBull) ? 'short'
+               : ((isFreshChochBull && !isFreshChochBear) ? 'long'
+               : (dnCnt >= 3 ? 'short'
                : (upCnt >= 3 ? 'long'
-               : (isFreshChochBear && !isFreshChochBull ? 'short'
-               : (isFreshChochBull && !isFreshChochBear ? 'long'
                : (swInfo.isSideway && swInfo.dir !== 'flat' ? (swInfo.dir === 'up' ? 'long' : 'short')
                : (bullBias > bearBias ? 'long' : 'short')))));
     const isLong = side === 'long';
@@ -8338,6 +8338,15 @@
       const fvg = _smcPdfDetectFvgInRange(m15, obIdx, Math.min(m15.length - 1, bosIdx + 1), isLong);
       const liq = _smcPdfDetectLiquidityAndWyckoff(m15, obIdx, bosIdx, isLong, atr);
 
+      // V10.9 Audit Fix: Tìm CHoCH ngược chiều gần nhất sau bosIdx để chặn vào BUY khi đã có Bearish CHoCH (và ngược lại)
+      let oppChochAfterBos = null;
+      for (let e2 = eIdx + 1; e2 < events.length; e2++) {
+        if (events[e2].dir !== ev.dir && events[e2].type === 'choch') {
+          oppChochAfterBos = events[e2];
+          break;
+        }
+      }
+
       // Step 4: Determine which of the 3 PDF entry types triggered (pp. 76-85)
       // Wait up to 48 M15 bars (~12h) for price to retrace to OB
       const maxWaitIdx = Math.min(m15.length - 1, bosIdx + 48);
@@ -8405,6 +8414,11 @@
         // Not filled yet -> if recent, show as pending limit at OB (50% if strong confluence, else near edge)
         if (m15.length - 1 - bosIdx > 24) continue;
         // V10.0.2: Không dùng pending Rủi ro 50% (chỉ giữ mép OB Thông thường hoặc chờ Thận trọng)
+      }
+
+      // V10.9 Audit Fix: Nếu có CHoCH đảo chiều ngược hướng TRƯỚC KHI khớp lệnh (hoặc khi lệnh còn pending) -> huỷ bỏ không vào lệnh ngược CHoCH!
+      if (oppChochAfterBos) {
+        if (fillIdx < 0 || oppChochAfterBos.i <= fillIdx) continue;
       }
 
       // Step 5: SL beyond OB/protecting low-high + small ATR buffer; TP ladder (R:R)
@@ -9725,7 +9739,7 @@
       if (usedCTs.has(C.t)) continue;
       if (typeof isDeadHourUtc7 === 'function' && isDeadHourUtc7(C.t)) continue;
 
-      const isLong = side === 'long';
+      const isLong = (C.kind === 'L' || C.tag === 'HL' || C.tag === 'LL') ? true : (C.kind === 'H' || C.tag === 'LH' || C.tag === 'HH') ? false : (side === 'long');
       const leg = Math.abs(B.price - A.price);
       if (leg <= 0) continue;
       const aVal = atr15[C.idx] || (C.price * 0.002);
@@ -9743,7 +9757,7 @@
           if (e20[n1] != null && e50[n1] != null) {
             const up1 = e20[n1] > e50[n1] && sub1[n1].c >= e50[n1] * 0.9985;
             const dn1 = e20[n1] < e50[n1] && sub1[n1].c <= e50[n1] * 1.0015;
-            if ((isLong && dn1) || (!isLong && up1)) continue;
+            // V10.9: Không bỏ sóng Fib Ext đang vẽ chỉ vì EMA H1 trễ — giữ đúng chiều sóng (SELL tại LH / BUY tại HL) và gắn nhãn
           }
         }
       }
@@ -9839,7 +9853,7 @@
         if ((m15.length - 1 - confIdx) <= 32) {
           out.push({
             id, sym, tf: '15m', setup: 'fib_ext_m15', atrTf: '15m',
-            side, pattern, status: 'pending',
+            side: isLong ? 'long' : 'short', pattern, status: 'pending',
             time: eBar.t, signalTime: C.t,
             entry, sl, tp1, tp2, tp3, rr,
             grade, intradayScore: baseScore,
@@ -9876,7 +9890,7 @@
       const priceDelta = closePrice != null ? +((isLong ? closePrice - entry : entry - closePrice)).toFixed(dec) : null;
       out.push({
         id, sym, tf: '15m', setup: 'fib_ext_m15', atrTf: '15m',
-        side, pattern, status,
+        side: isLong ? 'long' : 'short', pattern, status,
         time: m15[filledIdx].t, signalTime: C.t,
         entry, sl, tp1, tp2, tp3, rr,
         grade, intradayScore: baseScore,
@@ -10293,7 +10307,7 @@
         <span>AvgR: <b class="${_v81.avgR >= 0 ? 'up' : 'down'}">${_v81.avgR >= 0 ? '+' : ''}${_v81.avgR}R</b> · DD: <b class="down">-${_v81.maxDrawdownR}R</b></span>
       </div>
       <div style="display:flex;flex-wrap:wrap;gap:6px;margin:0 0 5px;padding:4px 7px;border-radius:6px;background:var(--bg-2);border:1px dashed var(--border);font-size:9px;color:var(--text-2);line-height:1.35">
-        <span><b>Kiểm toán V10.8</b></span>
+        <span><b>Kiểm toán V10.9</b></span>
         <button type="button" id="btnExportAuditJson" style="margin-left:auto;font-size:8.8px;padding:1px 6px;border-radius:4px;border:1px solid var(--border);background:var(--bg-1);color:var(--text-1);cursor:pointer">Xuất JSON kiểm toán</button>
         <span>Gốc: <b>${_audit.totalRaw}</b> · Hợp lệ: <b class="up">${_audit.validCount}</b> · Trùng: <b>${_audit.duplicateCount}</b></span>
         <span>Lỗi TS: <b class="${(_audit.missingClosedAt + _audit.unexpectedClosedAt) > 0 ? 'down' : 'up'}">${_audit.missingClosedAt + _audit.unexpectedClosedAt}</b> · Cũ&gt;24h: <b>${_audit.staleCount}</b></span>
