@@ -597,6 +597,23 @@
       storage.set(_TD_LS_KEY, compact);
     } catch {}
   }
+  // V8.8 P0: Data Integrity (stale detection) & Unified Closed Candle Engine
+  const _TF_MS_V88 = { '1m': 60000, '3m': 180000, '5m': 300000, '15m': 900000, '30m': 1800000, '45m': 2700000, '1h': 3600000, '2h': 7200000, '4h': 14400000, '6h': 21600000, '8h': 28800000, '12h': 43200000, '1d': 86400000 };
+  function getClosedCandles(arr, tf = '15m', nowTs = Date.now()) {
+    if (!Array.isArray(arr) || !arr.length) return [];
+    const stepMs = _TF_MS_V88[tf] || 900000;
+    const closed = arr.filter(b => b && Number.isFinite(b.t) && (b.t + stepMs) <= nowTs);
+    return closed.length ? closed : (arr.length > 1 ? arr.slice(0, -1) : []);
+  }
+  function getXauFeedHealth(tf = '15m', maxAgeMs = 30 * 60000) {
+    const k = keyOf('PAXGUSDT', tf);
+    const lastOk = state.lastSuccessfulFetch?.[k] || 0;
+    const lastBarT = state.candleLastTimestamp?.[k] || 0;
+    const ageMs = lastOk ? (Date.now() - lastOk) : Infinity;
+    const stale = Boolean(state.feedStale?.[k] || !lastOk || ageMs > maxAgeMs);
+    return { stale, status: stale ? (lastOk ? 'STALE/DELAYED' : 'NO_DATA') : 'FRESH', lastSuccessfulFetch: lastOk || null, candleLastTimestamp: lastBarT || null, staleAgeSec: Number.isFinite(ageMs) ? Math.round(ageMs / 1000) : null };
+  }
+
   async function fetchTwelveDataXau(tf, limit = 500) {
     const key = (state.xauFeed?.apiKey || '').trim();
     if (!key) { state.xauFeedLastErr = 'Chưa nhập API Key'; return null; }
@@ -729,6 +746,12 @@
         state.isLive[k] = true;
         state.xauOffset = 0;
         state.xauActiveSource = provLbl;
+        if (!state.lastSuccessfulFetch) state.lastSuccessfulFetch = {};
+        if (!state.candleLastTimestamp) state.candleLastTimestamp = {};
+        if (!state.feedStale) state.feedStale = {};
+        state.lastSuccessfulFetch[k] = Date.now();
+        state.candleLastTimestamp[k] = extArr[extArr.length - 1]?.t || 0;
+        state.feedStale[k] = false;
         if (tf === '15m') {
           const syn45 = build45mFrom15m(extArr);
           if (syn45.length) {
@@ -741,8 +764,10 @@
         updateXauFeedStatus();
         return true;
       }
-      // Tuyệt đối không fallback sang PAXGUSDT hay OANDA
-      state.xauActiveSource = `${provLbl} (Chờ/Lỗi API)`;
+      // Tuyệt đối không fallback sang PAXGUSDT hay OANDA — đánh dấu STALE/DELAYED
+      if (!state.feedStale) state.feedStale = {};
+      state.feedStale[k] = true;
+      state.xauActiveSource = `${provLbl} (STALE/DELAYED)`;
       if (state.candleSource[k] !== provTag) {
         state.isLive[k] = false;
       }
@@ -2245,7 +2270,9 @@
       let slVerifyStatus = 'NOT_CHECKED';
       let ambiguousFromOhlc = false;
       if (st === 'loss' && closedAt != null && barsForVerify.length) {
-        const hitBar = barsForVerify.find(b => b && b.t <= closedAt && closedAt < b.t + 900000)
+        const _tfMsMap = { '1m': 60000, '5m': 300000, '15m': 900000, '30m': 1800000, '1h': 3600000, '4h': 14400000, '1d': 86400000 };
+        const _barWinMs = _tfMsMap[opts?.timeframe || s.tf || '15m'] || 900000;
+        const hitBar = barsForVerify.find(b => b && b.t <= closedAt && closedAt < b.t + _barWinMs)
           || barsForVerify.slice().reverse().find(b => b && Math.abs(b.t - closedAt) <= 3600000);
         if (hitBar) {
           closeBarOhlc = { t: hitBar.t, o: hitBar.o, h: hitBar.h, l: hitBar.l, c: hitBar.c };
@@ -2295,16 +2322,38 @@
       const rr2 = (riskPts > 0 && Number.isFinite(s.tp2)) ? +(Math.abs(s.tp2 - s.entry) / riskPts).toFixed(2) : null;
       const rr3 = (riskPts > 0 && Number.isFinite(s.tp3)) ? +(Math.abs(s.tp3 - s.entry) / riskPts).toFixed(2) : null;
       const costR = 0.05;
+      // V8.8 P1: Simulation Ledger (tổng tỷ trọng đóng <= 100%, realized_R khớp event fills)
+      const fills = [];
+      let remQtyPct = 100;
       let realizedR = null;
-      if (st === 'loss') realizedR = +(-(1.0 + costR)).toFixed(2);
-      else if (st === 'win') {
+      if (st === 'loss') {
+        fills.push({ ts: closedAt || updatedAt, qtyPct: 100, price: s.sl ?? null, feeR: costR, rContrib: -1.0, reason: 'SL' });
+        remQtyPct = 0;
+        realizedR = +(-(1.0 + costR)).toFixed(2);
+      } else if (st === 'win') {
         const _r1 = rr1 ?? Number(s.rr || 1.3);
         const _r2 = rr2 ?? _r1;
         const _r3 = rr3 ?? _r2;
-        if (s.hitTp3) realizedR = +(0.50 * _r1 + 0.30 * _r2 + 0.20 * _r3 - costR).toFixed(2);
-        else if (s.hitTp2) realizedR = +(0.50 * _r1 + 0.30 * _r2 - costR).toFixed(2);
-        else realizedR = +(0.50 * _r1 - costR).toFixed(2);
-      } else if (st === 'be') realizedR = +(-costR).toFixed(2);
+        fills.push({ ts: closedAt || updatedAt, qtyPct: 50, price: s.tp1 ?? null, feeR: costR * 0.5, rContrib: +(0.50 * _r1).toFixed(3), reason: 'TP1_50%' });
+        remQtyPct -= 50;
+        if (s.hitTp2 || s.hitTp3) {
+          fills.push({ ts: closedAt || updatedAt, qtyPct: 30, price: s.tp2 ?? null, feeR: costR * 0.3, rContrib: +(0.30 * _r2).toFixed(3), reason: 'TP2_30%' });
+          remQtyPct -= 30;
+        }
+        if (s.hitTp3) {
+          fills.push({ ts: closedAt || updatedAt, qtyPct: 20, price: s.tp3 ?? null, feeR: costR * 0.2, rContrib: +(0.20 * _r3).toFixed(3), reason: 'TP3_20%' });
+          remQtyPct -= 20;
+        } else if (remQtyPct > 0) {
+          fills.push({ ts: closedAt || updatedAt, qtyPct: remQtyPct, price: s.entry ?? null, feeR: costR * (remQtyPct / 100), rContrib: 0, reason: 'BE_REST' });
+          remQtyPct = 0;
+        }
+        const totalFee = fills.reduce((a, f) => a + f.feeR, 0);
+        realizedR = +(fills.reduce((a, f) => a + f.rContrib, 0) - totalFee).toFixed(2);
+      } else if (st === 'be') {
+        fills.push({ ts: closedAt || updatedAt, qtyPct: 100, price: s.entry ?? null, feeR: costR, rContrib: 0, reason: 'BE' });
+        remQtyPct = 0;
+        realizedR = +(-costR).toFixed(2);
+      }
 
       // V8.3: SL Audit (khoảng cách giá & lý do cấu trúc)
       const slDistPts = riskPts > 0 ? +riskPts.toFixed(sym === 'BTCUSDT' ? 1 : 2) : null;
@@ -2331,6 +2380,8 @@
       s.data_source = dataSource;
       s.planned_RR = { rr1, rr2, rr3 };
       s.realized_R = realizedR;
+      s.sim_fills = fills;
+      s.remaining_qty_pct = remQtyPct;
       s.sl_dist_pts = slDistPts;
       s.sl_audit = slWarn;
       s.sl_source = slSource;
@@ -2382,7 +2433,15 @@
     let invalidObBlockedCount = 0;
 
     for (const s of list) {
-      const wid = s.waveId || 'W000';
+      // V8.8 P1: Không fallback waveId thành W000 (tránh gom nhầm tín hiệu không liên quan)
+      if (!s.waveId || s.waveId === 'W000') {
+        s.reentryStatus = 'NO_WAVE_ID';
+        s.v84Allowed = false;
+        s.v84Note = 'NO_WAVE_ID — không xác định được sóng';
+        invalidObBlockedCount++;
+        continue;
+      }
+      const wid = s.waveId;
       const dir = s.side === 'long' ? 'BULLISH' : 'BEARISH';
       const b = getBucket(wid, dir);
       const obId = s.obId || `${wid}_${dir}_${Math.round((s.entry || 0) / (sym === 'BTCUSDT' ? 250 : 5))}`;
@@ -2470,8 +2529,8 @@
         continue;
       }
 
-      // Re-entry Step 4: Rejection + MSS confirmation (if explicitly marked false, block)
-      if (s.hasRejectionMss === false) {
+      // V8.8 P1: Step 4 bắt buộc hasRejectionMss === true (chặn cả false, null, undefined)
+      if (s.hasRejectionMss !== true) {
         s.reentryStatus = 'no_mss_blocked';
         s.v84Allowed = false;
         s.v84Note = 'Chạm OB nhưng thiếu rejection + MSS';
@@ -7705,7 +7764,7 @@
         <span>AvgR: <b class="${_v81.avgR >= 0 ? 'up' : 'down'}">${_v81.avgR >= 0 ? '+' : ''}${_v81.avgR}R</b> · DD: <b class="down">-${_v81.maxDrawdownR}R</b></span>
       </div>
       <div style="display:flex;flex-wrap:wrap;gap:6px;margin:0 0 5px;padding:4px 7px;border-radius:6px;background:var(--bg-2);border:1px dashed var(--border);font-size:9px;color:var(--text-2);line-height:1.35">
-        <span><b>Kiểm toán V8.7</b></span>
+        <span><b>Kiểm toán V8.8</b></span>
         <button type="button" id="btnExportAuditJson" style="margin-left:auto;font-size:8.8px;padding:1px 6px;border-radius:4px;border:1px solid var(--border);background:var(--bg-1);color:var(--text-1);cursor:pointer">Xuất JSON kiểm toán</button>
         <span>Gốc: <b>${_audit.totalRaw}</b> · Hợp lệ: <b class="up">${_audit.validCount}</b> · Trùng: <b>${_audit.duplicateCount}</b></span>
         <span>Lỗi TS: <b class="${(_audit.missingClosedAt + _audit.unexpectedClosedAt) > 0 ? 'down' : 'up'}">${_audit.missingClosedAt + _audit.unexpectedClosedAt}</b> · Cũ&gt;24h: <b>${_audit.staleCount}</b></span>
@@ -7734,7 +7793,7 @@
               created_at: x.created_at, pending_at: x.pending_at, filled_at: x.filled_at,
               closed_at: x.closed_at, closePrice: x.closePrice, closeReason: x.closeReason,
               close_bar_ohlc: x.close_bar_ohlc, loss_cause: x.loss_cause,
-              reentryStatus: x.reentryStatus, v84Allowed: x.v84Allowed, audit_log: x.audit_log
+              reentryStatus: x.reentryStatus, v84Allowed: x.v84Allowed, sim_fills: x.sim_fills, audit_log: x.audit_log
             }))
           };
           const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
@@ -7782,7 +7841,7 @@
       </div>`;
       return `<div class="sh-row ${s.status}">
         <div class="sh-top">
-          <b>${symMeta(s.sym).label} · ${TF_LBL[s.tf]} <span class="${s.side === 'long' ? 'up' : 'down'}">${s.side === 'long' ? 'BUY' : 'SELL'}</span>${s.grade ? `<span class="grade-badge ${s.grade === 'A+' ? 'ap' : (s.grade === 'A' ? 'a' : 'b')}">${s.grade}</span>` : ''}${s.waveId ? `<span class="sess-tag" style="background:#eff6ff;color:#1d4ed8;border:1px solid #bfdbfe">${s.waveId}</span>` : ''}${s.duplicateStatus === 'independent_setup' ? `<span class="sess-tag" style="background:#ecfdf5;color:#047857;border:1px solid #a7f3d0">Độc lập</span>` : (s.duplicateStatus === 'same_wave' ? `<span class="sess-tag" style="background:#fffbeb;color:#b45309;border:1px solid #fde68a">Cùng sóng</span>` : (s.duplicateStatus === 'same_setup' ? `<span class="sess-tag" style="background:#f1f5f9;color:#475569;border:1px solid #cbd5e1">Trùng setup</span>` : (s.duplicateStatus === 'duplicate_of' ? `<span class="sess-tag" style="background:#fef2f2;color:#b91c1c;border:1px solid #fecaca">Trùng</span>` : '')))}${s.srcSetupLbl ? `<span class="sess-tag">${s.srcSetupLbl}</span>` : ''}${s.ictTag ? `<span class="ict-tag">${s.ictTag}</span>` : ''}${s.intradayScore ? `<span class="id-score-tag">XS ${s.intradayScore}%</span>` : ''}${s.session ? `<span class="sess-tag">${s.session}</span>` : ''}</b>
+          <b>${symMeta(s.sym).label} · ${TF_LBL[s.tf]} <span class="${s.side === 'long' ? 'up' : 'down'}">${s.side === 'long' ? 'BUY' : 'SELL'}</span>${s.grade ? `<span class="grade-badge ${s.grade === 'A+' ? 'ap' : (s.grade === 'A' ? 'a' : 'b')}">${s.grade}</span>` : ''}${s.waveId ? `<span class="sess-tag" style="background:#eff6ff;color:#1d4ed8;border:1px solid #bfdbfe">${s.waveId}</span>` : ''}${s.duplicateStatus === 'independent_setup' ? `<span class="sess-tag" style="background:#ecfdf5;color:#047857;border:1px solid #a7f3d0">Độc lập</span>` : (s.duplicateStatus === 'same_wave' ? `<span class="sess-tag" style="background:#fffbeb;color:#b45309;border:1px solid #fde68a">Cùng sóng</span>` : (s.duplicateStatus === 'same_setup' ? `<span class="sess-tag" style="background:#f1f5f9;color:#475569;border:1px solid #cbd5e1">Trùng setup</span>` : (s.duplicateStatus === 'duplicate_of' ? `<span class="sess-tag" style="background:#fef2f2;color:#b91c1c;border:1px solid #fecaca">Trùng</span>` : '')))}${s.srcSetupLbl ? `<span class="sess-tag">${s.srcSetupLbl}</span>` : ''}${s.ictTag ? `<span class="ict-tag">${s.ictTag}</span>` : ''}${s.intradayScore ? `<span class="id-score-tag">Hội tụ ${s.intradayScore}đ</span>` : ''}${s.session ? `<span class="sess-tag">${s.session}</span>` : ''}</b>
           <span class="sh-res ${s.status}">${resLbl}</span>
         </div>
         <div class="sh-meta">
@@ -10065,8 +10124,11 @@
   function updateXauFeedStatus() {
     const el = $('#xauFeedStatus');
     if (el) {
+      const _hl = getXauFeedHealth(state.tf || '15m');
+      const _ageTxt = _hl.staleAgeSec != null ? ` · Tuổi cache: ${_hl.staleAgeSec}s` : '';
+      const _stTag = _hl.stale && _hl.lastSuccessfulFetch ? ' [STALE]' : '';
       const errNote = state.xauFeedLastErr ? ` · Lỗi API: ${state.xauFeedLastErr}` : '';
-      el.textContent = `Đang dùng: ${state.xauActiveSource || 'Twelve Data XAU/USD'}${errNote}`;
+      el.textContent = `Đang dùng: ${state.xauActiveSource || 'Twelve Data XAU/USD'}${_stTag}${_ageTxt}${errNote}`;
     }
   }
 
