@@ -3475,7 +3475,8 @@
         // Đóng cuối ngày cho Intraday sau ~32 nến M15 (8 giờ)
         if (j - i >= 32) {
           const rMtm = side === 'long' ? (m15All[j].c - plan.entry) / Math.max(1e-6, plan.slDist) : (plan.entry - m15All[j].c) / Math.max(1e-6, plan.slDist);
-          outcome = rMtm >= 0 ? 'win' : 'loss';
+          const netMtm = +(rMtm - costR).toFixed(2);
+          outcome = netMtm >= 0 ? 'win' : 'loss';
           exitBar = m15All[j];
           exitIdx = j;
           signals.push({
@@ -3483,9 +3484,12 @@
             strategy: 'intraday_h1_m15',
             sym, tf: '15m', side, status: outcome,
             entry: +plan.entry.toFixed(2), sl: +plan.sl.toFixed(2), tp1: +plan.tp1.toFixed(2), tp2: +plan.tp2.toFixed(2),
-            rr: plan.rr2, time: closeTs, closeTime: m15All[j].t + 900000,
+            rr: plan.rr1, time: closeTs, closeTime: m15All[j].t + 900000,
             session: ev.session, poiId: plan.poiId, ambiguous: false, closeReason: 'EOD_8H',
-            realized_R: +(rMtm - costR).toFixed(2),
+            ictTag: 'H4-H1-M15', srcSetupLbl: 'Intraday',
+            entryTrigger: `H4 ${ev.h4Dir.toUpperCase()} · H1 ${ev.h1Pos <= 0.5 ? 'Discount' : 'Premium'} · M15 Retest (${plan.poiId})`,
+            source: sym === 'BTCUSDT' ? 'Binance' : 'Twelve Data XAU/USD',
+            realized_R: netMtm,
           });
           dayStats[dayKey].count += 1;
           dayStats[dayKey].r += (rMtm - costR);
@@ -3504,7 +3508,7 @@
           sym, tf: '15m', side, status: outcome,
           entry: +plan.entry.toFixed(2), sl: +plan.sl.toFixed(2), tp1: +plan.tp1.toFixed(2), tp2: +plan.tp2.toFixed(2),
           rr: plan.rr1, time: closeTs, closeTime: exitBar.t + 900000,
-          session: ev.session, poiId: plan.poiId, ambiguous, closeReason: ambiguous ? 'AMBIGUOUS_BAR_AS_SL' : (outcome === 'win' ? 'TP1' : 'SL'),
+          session: ev.session, poiId: plan.poiId, ambiguous, closeReason: ambiguous ? 'AMBIGUOUS_BAR_AS_SL' : (outcome === 'win' ? 'TP1' : 'SL'), ictTag: 'H4-H1-M15', srcSetupLbl: 'Intraday', entryTrigger: `H4 ${ev.h4Dir.toUpperCase()} · H1 ${ev.h1Pos <= 0.5 ? 'Discount' : 'Premium'} · M15 Retest (${plan.poiId})`, source: sym === 'BTCUSDT' ? 'Binance' : 'Twelve Data XAU/USD',
           realized_R: netR,
         });
         dayStats[dayKey].count += 1;
@@ -3517,7 +3521,7 @@
           sym, tf: '15m', side, status: 'open',
           entry: +plan.entry.toFixed(2), sl: +plan.sl.toFixed(2), tp1: +plan.tp1.toFixed(2), tp2: +plan.tp2.toFixed(2),
           rr: plan.rr1, time: closeTs, closeTime: null,
-          session: ev.session, poiId: plan.poiId, ambiguous: false, closeReason: '',
+          session: ev.session, poiId: plan.poiId, ambiguous: false, closeReason: 'Đang mở', ictTag: 'H4-H1-M15', srcSetupLbl: 'Intraday', entryTrigger: `H4 ${ev.h4Dir.toUpperCase()} · H1 ${ev.h1Pos <= 0.5 ? 'Discount' : 'Premium'} · M15 Retest (${plan.poiId})`, source: sym === 'BTCUSDT' ? 'Binance' : 'Twelve Data XAU/USD',
           realized_R: null,
         });
       }
@@ -5421,7 +5425,16 @@
 
     if (isIntraday) {
       const iv = evaluateIntradayH1M15(state.sym);
-      if (!iv || !badge || !sumBox || !mxBox) return;
+      if (!badge || !sumBox || !mxBox) return;
+      if (titleEl) titleEl.textContent = 'Intraday H1/M15 (H4 Bias → H1 POI → M15)';
+      if (!iv) {
+        badge.className = 'acc-pill low';
+        badge.textContent = 'THIẾU NẾN';
+        sumBox.innerHTML = `<div style="font-size:12px;color:var(--muted);padding:6px 0">Chưa đủ nến đã đóng H1/M15 từ Twelve Data (cần ≥25 nến mỗi khung). Vui lòng chờ tải dữ liệu hoặc kiểm tra khung thời gian.</div>`;
+        mxBox.innerHTML = '';
+        if (stBox) stBox.innerHTML = '';
+        return;
+      }
       if (titleEl) titleEl.textContent = 'Intraday H1/M15 (H4 Bias → H1 POI → M15)';
       const viewSide = state.entryFilterSide === 'auto' ? iv.bestSide : state.entryFilterSide;
       const isBuy = viewSide === 'long';
@@ -8120,9 +8133,11 @@
     // Compute Winrate individually for each symbol tab
     $$('.sh-setup-btn').forEach(b => b.classList.toggle('active', b.dataset.shsetup === state.shSetup));
     const calcWr = (symId) => {
-      const raw = state.shSetup === 'intraday'
-        ? buildIntradaySignalsForSym(symId, 100)
-        : (state.shSetup === 'h1_div' ? buildH1DivSignalsForSym(symId, 100) : (state.shSetup === 'smc_m15' ? buildSmcM15SignalsForSym(symId, 100) : (state.shSetup === 'fib_ext' ? buildFibExtSignalsForSym(symId, 100) : buildRecentSignalHistoryForSym(symId, 100, state.shSetup))));
+      const raw = state.shSetup === 'intraday_h1_m15'
+        ? buildIntradayH1M15Signals(symId, { lookbackBars: 450 }).signals
+        : (state.shSetup === 'intraday'
+          ? buildIntradaySignalsForSym(symId, 100)
+          : (state.shSetup === 'h1_div' ? buildH1DivSignalsForSym(symId, 100) : (state.shSetup === 'smc_m15' ? buildSmcM15SignalsForSym(symId, 100) : (state.shSetup === 'fib_ext' ? buildFibExtSignalsForSym(symId, 100) : buildRecentSignalHistoryForSym(symId, 100, state.shSetup)))));
       const list = raw.filter(x => isSignalPriceSane(x));
       const w = list.filter(x => x.status === 'win').length;
       const l = list.filter(x => x.status === 'loss').length;
@@ -8218,7 +8233,7 @@
         <span>AvgR: <b class="${_v81.avgR >= 0 ? 'up' : 'down'}">${_v81.avgR >= 0 ? '+' : ''}${_v81.avgR}R</b> · DD: <b class="down">-${_v81.maxDrawdownR}R</b></span>
       </div>
       <div style="display:flex;flex-wrap:wrap;gap:6px;margin:0 0 5px;padding:4px 7px;border-radius:6px;background:var(--bg-2);border:1px dashed var(--border);font-size:9px;color:var(--text-2);line-height:1.35">
-        <span><b>Kiểm toán V9.0</b></span>
+        <span><b>Kiểm toán V9.1</b></span>
         <button type="button" id="btnExportAuditJson" style="margin-left:auto;font-size:8.8px;padding:1px 6px;border-radius:4px;border:1px solid var(--border);background:var(--bg-1);color:var(--text-1);cursor:pointer">Xuất JSON kiểm toán</button>
         <span>Gốc: <b>${_audit.totalRaw}</b> · Hợp lệ: <b class="up">${_audit.validCount}</b> · Trùng: <b>${_audit.duplicateCount}</b></span>
         <span>Lỗi TS: <b class="${(_audit.missingClosedAt + _audit.unexpectedClosedAt) > 0 ? 'down' : 'up'}">${_audit.missingClosedAt + _audit.unexpectedClosedAt}</b> · Cũ&gt;24h: <b>${_audit.staleCount}</b></span>
