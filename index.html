@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-<title>XAUUSD SMC PRO V9.4 — FVG H1 · SMC M15 · Telegram 24/7</title>
+<title>XAUUSD SMC PRO V9.6 — FVG H1/M15 Audit · Telegram 24/7</title>
 <link rel="stylesheet" href="style.css?v=94" />
 </head>
 <body>
@@ -12,7 +12,7 @@
   <header class="topbar">
     <div class="brand">
       <div class="brand-badge">XP</div>
-      <span>XAUUSD SMC PRO</span><span style="font-size:9.5px;font-weight:700;color:var(--gold);background:var(--gold-soft);padding:1px 5px;border-radius:4px">V9.4</span>
+      <span>XAUUSD SMC PRO</span><span style="font-size:9.5px;font-weight:700;color:var(--gold);background:var(--gold-soft);padding:1px 5px;border-radius:4px">V9.6</span>
     </div>
     <div class="sep"></div>
 
@@ -241,6 +241,13 @@
       <section class="side-pane active" id="pane-signals">
         <button class="btn-primary btn-scan-all" style="width:100%;margin-bottom:8px" data-scan-all>🔄 Quét toàn bộ dữ liệu</button>
         <div id="activeSignalCard"></div>
+        <div class="card" id="noTradePanelCard">
+          <div class="card-hd">
+            <span>🛡️ Ma trận H4×H1 &amp; Giải thích NO TRADE</span>
+            <span id="ntBadge" class="acc-pill mid" style="font-size:9px">Đang tính…</span>
+          </div>
+          <div id="noTradePanelBody"></div>
+        </div>
                 <div class="card" id="aeKeyLevelsCard">
           <div class="card-hd">
             <span>🧭 Phụ trợ SMC: Vùng Phản Ứng (Key Levels)</span>
@@ -567,7 +574,7 @@
         (3) Giá hồi về vùng FVG còn mở hoặc OB/OTE 0.618–0.786;
         (4) Có quét thanh khoản (sweep) hoặc tiến gần EQH/EQL/PDH/PDL;
         (5) Động lượng RSI14 không quá mua/bán ngược hướng;
-        (6) Bộ lọc chống FOMO: chặn cứng MUA khi RSI &gt; 68 / BÁN khi RSI &lt; 32, bắt buộc có vùng FVG/OB/OTE hoặc Sweep + nến xác nhận; TP1 đặt tại vùng thanh khoản <b>BSL / SSL gần nhất</b> của khung thời gian, TP2 tại vùng <b>BSL / SSL kế tiếp</b>. <em>Lưu ý: Ưu tiên vào khi có <b>OB mới + MSS</b>, TP hướng tới vùng <b>Structural Pivot gãy</b> (lot 0.005: TP XAU $15 / BTC $10).</em>
+        (6) Bộ lọc chống FOMO: RSI &gt; 68 / &lt; 32 chỉ trừ điểm mềm (không khoá cứng), bắt buộc có vùng FVG/OB/OTE hoặc Sweep + nến xác nhận; TP1 đặt tại vùng thanh khoản <b>BSL / SSL gần nhất</b> của khung thời gian, TP2 tại vùng <b>BSL / SSL kế tiếp</b>. <em>Lưu ý: Ưu tiên vào khi có <b>OB mới + MSS</b>, TP hướng tới vùng <b>Structural Pivot gãy</b> (lot 0.005: TP XAU $15 / BTC $10).</em>
       </p>
     </div>
   </div>
@@ -675,6 +682,6 @@
 
 <div id="toast"></div>
 
-<script src="app.js?v=145"></script>
+<script src="app.js?v=147"></script>
 </body>
 </html>

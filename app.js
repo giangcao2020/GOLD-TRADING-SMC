@@ -3987,6 +3987,138 @@
     return { sl, slDist, tp1, tp2, tp3, rr1, rr2, rr3, tp1Label, tp2Label, tp3Label, sideLiq, fib05: htfFib05 ?? curFib05, tightRange };
   }
 
+
+  // V9.5: Ma trận quyết định đa khung H4 × H1 & Chấm điểm 2 tầng (Tầng A lọc cứng + Tầng B thang 100)
+  function evaluateMtfBiasMatrixV95(sym, mtfObj = null) {
+    const mtf = mtfObj || getMtfBias(sym);
+    const h4 = mtf['4h'] || 'flat';
+    const h1 = mtf['1h'] || 'flat';
+    const lbl = (b) => b === 'up' ? 'Tăng ↑' : (b === 'dn' ? 'Giảm ↓' : 'Sideway →');
+    let action = 'no_trade', aligned = false, title = 'CHỜ / NO TRADE', note = '';
+    if (h4 === 'up' && h1 === 'up') {
+      action = 'buy_ok'; aligned = true; title = 'ĐỒNG THUẬN TĂNG';
+      note = 'Ưu tiên tìm BUY tại POI; chờ trigger M15/H1 đóng nến xác nhận.';
+    } else if (h4 === 'dn' && h1 === 'dn') {
+      action = 'sell_ok'; aligned = true; title = 'ĐỒNG THUẬN GIẢM';
+      note = 'Ưu tiên tìm SELL tại POI; chờ trigger M15/H1 đóng nến xác nhận.';
+    } else if (h4 === 'up' && h1 === 'dn') {
+      action = 'wait_pullback'; aligned = false; title = 'H1 ĐANG HỒI GIẢM';
+      note = 'H4 Tăng nhưng H1 Giảm: chờ hồi kết thúc, tránh BUY đuổi.';
+    } else if (h4 === 'dn' && h1 === 'up') {
+      action = 'wait_pullback'; aligned = false; title = 'H1 ĐANG HỒI TĂNG';
+      note = 'H4 Giảm nhưng H1 Tăng: tránh SELL sớm, theo dõi vùng cung/OB H4.';
+    } else {
+      action = 'no_trade'; aligned = false; title = 'H4 SIDEWAY / KHÔNG RÕ';
+      note = 'Giảm tần suất, chờ cấu trúc rõ hơn hoặc NO TRADE.';
+    }
+    return { h4, h1, h4Lbl: lbl(h4), h1Lbl: lbl(h1), action, aligned, title, note };
+  }
+
+  function evaluateTwoTierScoreV95(sig, matrix) {
+    const isLong = sig.side === 'long';
+    const checks = Array.isArray(sig.checks) ? sig.checks : [];
+    const h4Match = isLong ? matrix.h4 === 'up' : matrix.h4 === 'dn';
+    const h1Match = isLong ? matrix.h1 === 'up' : matrix.h1 === 'dn';
+    const obBroken = Boolean(sig.ltfObRx && sig.ltfObRx.obBroken);
+    const zoneOk = Boolean(checks[2]?.ok);
+    const structOk = Boolean(checks[1]?.ok);
+    const liqOk = Boolean(checks[3]?.ok);
+    const confirmOk = Boolean(checks[5]?.ok);
+    const rrOk = (Number(sig.rr1) >= 1.5) || (Number(sig.rr2) >= 1.5);
+    const tfAllowed = isSignalTfAllowed(sig.tf || state.tf);
+
+    // Tầng A: Điều kiện lọc cứng (Hard Filters) — bỏ khoá cứng RSI > 68 / < 32
+    const tierA = [
+      { label: 'Khung vào lệnh ≥ M15', ok: tfAllowed, detail: TF_LBL[sig.tf || state.tf] || sig.tf },
+      { label: 'Ma trận H4 × H1', ok: matrix.aligned && ((isLong && matrix.action === 'buy_ok') || (!isLong && matrix.action === 'sell_ok')), detail: `H4 ${matrix.h4Lbl} · H1 ${matrix.h1Lbl}` },
+      { label: 'POI / OB / FVG còn hiệu lực', ok: zoneOk && !obBroken, detail: obBroken ? 'OB đã gãy (close xuyên)' : (zoneOk ? 'Còn hiệu lực' : 'Chưa vào vùng POI') },
+      { label: 'Cấu trúc đóng nến (BOS/CHoCH/MSS)', ok: structOk && !sig.oppositeChoch, detail: sig.oppositeChoch ? 'Ngược CHoCH gần nhất' : (structOk ? 'Đã xác nhận đóng nến' : 'Chưa có trigger đóng nến') },
+      { label: 'RR ≥ 1:1.5', ok: rrOk, detail: `TP1 ${Number(sig.rr1 || 0).toFixed(2)}R · TP2 ${Number(sig.rr2 || 0).toFixed(2)}R` },
+    ];
+    const failedA = tierA.filter(x => !x.ok);
+    const tierAPass = failedA.length === 0;
+
+    // Tầng B: Điểm chất lượng thang 100 (+ điều chỉnh mềm RSI, không khoá cứng)
+    const hrUtc7 = new Date(Date.now() + 7 * 3600 * 1000).getUTCHours();
+    const inLondonOrNy = (hrUtc7 >= 14 && hrUtc7 <= 23) || (hrUtc7 >= 0 && hrUtc7 <= 2);
+    const rsiVal = Number(sig.rsi);
+    const rsiExt = Number.isFinite(rsiVal) && (isLong ? rsiVal > 68 : rsiVal < 32);
+    const rsiSoftDelta = !Number.isFinite(rsiVal) ? 0 : (rsiExt ? -5 : (rsiVal >= 34 && rsiVal <= 66 ? 3 : 0));
+
+    const ptsH4 = h4Match ? 20 : (matrix.h4 === 'flat' ? 5 : 0);
+    const ptsH1 = h1Match ? 20 : (matrix.h1 === 'flat' ? 8 : 0);
+    const ptsPoi = (zoneOk && !obBroken) ? 15 : 0;
+    const ptsLiq = liqOk ? 15 : 0;
+    const ptsTrigger = (structOk && confirmOk) ? 15 : (structOk || confirmOk ? 8 : 0);
+    const ptsDisp = confirmOk ? 10 : (sig.grade === 'A+' ? 8 : 4);
+    const ptsSess = inLondonOrNy ? 5 : 2;
+    const rawTotal = ptsH4 + ptsH1 + ptsPoi + ptsLiq + ptsTrigger + ptsDisp + ptsSess + rsiSoftDelta;
+    const score100 = Math.max(0, Math.min(100, rawTotal));
+
+    let tierGrade = 'NO TRADE', tierTone = 'low', verdict = 'CHỜ';
+    if (tierAPass && score100 >= 85) { tierGrade = 'A'; tierTone = 'high'; verdict = 'ĐỦ ĐIỀU KIỆN'; }
+    else if (tierAPass && score100 >= 75) { tierGrade = 'B'; tierTone = 'mid'; verdict = 'ĐỦ ĐIỀU KIỆN (B)'; }
+    else if (!tierAPass) { tierGrade = 'NO TRADE'; tierTone = 'low'; verdict = 'CHỜ / NO TRADE'; }
+    else { tierGrade = '<75'; tierTone = 'low'; verdict = 'CHỜ (<75đ)'; }
+
+    return {
+      tierA, failedA, tierAPass, score100, tierGrade, tierTone, verdict,
+      rsiSoftDelta, rsiExt,
+      breakdown: [
+        { k: 'H4 Bias', v: ptsH4, m: 20 },
+        { k: 'H1 Struct', v: ptsH1, m: 20 },
+        { k: 'POI', v: ptsPoi, m: 15 },
+        { k: 'Sweep/TK', v: ptsLiq, m: 15 },
+        { k: 'Trigger', v: ptsTrigger, m: 15 },
+        { k: 'Disp', v: ptsDisp, m: 10 },
+        { k: 'Phiên', v: ptsSess, m: 5 },
+      ]
+    };
+  }
+
+  function renderNoTradeReasonPanelV95(sig) {
+    const body = $('#noTradePanelBody');
+    const badge = $('#ntBadge');
+    if (!body || !badge) return;
+    if (!sig) {
+      badge.className = 'acc-pill mid';
+      badge.textContent = 'Đang tải…';
+      body.innerHTML = `<div style="font-size:10.5px;color:var(--text-3)">Chưa đủ dữ liệu nến để đánh giá.</div>`;
+      return;
+    }
+    const matrix = sig.biasMatrixV95 || evaluateMtfBiasMatrixV95(sig.sym);
+    const t2 = sig.twoTierV95 || evaluateTwoTierScoreV95(sig, matrix);
+    badge.className = `acc-pill ${t2.tierTone}`;
+    badge.textContent = `${t2.verdict} · ${t2.score100}/100 (${t2.tierGrade})`;
+
+    const matColor = matrix.aligned ? 'var(--up)' : (matrix.action === 'no_trade' ? 'var(--down)' : 'var(--gold)');
+    const reasonsTxt = t2.failedA.length
+      ? `Chưa đạt: <b>${t2.failedA.map(x => x.label).join(' · ')}</b>`
+      : (t2.score100 < 75 ? `Đủ lọc cứng nhưng điểm Tầng B (${t2.score100}) &lt; 75 — chờ thêm xác nhận.` : 'Đủ điều kiện Tầng A &amp; Tầng B.');
+
+    body.innerHTML = `
+      <div style="padding:6px 8px;border-radius:6px;background:var(--bg-2);border:1px solid ${matColor};margin-bottom:6px;font-size:10.5px;line-height:1.4">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:2px">
+          <b>Ma trận H4×H1: ${matrix.title}</b>
+          <span style="font-size:9.5px;color:var(--text-2)">H4 <b>${matrix.h4Lbl}</b> · H1 <b>${matrix.h1Lbl}</b></span>
+        </div>
+        <div style="color:var(--text-2);font-size:10px">${matrix.note}</div>
+      </div>
+      <div style="font-size:10px;margin-bottom:4px;font-weight:700;color:var(--text-2)">Tầng A — Lọc cứng (bỏ khoá cứng RSI):</div>
+      <div style="display:flex;flex-direction:column;gap:3px;margin-bottom:6px">
+        ${t2.tierA.map(c => `<div style="display:flex;justify-content:space-between;align-items:center;font-size:10px;padding:3px 6px;border-radius:4px;background:var(--bg-2)">
+          <span>${c.ok ? '<b class="up">✓</b>' : '<b class="down">✕</b>'} ${c.label}</span>
+          <span style="color:${c.ok ? 'var(--up-t)' : 'var(--down-t)'};font-weight:600;font-size:9.5px">${c.detail}</span>
+        </div>`).join('')}
+      </div>
+      <div style="font-size:9.8px;color:var(--text-2);margin-bottom:5px;padding:4px 6px;border-radius:4px;background:var(--bg-2);border-left:2px solid ${t2.tierAPass && t2.score100 >= 75 ? 'var(--up)' : 'var(--gold)'}">${reasonsTxt}</div>
+      <div style="font-size:10px;margin-bottom:3px;font-weight:700;color:var(--text-2)">Tầng B — Điểm chất lượng (${t2.score100}/100 · RSI mềm ${t2.rsiSoftDelta >= 0 ? '+' : ''}${t2.rsiSoftDelta}đ):</div>
+      <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:3px;font-size:9.2px;color:var(--text-3)">
+        ${t2.breakdown.map(b => `<div style="padding:2px 4px;border-radius:4px;background:var(--bg-2);text-align:center">${b.k}: <b style="color:var(--text)">${b.v}/${b.m}</b></div>`).join('')}
+      </div>
+    `;
+  }
+
   function evaluateSignal(sym, tf) {
     const arr = state.candles[keyOf(sym, tf)] || [];
     if (arr.length < 40) return null;
@@ -4079,7 +4211,8 @@
     const zoneOk = Boolean(zoneRef) || inOte;
     const liqOk = isLong ? (sweepLow || liq.below.some(x => (last.c - x.price) <= atr * 1.6)) : (sweepHigh || liq.above.some(x => (x.price - last.c) <= atr * 1.6));
     const rsiExt = isLong ? (rsi > 68) : (rsi < 32);
-    const momOk = isLong ? (rsi >= 34 && rsi <= 66) : (rsi <= 66 && rsi >= 34);
+    const rsiSoftDelta = rsiExt ? -5 : (rsi >= 34 && rsi <= 66 ? 3 : 0);
+    const momOk = true; // V9.5: Bỏ khoá cứng RSI 68/32 — chỉ trừ điểm mềm trong Tầng B
     // Xác nhận nến: ưu tiên phản ứng khung nhỏ với OB nếu có OB
     const confirmOk = matchOb ? ltfObRx.ok : (isLong ? bullConfirm : bearConfirm);
 
@@ -4120,7 +4253,7 @@
       { label: '2. Cấu trúc BOS / CHoCH / MSS', ok: structOk, detail: structInfo.lastEvent ? `${structInfo.lastEvent.tag} ${structInfo.lastEvent.dir === 'up' ? 'Tăng ↑' : 'Giảm ↓'}` : (isLong ? (bosBull ? 'BOS Tăng' : 'Chưa phá đỉnh') : (bosBear ? 'BOS Giảm' : 'Chưa phá đáy')) },
       { label: '3. Vùng OB / FVG / OTE', ok: zoneOk, detail: zoneRef ? zoneRef.name : (inOte ? 'Đang trong OTE' : 'Giá chưa hồi vùng') },
       { label: '4. Thanh khoản (Sweep / EQH-L)', ok: liqOk, detail: (isLong ? sweepLow : sweepHigh) ? 'Đã quét SL' : (liqOk ? 'Sát vùng TK' : 'Chưa quét') },
-      { label: '5. Động lượng RSI14 an toàn', ok: momOk, detail: rsiExt ? `RSI ${rsi.toFixed(1)} (QUÁ MỨC)` : `RSI ${rsi.toFixed(1)}` },
+      { label: '5. Động lượng RSI14 (mềm)', ok: momOk, detail: rsiExt ? `RSI ${rsi.toFixed(1)} (${rsiSoftDelta}đ mềm)` : `RSI ${rsi.toFixed(1)} (+${rsiSoftDelta}đ)` },
       { label: '6. Khung nhỏ phản ứng OB / Xác nhận', ok: confirmOk, detail: matchOb ? ltfObRx.detail : (confirmOk ? 'Có nến xác nhận đóng cửa' : 'Chưa có nến xác nhận') },
       { label: '7. Risk/Reward (TP2 ≥ 1.5R / TP3 ≥ 2R)', ok: rrOk7, detail: `TP1 ${rr1.toFixed(1)}R · TP2 ${rr2.toFixed(1)}R · TP3 ${rr3.toFixed(1)}R` }
     ];
@@ -4134,11 +4267,6 @@
     } else if (oppositeChoch) {
       status = 'wait'; statusLbl = 'CHỜ (NGƯỢC CHoCH)';
       reason = `Cảnh báo SMC: Khung ${TF_LBL[tf] || tf} vừa có ${lastEv.tag} ${lastEv.dir === 'up' ? 'Tăng ↑' : 'Giảm ↓'} ngược hướng ${isLong ? 'MUA (Long)' : 'BÁN (Short)'}. Không vào lệnh ngược cấu trúc — chờ xác nhận đồng pha.`;
-    } else if (rsiExt) {
-      status = 'wait'; statusLbl = 'CHỜ HỒI';
-      reason = isLong
-        ? `RSI14 quá mua (${rsi.toFixed(1)}). KHÔNG mua đuổi đỉnh — chờ giá hồi về Limit ${fmtP(entry, sym)}.`
-        : `RSI14 quá bán (${rsi.toFixed(1)}). KHÔNG bán đuổi đáy — chờ giá hồi lên Limit ${fmtP(entry, sym)}.`;
     } else if (!htfOk) {
       status = 'skip'; statusLbl = 'BỎ QUA';
       reason = `Khung lớn (4H/D) chưa đồng thuận hướng ${isLong ? 'Tăng' : 'Giảm'} — đứng ngoài tránh nhiễu.`;
@@ -4163,8 +4291,10 @@
     const sigGrade = (score >= 6 && htfOk && confirmOk && !oppositeChoch && rr2 >= 2.5) ? 'A+'
                    : ((score >= 5 && htfOk && !oppositeChoch) ? 'A'
                    : ((score >= 4 && !oppositeChoch) ? 'B' : 'C'));
+    const biasMatrixV95 = evaluateMtfBiasMatrixV95(sym, mtf);
+    const twoTierV95 = evaluateTwoTierScoreV95({ sym, tf, side: isLong ? 'long' : 'short', checks, ltfObRx, oppositeChoch, rr1, rr2, rsi, grade: sigGrade }, biasMatrixV95);
     return {
-      sym, tf, htfKey, side, status, statusLbl, grade: sigGrade, score, totalChecks: 7, checks, reason, entryType,
+      sym, tf, htfKey, side, status, statusLbl, grade: sigGrade, score, totalChecks: 7, checks, reason, entryType, biasMatrixV95, twoTierV95, rsiSoftDelta,
       entry, sl, tp1, tp2, tp3, tp1Label, tp2Label, tp3Label, sideLiq, htfLow, htfHigh, fib05, rr1, rr2, rr3, atr, rsi, e20, e50,
       mtf, mtfSummary, liq, structInfo, sweepInfo, ltfObRx, matchOb,
       accuracyPct: Math.min(96, Math.max(12, Math.round((score / 7) * 72 + (htfOk ? 10 : 0) + (zoneOk ? 8 : 0) + (ltfObRx.ok ? 6 : 0)))),
@@ -5768,6 +5898,7 @@
       return `<button type="button" class="sig-tf-btn ${cls} ${t === activeSigTf ? 'active' : ''}" data-sigtf="${t}"><span class="stf-name">${TF_LBL[t]}</span><span class="stf-eval">${evTxt}</span></button>`;
     }).join('')}</div>`;
     const sig = evaluateSignal(state.sym, activeSigTf);
+    renderNoTradeReasonPanelV95(sig);
     if (!sig) {
       $('#activeSignalCard').innerHTML = `<div class="verdict-box">
         <div style="font-weight:800;font-size:13px">${symMeta().label} · ${TF_LBL[activeSigTf]}</div>
@@ -5821,7 +5952,7 @@
             ${sig.ltfObRx.breakdown.map(b => `<span>${b.label}: <b style="color:${b.score >= b.max * 0.5 ? 'var(--text)' : 'var(--down-t)'}">${b.score}/${b.max}</b></span>`).join('')}
           </div>
         </div>` : ''}
-        <div class="v-reason ${sig.status === 'valid' ? 'ok' : (sig.rsi > 68 || sig.rsi < 32 || (sig.ltfObRx && sig.ltfObRx.obBroken) ? 'warn' : '')}">${sig.reason}</div>
+        <div class="v-reason ${sig.status === 'valid' ? 'ok' : ((sig.ltfObRx && sig.ltfObRx.obBroken) ? 'warn' : '')}">${sig.reason}</div>
         <div class="act-row">
           <button class="btn-primary" id="btnApplySigChart">↗ Vẽ lên Canvas</button>
           <button class="btn-sec" id="btnCopySig">📋 Chép Entry/SL/TP</button>
@@ -7137,7 +7268,358 @@
     return obs;
   }
 
+
+  // ==================== V9.6: MODULE FVG H1 -> XÁC NHẬN M15 -> AUDIT (BỔ SUNG, BẬT/TẮT ĐƯỢC) ====================
+  if (typeof state !== 'undefined' && typeof state.fvgH1V96Enabled === 'undefined') {
+    state.fvgH1V96Enabled = true;
+  }
+  function _normalizeClosedCandlesV96(rawArr) {
+    if (!Array.isArray(rawArr) || rawArr.length === 0) return [];
+    const byTs = new Map();
+    for (const c of rawArr) {
+      if (!c || !Number.isFinite(c.t) || !Number.isFinite(c.o) || !Number.isFinite(c.h) || !Number.isFinite(c.l) || !Number.isFinite(c.c)) continue;
+      byTs.set(c.t, c);
+    }
+    const sorted = [...byTs.values()].sort((a, b) => a.t - b.t);
+    // Chỉ giữ nến ĐÃ ĐÓNG (loại nến cuối đang chạy)
+    return sorted.length > 1 ? sorted.slice(0, -1) : [];
+  }
+
+  function _computeCoverageV96(closedArr) {
+    if (!closedArr || !closedArr.length) {
+      return { bars: 0, startMs: null, endMs: null, startStr: '—', endStr: '—', actualDays: 0, has90Days: false, statusLabel: 'KHÔNG CÓ DỮ LIỆU' };
+    }
+    const startMs = closedArr[0].t;
+    const endMs = closedArr[closedArr.length - 1].t;
+    const actualDays = +((endMs - startMs) / 86400000).toFixed(1);
+    const has90Days = actualDays >= 88.5;
+    const fmtD = (ms) => new Date(ms + 7 * 3600 * 1000).toISOString().slice(0, 10);
+    return {
+      bars: closedArr.length,
+      startMs,
+      endMs,
+      startStr: fmtD(startMs),
+      endStr: fmtD(endMs),
+      actualDays,
+      has90Days,
+      statusLabel: has90Days ? 'ĐỦ 90 NGÀY' : `THIẾU DỮ LIỆU (${actualDays}/90 ngày)`
+    };
+  }
+
+  function buildFvgH1AuditV96(sym, opts = {}) {
+    const rawH1 = opts.h1Candles || (state.candles[keyOf(sym, '1h')] || []);
+    const rawM15 = opts.m15Candles || (state.candles[keyOf(sym, '15m')] || []);
+    const h1 = _normalizeClosedCandlesV96(rawH1);
+    const m15 = _normalizeClosedCandlesV96(rawM15);
+    const covH1 = _computeCoverageV96(h1);
+    const covM15 = _computeCoverageV96(m15);
+    const emptyStats = () => ({
+      total: 0, active: 0, completed: 0,
+      h1Linked: 0, h1Unlinked: 0,
+      retested: 0, notRetested: 0,
+      confirmed: 0, unconfirmed: 0,
+      untouched: 0, partial: 0, filled: 0, invalidated: 0, expired: 0
+    });
+    const result = {
+      version: 'V9.6',
+      sym,
+      generatedAt: new Date().toISOString(),
+      closedCandlesOnly: true,
+      coverage: { h1: covH1, m15: covM15 },
+      stats: { bull: emptyStats(), bear: emptyStats() },
+      events: [],
+      activeEvents: [],
+      completedEvents: [],
+      signals: []
+    };
+    if (sym === 'PAXGUSDT' && !opts.h1Candles && !isXauSourceUnified()) return result;
+    if (h1.length < 30) return result;
+
+    const dec = (typeof symMeta === 'function' ? symMeta(sym).dec : 2) || 2;
+    const isXau = sym === 'PAXGUSDT';
+    const atrH1 = calcATR(h1, 14);
+    const swLenH1 = Math.max(5, (typeof state !== 'undefined' && state?.cfg?.swingLen) ? state.cfg.swingLen : 5);
+    const stH1 = detectStructure(h1, swLenH1, { symbol: sym, timeframe: '1h', level: 'MAJOR' });
+    const h1Events = (stH1.events || []).filter(e => e && (e.type === 'bos' || e.type === 'choch') && (e.dir === 'up' || e.dir === 'dn'));
+
+    const stM15 = m15.length >= 25
+      ? detectStructure(m15, 3, { symbol: sym, timeframe: '15m', level: 'INTERMEDIATE' })
+      : { events: [] };
+    const m15Events = (stM15.events || []).filter(e => e && (e.type === 'bos' || e.type === 'choch') && (e.dir === 'up' || e.dir === 'dn'));
+
+    const MAX_CONFIRM_MS = 24 * 3600 * 1000;
+    const seenIds = new Set();
+    const lastClosedH1T = h1[h1.length - 1].t;
+    const lastClosedM15T = m15.length ? m15[m15.length - 1].t : lastClosedH1T;
+
+    for (let i = 2; i < h1.length; i++) {
+      const a = h1[i - 2], cBar = h1[i];
+      let dir = null, origTop = NaN, origBot = NaN;
+      if (cBar.l > a.h) {
+        dir = 'bull'; origTop = cBar.l; origBot = a.h;
+      } else if (cBar.h < a.l) {
+        dir = 'bear'; origTop = a.l; origBot = cBar.h;
+      }
+      if (!dir || !(origTop > origBot)) continue;
+
+      const isLong = dir === 'bull';
+      const formedAt = cBar.t;
+      const eventId = `fvgh1_${sym}_${dir}_${formedAt}`;
+      if (seenIds.has(eventId)) continue;
+      seenIds.add(eventId);
+
+      // Cấu trúc H1 liên kết (không loại khỏi audit nếu không liên kết)
+      const linkedEv = h1Events.find(ev =>
+        ev.dir === (isLong ? 'up' : 'dn') &&
+        ev.breakIdx >= i - 3 && ev.pivotIdx <= i
+      ) || null;
+      const h1Linked = Boolean(linkedEv);
+      const h1StructType = linkedEv ? (linkedEv.eventType === 'MSS' ? 'MSS' : (linkedEv.type === 'choch' ? 'CHoCH' : 'BOS')) : 'NONE';
+
+      // Vòng đời FVG theo trình tự thời gian: untouched -> partial -> filled | invalidated
+      // Quy ước khi 1 nến vừa xuyên toàn vùng vừa đóng vượt biên vô hiệu: ƯU TIÊN invalidated
+      let lifecycle = 'untouched';
+      let partialAt = null, completedAt = null;
+      for (let j = i + 1; j < h1.length; j++) {
+        const b = h1[j];
+        const invalidClose = isLong ? (b.c < origBot) : (b.c > origTop);
+        const fullFill = isLong ? (b.l <= origBot) : (b.h >= origTop);
+        const partialTouch = isLong ? (b.l < origTop) : (b.h > origBot);
+        if (invalidClose) {
+          lifecycle = 'invalidated';
+          completedAt = b.t;
+          break;
+        }
+        if (fullFill) {
+          lifecycle = 'filled';
+          completedAt = b.t;
+          break;
+        }
+        if (partialTouch && lifecycle === 'untouched') {
+          lifecycle = 'partial';
+          partialAt = b.t;
+        }
+      }
+
+      // Kiểm tra retest & xác nhận M15 trong cửa sổ 24h sau khi FVG H1 hình thành
+      const atr = atrH1[i] || (cBar.c * 0.004);
+      const tol = 0.25 * atr;
+      const deadlineMs = formedAt + MAX_CONFIRM_MS;
+      let retestTime = null, retestIdx = -1, retestPrice = null;
+      for (let m = 0; m < m15.length; m++) {
+        const mb = m15[m];
+        if (mb.t <= formedAt) continue;
+        if (mb.t > deadlineMs) break;
+        const touched = isLong
+          ? (mb.l <= origTop + tol && mb.c >= origBot)
+          : (mb.h >= origBot - tol && mb.c <= origTop);
+        if (touched) {
+          retestTime = mb.t;
+          retestIdx = m;
+          retestPrice = isLong ? mb.l : mb.h;
+          break;
+        }
+      }
+
+      // Xác nhận BOS/CHoCH/MSS M15 STRICTLY SAU retest và <= 24h
+      let confirmEv = null;
+      if (retestTime != null) {
+        confirmEv = m15Events.find(ev =>
+          ev.dir === (isLong ? 'up' : 'dn') &&
+          ev.candleTime > retestTime &&
+          ev.candleTime <= deadlineMs
+        ) || null;
+      }
+
+      const isExpired = Math.max(lastClosedH1T, lastClosedM15T) > deadlineMs;
+      let confirmed = false, confirmTime = null, confirmType = null, displacementMetrics = null;
+      let unconfirmedReason = '';
+
+      if (confirmEv) {
+        confirmed = true;
+        confirmTime = confirmEv.candleTime;
+        confirmType = confirmEv.eventType === 'MSS' ? 'MSS' : (confirmEv.type === 'choch' ? 'CHoCH' : 'BOS');
+        displacementMetrics = confirmEv.displacementMetrics || null;
+      } else {
+        if (m15.length < 25) unconfirmedReason = 'Thiếu dữ liệu M15 đóng nến';
+        else if (lifecycle === 'invalidated' && retestTime == null) unconfirmedReason = 'Bị vô hiệu hóa (invalidated) trước retest';
+        else if (lifecycle === 'filled' && retestTime == null) unconfirmedReason = 'Đã lấp (filled) trước retest';
+        else if (retestTime == null) unconfirmedReason = isExpired ? 'Quá hạn 24h — chưa retest' : 'Đang chờ retest M15';
+        else unconfirmedReason = isExpired ? 'Quá hạn 24h — đã retest nhưng chưa có BOS/CHoCH/MSS M15 sau retest' : 'Đã retest — chờ BOS/CHoCH/MSS M15';
+      }
+
+      const record = {
+        eventId,
+        sym,
+        dir,
+        formedAt,
+        top: +origTop.toFixed(dec),
+        bot: +origBot.toFixed(dec),
+        size: +(origTop - origBot).toFixed(dec),
+        h1Linked,
+        h1StructType,
+        lifecycle,
+        isActive: lifecycle === 'untouched' || lifecycle === 'partial',
+        partialAt,
+        completedAt,
+        retested: retestTime != null,
+        retestTime,
+        retestPrice: retestPrice != null ? +retestPrice.toFixed(dec) : null,
+        confirmed,
+        confirmTime,
+        confirmType,
+        displacementMetrics,
+        expired: !confirmed && isExpired,
+        finalStatus: confirmed ? 'confirmed' : (lifecycle === 'invalidated' || lifecycle === 'filled' ? lifecycle : (isExpired ? 'expired' : lifecycle)),
+        unconfirmedReason: confirmed ? '' : unconfirmedReason
+      };
+      result.events.push(record);
+      if (record.isActive) result.activeEvents.push(record);
+      else result.completedEvents.push(record);
+
+      const st = result.stats[dir];
+      st.total++;
+      if (record.isActive) st.active++; else st.completed++;
+      if (h1Linked) st.h1Linked++; else st.h1Unlinked++;
+      if (record.retested) st.retested++; else st.notRetested++;
+      if (confirmed) st.confirmed++; else st.unconfirmed++;
+      st[lifecycle] = (st[lifecycle] || 0) + 1;
+      if (record.expired) st.expired++;
+
+      // Tạo signal chuẩn cho bảng Tín hiệu gợi ý khi đã confirmed trên M15 (đúng trình tự)
+      if (confirmed && confirmEv) {
+        const cIdx = confirmEv.breakIdx;
+        const entryBar = m15[cIdx];
+        if (!entryBar) continue;
+        const entry = entryBar.c;
+        const slBuf = Math.max(atr * 0.15, entry * 0.0005);
+        let sl = isLong
+          ? (Math.min(retestPrice != null ? retestPrice : origBot, origBot) - slBuf)
+          : (Math.max(retestPrice != null ? retestPrice : origTop, origTop) + slBuf);
+        const minRisk = Math.max(atr * 0.25, entry * 0.0006);
+        if (isLong && (entry - sl) < minRisk) sl = entry - minRisk;
+        if (!isLong && (sl - entry) < minRisk) sl = entry + minRisk;
+        const risk = Math.abs(entry - sl);
+        if (risk <= 0) continue;
+
+        const tp1 = isLong ? (entry + risk * 1.5) : (entry - risk * 1.5);
+        const tp2 = isLong ? (entry + risk * 2.5) : (entry - risk * 2.5);
+        const tp3 = isLong ? (entry + risk * 3.5) : (entry - risk * 3.5);
+
+        let status = 'open', closeTime = null, closePrice = null, closeReason = 'Đang mở';
+        let hitTp1 = false, hitTp2 = false, hitTp3 = false;
+        for (let j = cIdx + 1; j < Math.min(m15.length, cIdx + 240); j++) {
+          if (isLong) {
+            if (!hitTp1 && m15[j].l <= sl) { status = 'loss'; closePrice = sl; closeTime = m15[j].t; closeReason = 'Chạm SL'; break; }
+            if (!hitTp1 && m15[j].h >= tp1) { status = 'win'; hitTp1 = true; closePrice = tp1; closeTime = m15[j].t; closeReason = 'Chạm TP1 (1.5R)'; }
+            if (hitTp1 && !hitTp2 && m15[j].h >= tp2) hitTp2 = true;
+            if (hitTp2 && !hitTp3 && m15[j].h >= tp3) { hitTp3 = true; break; }
+            if (hitTp1 && m15[j].l <= sl) break;
+          } else {
+            if (!hitTp1 && m15[j].h >= sl) { status = 'loss'; closePrice = sl; closeTime = m15[j].t; closeReason = 'Chạm SL'; break; }
+            if (!hitTp1 && m15[j].l <= tp1) { status = 'win'; hitTp1 = true; closePrice = tp1; closeTime = m15[j].t; closeReason = 'Chạm TP1 (1.5R)'; }
+            if (hitTp1 && !hitTp2 && m15[j].l <= tp2) hitTp2 = true;
+            if (hitTp2 && !hitTp3 && m15[j].l <= tp3) { hitTp3 = true; break; }
+            if (hitTp1 && m15[j].h >= sl) break;
+          }
+        }
+        const dispTxt = displacementMetrics ? ` · disp ${displacementMetrics.bodyToAtr}ATR` : '';
+        result.signals.push({
+          id: eventId,
+          sym, tf: '15m', setup: 'fvg_h1', atrTf: '1h',
+          side: isLong ? 'long' : 'short',
+          entry: +entry.toFixed(dec), sl: +sl.toFixed(dec),
+          tp1: +tp1.toFixed(dec), tp2: +tp2.toFixed(dec), tp3: +tp3.toFixed(dec),
+          hitTp1, hitTp2, hitTp3, beMoved: false,
+          tpReachedPct: hitTp3 ? 100 : (hitTp2 ? 67 : (hitTp1 ? 33 : 0)),
+          tpLabel: '1.5R / 2.5R / 3.5R',
+          entryTrigger: `FVG H1 (${h1StructType}) → Retest → M15 ${confirmType}${dispTxt}`,
+          ictTag: 'FVG H1 V9.6',
+          srcSetupLbl: 'FVG H1',
+          rr: 1.5, rr1: 1.5, rr2: 2.5, rr3: 3.5,
+          status, session: typeof getSessionNameUtc7 === 'function' ? getSessionNameUtc7(confirmTime) : '',
+          grade: h1Linked ? 'A+' : 'A',
+          time: confirmTime,
+          closeTime, closePrice: closePrice != null ? +closePrice.toFixed(dec) : null,
+          closeReason,
+          priceDelta: closePrice != null ? +(isLong ? closePrice - entry : entry - closePrice).toFixed(dec) : null,
+          source: isXau ? (state.candleSource[keyOf(sym, '1h')] || state.xauActiveSource || 'Twelve Data XAU/USD') : 'Binance BTCUSDT',
+          v96Record: record
+        });
+      }
+    }
+
+    result.events.sort((a, b) => (b.formedAt || 0) - (a.formedAt || 0));
+    result.signals.sort((a, b) => (b.time || 0) - (a.time || 0));
+    if (typeof state !== 'undefined') {
+      state._fvgH1AuditV96 = state._fvgH1AuditV96 || {};
+      state._fvgH1AuditV96[sym] = result;
+    }
+    return result;
+  }
+
+  function renderFvgH1AuditPanelHtmlV96(sym) {
+    const enabled = state.fvgH1V96Enabled !== false;
+    if (!enabled) {
+      return `<div style="margin:5px 0;padding:6px 8px;border-radius:6px;background:var(--bg-2);border:1px dashed var(--border);font-size:9.5px;display:flex;justify-content:space-between;align-items:center">
+        <span>Đang chạy <b>FVG H1 V9.4</b> (đã tắt V9.6).</span>
+        <button type="button" id="btnToggleFvgV96" style="font-size:9px;padding:2px 6px;border-radius:4px;border:1px solid var(--accent);background:var(--bg-1);color:var(--text);cursor:pointer">Bật V9.6</button>
+      </div>`;
+    }
+    const aud = (state._fvgH1AuditV96 && state._fvgH1AuditV96[sym]) || buildFvgH1AuditV96(sym);
+    const ch = aud.coverage.h1, cm = aud.coverage.m15;
+    const sb = aud.stats.bull, sr = aud.stats.bear;
+    const fmtT = (ms) => ms ? new Date(ms + 7 * 3600 * 1000).toISOString().slice(5, 16).replace('T', ' ') : '—';
+    const rows = aud.events.slice(0, 20).map(ev => `
+      <tr>
+        <td style="font-family:monospace;font-size:8.4px">${ev.dir === 'bull' ? '<b class="up">BULL</b>' : '<b class="down">BEAR</b>'}</td>
+        <td style="font-size:8.4px">${fmtT(ev.formedAt)}</td>
+        <td style="font-size:8.4px">${ev.bot}–${ev.top}</td>
+        <td style="font-size:8.4px">${ev.h1StructType}</td>
+        <td style="font-size:8.4px">${fmtT(ev.retestTime)}</td>
+        <td style="font-size:8.4px">${ev.confirmed ? `<b class="up">${ev.confirmType}</b> ${fmtT(ev.confirmTime)}` : '—'}</td>
+        <td style="font-size:8.4px">${ev.finalStatus}</td>
+        <td style="font-size:8.2px;color:var(--text-3)">${ev.unconfirmedReason || 'OK'}</td>
+      </tr>`).join('');
+    return `<div style="margin:5px 0;padding:6px 7px;border-radius:6px;background:var(--bg-2);border:1px solid var(--border);font-size:9.3px;line-height:1.35">
+      <div style="display:flex;align-items:center;gap:5px;margin-bottom:4px;flex-wrap:wrap">
+        <b>FVG H1 Audit V9.6</b>
+        <span class="acc-pill ${cm.has90Days ? 'high' : 'low'}" style="font-size:8.5px;padding:1px 5px">${cm.statusLabel}</span>
+        <button type="button" id="btnExportFvgV96Json" style="margin-left:auto;font-size:8.6px;padding:1px 6px;border-radius:4px;border:1px solid var(--border);background:var(--bg-1);color:var(--text);cursor:pointer">Xuất JSON V9.6</button>
+        <button type="button" id="btnToggleFvgV96" style="font-size:8.6px;padding:1px 6px;border-radius:4px;border:1px solid var(--border);background:var(--bg-1);color:var(--text);cursor:pointer">Quay về V9.4</button>
+      </div>
+      <div style="font-size:8.8px;color:var(--text-2);margin-bottom:4px">
+        Độ phủ (nến đã đóng): H1 <b>${ch.bars}</b> nến (${ch.startStr} → ${ch.endStr}, <b>${ch.actualDays}d</b>) · M15 <b>${cm.bars}</b> nến (${cm.startStr} → ${cm.endStr}, <b>${cm.actualDays}d</b>)
+      </div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:4px;margin-bottom:5px;font-size:8.8px">
+        <div style="padding:4px 5px;border-radius:4px;background:var(--bg-1);border-left:2px solid var(--up)">
+          <b class="up">BULL (${sb.total})</b> · Active <b>${sb.active}</b> / Done <b>${sb.completed}</b><br>
+          H1 link: ${sb.h1Linked}/${sb.h1Unlinked} · Retest: ${sb.retested}/${sb.notRetested}<br>
+          M15 OK: <b>${sb.confirmed}</b> · Fill/Inv: ${sb.filled}/${sb.invalidated} · Hết hạn: ${sb.expired}
+        </div>
+        <div style="padding:4px 5px;border-radius:4px;background:var(--bg-1);border-left:2px solid var(--down)">
+          <b class="down">BEAR (${sr.total})</b> · Active <b>${sr.active}</b> / Done <b>${sr.completed}</b><br>
+          H1 link: ${sr.h1Linked}/${sr.h1Unlinked} · Retest: ${sr.retested}/${sr.notRetested}<br>
+          M15 OK: <b>${sr.confirmed}</b> · Fill/Inv: ${sr.filled}/${sr.invalidated} · Hết hạn: ${sr.expired}
+        </div>
+      </div>
+      <div style="max-height:170px;overflow:auto;border:1px solid var(--border);border-radius:4px;background:var(--bg-1)">
+        <table style="width:100%;border-collapse:collapse;font-size:8.4px">
+          <thead><tr style="background:var(--bg-2);text-align:left">
+            <th style="padding:2px 3px">Hướng</th><th style="padding:2px 3px">Tạo H1</th><th style="padding:2px 3px">Biên FVG</th>
+            <th style="padding:2px 3px">H1</th><th style="padding:2px 3px">Retest</th><th style="padding:2px 3px">M15</th>
+            <th style="padding:2px 3px">TT</th><th style="padding:2px 3px">Lý do</th>
+          </tr></thead>
+          <tbody>${rows || '<tr><td colspan="8" style="padding:6px;text-align:center;color:var(--text-3)">Chưa có FVG H1 đóng nến.</td></tr>'}</tbody>
+        </table>
+      </div>
+    </div>`;
+  }
+
   function buildFvgH1SignalsForSym(sym, limit = 100) {
+    if (typeof state !== 'undefined' && state.fvgH1V96Enabled !== false) {
+      return buildFvgH1AuditV96(sym).signals.slice(0, limit);
+    }
     if (sym === 'PAXGUSDT' && !isXauSourceUnified()) return [];
     const h1 = state.candles[keyOf(sym, '1h')] || [];
     if (h1.length < 60) return [];
@@ -8558,7 +9040,7 @@
         <span>AvgR: <b class="${_v81.avgR >= 0 ? 'up' : 'down'}">${_v81.avgR >= 0 ? '+' : ''}${_v81.avgR}R</b> · DD: <b class="down">-${_v81.maxDrawdownR}R</b></span>
       </div>
       <div style="display:flex;flex-wrap:wrap;gap:6px;margin:0 0 5px;padding:4px 7px;border-radius:6px;background:var(--bg-2);border:1px dashed var(--border);font-size:9px;color:var(--text-2);line-height:1.35">
-        <span><b>Kiểm toán V9.4</b></span>
+        <span><b>Kiểm toán V9.6</b></span>
         <button type="button" id="btnExportAuditJson" style="margin-left:auto;font-size:8.8px;padding:1px 6px;border-radius:4px;border:1px solid var(--border);background:var(--bg-1);color:var(--text-1);cursor:pointer">Xuất JSON kiểm toán</button>
         <span>Gốc: <b>${_audit.totalRaw}</b> · Hợp lệ: <b class="up">${_audit.validCount}</b> · Trùng: <b>${_audit.duplicateCount}</b></span>
         <span>Lỗi TS: <b class="${(_audit.missingClosedAt + _audit.unexpectedClosedAt) > 0 ? 'down' : 'up'}">${_audit.missingClosedAt + _audit.unexpectedClosedAt}</b> · Cũ&gt;24h: <b>${_audit.staleCount}</b></span>
@@ -8566,7 +9048,22 @@
         <span>SL bất thường: <b class="${_audit.slWarnCount > 0 ? 'down' : 'up'}">${_audit.slWarnCount}</b> · Nguồn: <b>${_audit.dataSource}</b></span>
       </div>
       <div class="acc-meter"><i style="width:${wr}%;background:${wr >= 55 ? 'var(--up)' : (wr >= 45 ? 'var(--gold)' : 'var(--down)')}"></i></div>
+      ${state.shSetup === 'fvg_h1' ? renderFvgH1AuditPanelHtmlV96(state.shSym) : ''}
     `;
+    const _togV96 = $('#btnToggleFvgV96');
+    if (_togV96) _togV96.onclick = () => { state.fvgH1V96Enabled = !(state.fvgH1V96Enabled !== false); renderSignalHistoryCard(); };
+    const _expV96 = $('#btnExportFvgV96Json');
+    if (_expV96) _expV96.onclick = () => {
+      try {
+        const aud = (state._fvgH1AuditV96 && state._fvgH1AuditV96[state.shSym]) || buildFvgH1AuditV96(state.shSym);
+        const blob = new Blob([JSON.stringify(aud, null, 2)], { type: 'application/json' });
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = `fvg_h1_v96_audit_${symMeta(state.shSym).label}_${new Date().toISOString().slice(0, 10)}.json`;
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(a.href), 1500);
+      } catch (e) {}
+    };
 
     const _expBtn = $('#btnExportAuditJson');
     if (_expBtn) {
