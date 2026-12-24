@@ -3003,19 +3003,29 @@
 
   // Dedicated SMC D1 / H4 / M15 Setup (XAUUSD SMC PRO V1.0)
   function evaluateSmcD1H4M15Setup(sym = state.sym) {
-    const d1 = state.candles[keyOf(sym, '1d')] || [];
-    const h4 = state.candles[keyOf(sym, '4h')] || [];
-    const m15 = state.candles[keyOf(sym, '15m')] || state.candles[keyOf(sym, state.tf)] || [];
-    if (h4.length < 20 && m15.length < 20) return null;
+    const d1Raw = state.candles[keyOf(sym, '1d')] || [];
+    const h4Raw = state.candles[keyOf(sym, '4h')] || [];
+    const _hasM15 = Array.isArray(state.candles[keyOf(sym, '15m')]) && state.candles[keyOf(sym, '15m')].length >= 20;
+    const signalTf = _hasM15 ? '15m' : (state.tf || '15m');
+    const m15Raw = _hasM15 ? state.candles[keyOf(sym, '15m')] : (state.candles[keyOf(sym, signalTf)] || []);
+    if (h4Raw.length < 20 && m15Raw.length < 20) return null;
 
-    // 1. D1: Main trend HH/HL vs LH/LL + PDH/PDL
+    // V8.9: Thống nhất 1 quy tắc nến ĐÃ ĐÓNG cho toàn bộ nhánh D1 / H4 / M15 (chống repaint)
+    const d1 = getClosedCandles(d1Raw, '1d');
+    const h4Closed = getClosedCandles(h4Raw, '4h');
+    const m15 = getClosedCandles(m15Raw, signalTf);
+    if (h4Closed.length < 2 && m15.length < 2) return null;
+    const _sigTfMs = _TF_MS_V88[signalTf] || 900000;
+    const _lastM15Bar = m15[m15.length - 1] || null;
+    const candleClosedAt = (_lastM15Bar && Number.isFinite(_lastM15Bar.t)) ? (_lastM15Bar.t + _sigTfMs) : null;
+
+    // 1. D1 (đã đóng): Main trend HH/HL vs LH/LL
     const d1Bias = getBias(d1);
     const d1Struct = detectStructure(d1, Math.min(4, state.cfg?.swingLen || 5));
     const d1BullOk = d1Bias === 'up' || d1Struct.lastBias === 'up';
     const d1BearOk = d1Bias === 'dn' || d1Struct.lastBias === 'dn';
 
-    // 2. V8.7 H4: Chỉ dùng nến H4 ĐÃ ĐÓNG + neo Fibonacci theo confirmed swing (fallback 30 nến đóng nếu thiếu swing)
-    const h4Closed = h4.length > 20 ? h4.slice(0, -1) : h4;
+    // 2. V8.9 H4 (đã đóng): neo Fibonacci theo confirmed swing (fallback 30 nến đóng nếu thiếu swing)
     const h4Struct = detectStructure(h4Closed, state.cfg?.swingLen || 5);
     const h4Fvgs = detectFVGs(h4Closed);
     const h4Obs = detectOBs(h4Closed, 1.05, 5);
@@ -3058,8 +3068,8 @@
     const m15BearMss = Boolean(m15Struct.events.slice(-4).some(e => (e.type === 'choch' || e.isMss) && e.dir === 'dn'));
     const m15SweepSsl = Boolean(m15Sweeps.recentSsl);
     const m15SweepBsl = Boolean(m15Sweeps.recentBsl);
-    // V8.5: Retest M15 yêu cầu chạm vùng (biên hẹp 0.35 ATR) + nến M15 ĐÃ ĐÓNG có phản ứng/rejection cùng hướng
-    const _m15Prev = m15.length >= 2 ? m15[m15.length - 2] : m15[m15.length - 1];
+    // V8.9: m15 đã lọc qua getClosedCandles() nên phần tử cuối là nến ĐÃ ĐÓNG mới nhất
+    const _m15Prev = m15[m15.length - 1];
     const _m15PrevRng = Math.max(1e-6, (_m15Prev.h - _m15Prev.l));
     const _bullReject = (_m15Prev.c > _m15Prev.o) || ((Math.min(_m15Prev.o, _m15Prev.c) - _m15Prev.l) / _m15PrevRng >= 0.38);
     const _bearReject = (_m15Prev.c < _m15Prev.o) || ((_m15Prev.h - Math.max(_m15Prev.o, _m15Prev.c)) / _m15PrevRng >= 0.38);
@@ -3115,9 +3125,77 @@
     };
     const buyGrade = gradeOf(true);
     const sellGrade = gradeOf(false);
+    const gradeReasonOf = (isBuy) => {
+      const aligned = isBuy ? (d1BullOk && h4FibBuy) : (d1BearOk && h4FibSell);
+      const sw = isBuy ? m15SweepSsl : m15SweepBsl;
+      const ms = isBuy ? m15BullMss : m15BearMss;
+      const cf = isBuy ? confBuy.ok : confSell.ok;
+      const bothZ = isBuy ? (m15BullFvg && m15BullOb) : (m15BearFvg && m15BearOb);
+      const oneZ = isBuy ? (m15BullFvg || m15BullOb) : (m15BearFvg || m15BearOb);
+      const miss = [];
+      if (!(isBuy ? d1BullOk : d1BearOk)) miss.push('D1');
+      if (!(isBuy ? h4FibBuy : h4FibSell)) miss.push('H4_FIB_OPT');
+      if (!sw) miss.push('SWEEP_OPT');
+      if (!ms) miss.push('MSS');
+      if (!oneZ) miss.push('M15_ZONE');
+      else if (!bothZ) miss.push('SECOND_ZONE_OPT');
+      if (!cf) miss.push('CONFIRM_CANDLE');
+      if (!rrOk) miss.push('RR_OPT');
+      return aligned && sw && ms && bothZ && cf && rrOk ? 'ALL_CORE_AND_OPT_PASS' : `Thiếu: ${miss.join(', ')}`;
+    };
+    const corePctOf = (checks) => {
+      const core = checks.filter(x => !x.optional);
+      return core.length ? Math.round((core.filter(x => x.ok).length / core.length) * 100) : 0;
+    };
+    const buyCoreChecklistPct = corePctOf(buyChecks);
+    const sellCoreChecklistPct = corePctOf(sellChecks);
 
-    const btLong = calcHistoricalAccuracy(h4.length >= 70 ? h4 : m15, 'long');
-    const btShort = calcHistoricalAccuracy(h4.length >= 70 ? h4 : m15, 'short');
+    // V8.9: Signal Rejection Audit (ghi nhận từng cổng PASS/FAIL/NOT_CHECKED + lý do loại)
+    const buildGateAudit = (isBuy) => {
+      const gates = {
+        D1: (d1.length < 2) ? 'NOT_CHECKED' : ((isBuy ? d1BullOk : d1BearOk) ? 'PASS' : 'FAIL'),
+        H4: (h4Closed.length < 2) ? 'NOT_CHECKED' : ((Boolean(h4Struct.lastEvent) && (isBuy ? h4BullObFvg : h4BearObFvg)) ? 'PASS' : 'FAIL'),
+        Sweep: (isBuy ? m15SweepSsl : m15SweepBsl) ? 'PASS' : 'FAIL',
+        MSS_CHoCH: (isBuy ? m15BullMss : m15BearMss) ? 'PASS' : 'FAIL',
+        OB_FVG: (isBuy ? Boolean(m15BullFvg || m15BullOb) : Boolean(m15BearFvg || m15BearOb)) ? 'PASS' : 'FAIL',
+        Retest: (isBuy ? m15RetestBuy : m15RetestSell) ? 'PASS' : 'FAIL',
+        ConfirmCandle: (isBuy ? confBuy.ok : confSell.ok) ? 'PASS' : 'FAIL',
+        RR: (!sigM15) ? 'NOT_CHECKED' : (rrOk ? 'PASS' : 'FAIL'),
+      };
+      const rejectReasons = Object.entries(gates).filter(([, v]) => v === 'FAIL').map(([k]) => k);
+      return {
+        side: isBuy ? 'long' : 'short',
+        gates,
+        passedAll: rejectReasons.length === 0 && Object.values(gates).every(v => v === 'PASS'),
+        rejectReasons,
+        grade: isBuy ? buyGrade : sellGrade,
+        gradeReason: gradeReasonOf(isBuy),
+      };
+    };
+    const rejectionAudit = {
+      timestamp: Date.now(),
+      sym,
+      chartTimeframe: state.tf || '15m',
+      signalTimeframe: signalTf,
+      candleClosedAt,
+      usedClosedCandlesOnly: true,
+      waveId: state.currentWaveId || null,
+      auditSource: 'evaluateSmcD1H4M15Setup',
+      evaluateSignalRef: sigM15 ? { status: sigM15.status, side: sigM15.side, grade: sigM15.grade, score: sigM15.score } : null,
+      long: buildGateAudit(true),
+      short: buildGateAudit(false),
+    };
+    if (typeof state === 'object') {
+      if (!Array.isArray(state.rejectionAuditLog)) state.rejectionAuditLog = [];
+      const _rKey = `${sym}_${signalTf}_${candleClosedAt}`;
+      if (!state.rejectionAuditLog.some(x => x._key === _rKey)) {
+        state.rejectionAuditLog.push({ _key: _rKey, ...rejectionAudit });
+        if (state.rejectionAuditLog.length > 200) state.rejectionAuditLog = state.rejectionAuditLog.slice(-200);
+      }
+    }
+
+    const btLong = calcHistoricalAccuracy(h4Closed.length >= 70 ? h4Closed : m15, 'long');
+    const btShort = calcHistoricalAccuracy(h4Closed.length >= 70 ? h4Closed : m15, 'short');
 
     const buyCriteria = [
       { key: 'd1', label: 'D1 Xu hướng', buyText: 'HH/HL Tăng', sellText: 'LH/LL Giảm', ok: d1BullOk },
@@ -3139,7 +3217,13 @@
     ];
 
     return {
-      sym, bestSide, buyPct, sellPct, buyGrade, sellGrade, buyCoreOk, sellCoreOk,
+      sym, bestSide, buyPct, sellPct, buyCoreChecklistPct, sellCoreChecklistPct,
+      buyGrade, sellGrade, buyGradeReason: gradeReasonOf(true), sellGradeReason: gradeReasonOf(false),
+      buyCoreOk, sellCoreOk,
+      chartTimeframe: state.tf || '15m', signalTimeframe: signalTf, candleClosedAt, usedClosedCandlesOnly: true,
+      auditSource: 'evaluateSmcD1H4M15Setup',
+      evaluateSignalRef: rejectionAudit.evaluateSignalRef,
+      rejectionAudit,
       confBuy, confSell,
       buyCriteria, sellCriteria,
       buySteps: buyChecks, sellSteps: sellChecks,
@@ -5043,7 +5127,7 @@
     }
     sumBox.innerHTML = `
       <div class="acc-stats">
-        <span>Độ chính xác dự kiến: <b>${accPct}%</b></span>
+        <span>Điểm hội tụ: <b>${accPct}đ</b></span>
         <span>Backtest 1.5R: ${btText}</span>
       </div>
       <div class="acc-meter"><i style="width:${accPct}%;background:${barCol}"></i></div>
@@ -7764,7 +7848,7 @@
         <span>AvgR: <b class="${_v81.avgR >= 0 ? 'up' : 'down'}">${_v81.avgR >= 0 ? '+' : ''}${_v81.avgR}R</b> · DD: <b class="down">-${_v81.maxDrawdownR}R</b></span>
       </div>
       <div style="display:flex;flex-wrap:wrap;gap:6px;margin:0 0 5px;padding:4px 7px;border-radius:6px;background:var(--bg-2);border:1px dashed var(--border);font-size:9px;color:var(--text-2);line-height:1.35">
-        <span><b>Kiểm toán V8.8</b></span>
+        <span><b>Kiểm toán V8.9</b></span>
         <button type="button" id="btnExportAuditJson" style="margin-left:auto;font-size:8.8px;padding:1px 6px;border-radius:4px;border:1px solid var(--border);background:var(--bg-1);color:var(--text-1);cursor:pointer">Xuất JSON kiểm toán</button>
         <span>Gốc: <b>${_audit.totalRaw}</b> · Hợp lệ: <b class="up">${_audit.validCount}</b> · Trùng: <b>${_audit.duplicateCount}</b></span>
         <span>Lỗi TS: <b class="${(_audit.missingClosedAt + _audit.unexpectedClosedAt) > 0 ? 'down' : 'up'}">${_audit.missingClosedAt + _audit.unexpectedClosedAt}</b> · Cũ&gt;24h: <b>${_audit.staleCount}</b></span>
@@ -7793,7 +7877,7 @@
               created_at: x.created_at, pending_at: x.pending_at, filled_at: x.filled_at,
               closed_at: x.closed_at, closePrice: x.closePrice, closeReason: x.closeReason,
               close_bar_ohlc: x.close_bar_ohlc, loss_cause: x.loss_cause,
-              reentryStatus: x.reentryStatus, v84Allowed: x.v84Allowed, sim_fills: x.sim_fills, audit_log: x.audit_log
+              reentryStatus: x.reentryStatus, v84Allowed: x.v84Allowed, sim_fills: x.sim_fills, audit_log: x.audit_log, rejection_audit_count: (state.rejectionAuditLog || []).length
             }))
           };
           const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
