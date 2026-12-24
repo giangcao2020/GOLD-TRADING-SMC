@@ -1220,12 +1220,55 @@ function analyzeXauFibExt(symLabel, m15, h1, dec = 2, h4 = []) {
   return out.sort((a, b) => (b.time || 0) - (a.time || 0));
 }
 
+// V10.8 (M15): Râu nến để kéo SWING, nhưng xác nhận đỉnh/đáy & HH/HL/LL/LH dựa theo GIÁ ĐÓNG CỬA (close)
+function _detectCloseConfirmedPivotsM15Tw(arr, len = 5, atrMult = 1.0) {
+  const L = Math.max(2, Math.min(20, (len || 5) | 0));
+  if (!Array.isArray(arr) || arr.length < Math.max(15, L * 3)) return [];
+  const base = _detectPivotsTw(arr, L, atrMult);
+  const shiftByClose = (p) => {
+    const start = Math.max(0, p.idx - 1);
+    const end = Math.min(arr.length - 1, p.idx + 1);
+    let bestIdx = p.idx;
+    for (let k = start; k <= end; k++) {
+      if (p.kind === 'L' ? (arr[k].c < arr[bestIdx].c) : (arr[k].c > arr[bestIdx].c)) bestIdx = k;
+    }
+    let steps = 0;
+    while (steps < 3 && bestIdx + 1 < arr.length) {
+      const nxt = arr[bestIdx + 1];
+      if (p.kind === 'L' ? (nxt.c < arr[bestIdx].c) : (nxt.c > arr[bestIdx].c)) { bestIdx++; steps++; }
+      else break;
+    }
+    const wickPrice = p.kind === 'L' ? Math.min(arr[p.idx].l, arr[bestIdx].l) : Math.max(arr[p.idx].h, arr[bestIdx].h);
+    return { ...p, idx: bestIdx, t: arr[bestIdx]?.t || p.t, price: wickPrice, closePrice: arr[bestIdx].c };
+  };
+  const shifted = base.map(shiftByClose).sort((a, b) => a.idx - b.idx);
+  const alt = [];
+  for (const p of shifted) {
+    const last = alt[alt.length - 1];
+    if (!last) { alt.push(p); continue; }
+    if (last.kind === p.kind) {
+      if (p.kind === 'H' ? p.closePrice > last.closePrice : p.closePrice < last.closePrice) alt[alt.length - 1] = p;
+    } else alt.push(p);
+  }
+  let prevHClose = null, prevLClose = null;
+  return alt.map(p => {
+    if (p.kind === 'H') {
+      const tag = prevHClose == null ? 'SH' : (p.closePrice > prevHClose ? 'HH' : 'LH');
+      prevHClose = p.closePrice;
+      return { ...p, tag };
+    }
+    const tag = prevLClose == null ? 'SL' : (p.closePrice < prevLClose ? 'LL' : 'HL');
+    prevLClose = p.closePrice;
+    return { ...p, tag };
+  });
+}
+
 // V10.7: Fibonacci Extension khung M15 (Limit biên C / OB open · SL sau FVG sóng A->B sau C · TP 0.85 / 1.272 / 1.886)
 function analyzeXauFibExtM15(symLabel, m15, h1 = [], dec = 2) {
   const swingLen = 5;
   if (!Array.isArray(m15) || m15.length < 40) return [];
   const atr15 = _calcAtrTw(m15, 14);
-  const pivs = _detectPivotsTw(m15, swingLen);
+  const pivs = _detectCloseConfirmedPivotsM15Tw(m15, swingLen);
   if (pivs.length < 3) return [];
   const out = [];
   const usedCTs = new Set();
@@ -1254,7 +1297,7 @@ function analyzeXauFibExtM15(symLabel, m15, h1 = [], dec = 2) {
         if (e20[n1] != null && e50[n1] != null) {
           const up1 = e20[n1] > e50[n1] && sub1[n1].c >= e50[n1] * 0.9985;
           const dn1 = e20[n1] < e50[n1] && sub1[n1].c <= e50[n1] * 1.0015;
-          if ((isLong && dn1) || (!isLong && up1)) continue;
+          // V10.9: Giữ đúng chiều sóng Fib Ext M15 (SELL tại LH / BUY tại HL), không bỏ sóng vì EMA H1 trễ
         }
       }
     }
