@@ -9716,7 +9716,11 @@
     const saneKept = kept.filter(x => isSignalPriceSane(x));
     enforceConflictAndPriorityRules(saneKept);
     saneKept.sort((a, b) => (b.time || 0) - (a.time || 0));
-    return saneKept.slice(0, limit);
+    // V10.3: Luôn giữ toàn bộ lệnh đang mở (kể cả từ các ngày trước chưa đóng) trong danh sách Intraday
+    const _top = saneKept.slice(0, limit);
+    const _topIds = new Set(_top.map(x => x.id));
+    const _extraOpen = saneKept.slice(limit).filter(x => x.status === 'open' && !_topIds.has(x.id));
+    return [..._extraOpen, ..._top];
   }
 
   function renderSignalHistoryCard() {
@@ -9753,7 +9757,11 @@
     const _v84Full = applyReentryAndSidewayV84(cur.list, state.shSym);
     const _todayKey = utc7DayKey(Date.now());
     const _thisWkKey = utcWeekKey(Date.now());
-    const _dayList = cur.list.filter(x => utc7DayKey(x.time || 0) === _todayKey);
+    // V10.3: Ở tab Intraday -> Hôm nay, bổ sung cả lệnh đang mở từ các ngày trước chưa đóng
+    const _dayList = cur.list.filter(x =>
+      utc7DayKey(x.time || 0) === _todayKey ||
+      (state.shSetup === 'intraday' && x.status === 'open')
+    );
     const _wkList = cur.list.filter(x => utcWeekKey(x.time || 0) === _thisWkKey);
     const _timeMode = state.shTimeFilter || 'day';
     const all = _timeMode === 'day' ? _dayList : (_timeMode === 'week' ? _wkList : cur.list);
@@ -9826,7 +9834,7 @@
         <span>AvgR: <b class="${_v81.avgR >= 0 ? 'up' : 'down'}">${_v81.avgR >= 0 ? '+' : ''}${_v81.avgR}R</b> · DD: <b class="down">-${_v81.maxDrawdownR}R</b></span>
       </div>
       <div style="display:flex;flex-wrap:wrap;gap:6px;margin:0 0 5px;padding:4px 7px;border-radius:6px;background:var(--bg-2);border:1px dashed var(--border);font-size:9px;color:var(--text-2);line-height:1.35">
-        <span><b>Kiểm toán V10.2</b></span>
+        <span><b>Kiểm toán V10.3</b></span>
         <button type="button" id="btnExportAuditJson" style="margin-left:auto;font-size:8.8px;padding:1px 6px;border-radius:4px;border:1px solid var(--border);background:var(--bg-1);color:var(--text-1);cursor:pointer">Xuất JSON kiểm toán</button>
         <span>Gốc: <b>${_audit.totalRaw}</b> · Hợp lệ: <b class="up">${_audit.validCount}</b> · Trùng: <b>${_audit.duplicateCount}</b></span>
         <span>Lỗi TS: <b class="${(_audit.missingClosedAt + _audit.unexpectedClosedAt) > 0 ? 'down' : 'up'}">${_audit.missingClosedAt + _audit.unexpectedClosedAt}</b> · Cũ&gt;24h: <b>${_audit.staleCount}</b></span>
@@ -9933,7 +9941,7 @@
         </div>
         ${tpBadges}
         <div class="sh-meta" style="margin-top:2px;color:var(--text-3);font-size:9.8px">
-          <span>🕒 Vào: ${fmtTimeUtc7(s.time)}</span>
+          <span>🕒 Vào: ${(s.status === 'open' && utc7DayKey(s.time || 0) !== _todayKey) ? `<b style="color:#dc2626">${fmtTimeUtc7(s.time)} (Mở ngày trước)</b>` : fmtTimeUtc7(s.time)}</span>
           <span>${s.atrTf ? 'ATR ' + TF_LBL[s.atrTf] : (s.source === 'live' ? 'Live' : 'Lịch sử')}${s.tightRange ? ' · Biên hẹp' : ''}${s.isSideway ? ' · Sideway' : ''}</span>
         </div>
         <details style="margin-top:3px;font-size:9px;color:var(--text-3)">
@@ -10177,7 +10185,18 @@
       setup: 'smc',
       srcSetupLbl: 'SMC'
     }));
-    const allRaw = [..._intradayRaw, ..._fibRaw, ..._fvgH1Raw, ..._smcRaw].filter(x => x.status !== 'expired');
+    // V10.3: Khử trùng triệt để khi đồng bộ Bot (tránh tính lặp FVG H1 / SMC / Fib đã nằm trong Intraday)
+    const _seenBotSync = new Set();
+    const allRaw = [];
+    for (const x of [..._intradayRaw, ..._fibRaw, ..._fvgH1Raw, ..._smcRaw]) {
+      if (!x || x.status === 'expired') continue;
+      const _idKey = x.id || `${sym}_${x.side}_${x.time || 0}_${Math.round((Number(x.entry) || 0) * 10)}`;
+      const _geoKey = `${sym}_${x.side}_${Math.round((Number(x.entry) || 0) * 10)}_${Math.round((x.time || 0) / 900000)}`;
+      if (_seenBotSync.has(_idKey) || _seenBotSync.has(_geoKey)) continue;
+      _seenBotSync.add(_idKey);
+      _seenBotSync.add(_geoKey);
+      allRaw.push(x);
+    }
     // Tự động lưu hiệu quả các tuần cũ trong lịch sử để so sánh với tuần hiện tại
     const prevWeeks = {};
     for (const s of allRaw) {
@@ -10733,7 +10752,7 @@
         <div class="bot-hd">
           <div class="bot-title">${title}</div>
           <div class="bot-actions">
-            <span class="bot-unified-tag" title="Đồng bộ TOÀN BỘ lệnh Win / Loss / Đang mở từ Intraday (H4 ưu tiên + H1)">0.005 lot · TP XAU $15 / BTC $10</span>
+            <span class="bot-unified-tag" title="Đồng bộ TOÀN BỘ lệnh Win / Loss / Đang mở từ Intraday (H4 ưu tiên + H1)">0.005 lot · TP XAU $15</span>
             <button class="bot-toggle ${bot.enabled ? 'on' : ''}" data-bot-toggle="${sym}">${bot.enabled ? '● BẬT' : 'TẮT'}</button>
             <button class="btn-sec" style="height:21px;font-size:9.5px;padding:0 6px" data-bot-scan="${sym}" data-bottf="15m" title="Quét tín hiệu quá khứ">Quét</button>
             <button class="btn-sec" style="height:21px;font-size:9.5px;padding:0 6px" data-bot-reset="${sym}" title="Đặt lại $10k">↺</button>
@@ -11286,7 +11305,11 @@
         rawSymList = btcOpen ? [btcOpen] : (btcPend ? [btcPend] : []);
       }
       for (const s of rawSymList) {
-        const k = s.id || `${bSym}_${s.setup || ''}_${s.side}_${s.time || s.openTime || 0}`;
+        const kId = s.id || '';
+        const kGeo = `${bSym}_${s.side}_${Math.round((Number(s.entry) || 0) * 10)}_${Math.round(((s.time || s.openTime || 0)) / 900000)}`;
+        if ((kId && seenBotKey.has(kId)) || seenBotKey.has(kGeo)) continue;
+        if (kId) seenBotKey.add(kId);
+        const k = kGeo;
         if (seenBotKey.has(k)) continue;
         seenBotKey.add(k);
         const contract = symMeta(bSym).contract || 1;
