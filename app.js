@@ -2173,8 +2173,26 @@
     };
   }
 
+  // V8.7: Hàm xử lý chung duy nhất thứ tự chạm SL / TP1 / TP2 / TP3 trên 1 nến OHLC (dùng chung giữa Audit & Backtest)
+  function resolveBarOutcomeV87(side, bar, sl, tp1, tp2 = null, tp3 = null) {
+    if (!bar) return { outcome: 'UNKNOWN', hitSl: false, hitTp1: false, hitTp2: false, hitTp3: false, exitPrice: null, barTime: null };
+    const isLong = side === 'long';
+    const hitSl = Number.isFinite(+sl) && (isLong ? bar.l <= +sl : bar.h >= +sl);
+    const hitTp1 = Number.isFinite(+tp1) && (isLong ? bar.h >= +tp1 : bar.l <= +tp1);
+    const hitTp2 = tp2 != null && Number.isFinite(+tp2) && (isLong ? bar.h >= +tp2 : bar.l <= +tp2);
+    const hitTp3 = tp3 != null && Number.isFinite(+tp3) && (isLong ? bar.h >= +tp3 : bar.l <= +tp3);
+    if (hitSl && (hitTp1 || hitTp2 || hitTp3)) {
+      return { outcome: 'AMBIGUOUS_BAR', hitSl: true, hitTp1, hitTp2, hitTp3, exitPrice: null, barTime: bar.t ?? null };
+    }
+    if (hitSl) return { outcome: 'SL', hitSl: true, hitTp1: false, hitTp2: false, hitTp3: false, exitPrice: +sl, barTime: bar.t ?? null };
+    if (hitTp3) return { outcome: 'TP3', hitSl: false, hitTp1: true, hitTp2: true, hitTp3: true, exitPrice: +tp3, barTime: bar.t ?? null };
+    if (hitTp2) return { outcome: 'TP2', hitSl: false, hitTp1: true, hitTp2: true, hitTp3: false, exitPrice: +tp2, barTime: bar.t ?? null };
+    if (hitTp1) return { outcome: 'TP1', hitSl: false, hitTp1: true, hitTp2: false, hitTp3: false, exitPrice: +tp1, barTime: bar.t ?? null };
+    return { outcome: 'NONE', hitSl: false, hitTp1: false, hitTp2: false, hitTp3: false, exitPrice: null, barTime: bar.t ?? null };
+  }
+
   // V8.2 Audit Trail & Timeline Integrity (event_id, created_at, updated_at, event_at, closed_at, duration_seconds, data_source, audit_log)
-  function applyAuditTrailV82(signals, sym = 'XAUUSD', nowTs = Date.now()) {
+  function applyAuditTrailV82(signals, sym = 'XAUUSD', nowTs = Date.now(), opts = {}) {
     const list = signals || [];
     const dataSource = sym === 'BTCUSDT' ? 'Binance' : 'Twelve Data XAU/USD';
     const seenEventIds = new Set();
@@ -2221,7 +2239,28 @@
       }
       log.sort((a, b) => (a.ts || 0) - (b.ts || 0));
 
-      // Root-cause classification for LOSS / SL records (Section 6)
+      // V8.6: Xác minh SL trực tiếp bằng nến OHLC (không chỉ dựa vào metadata)
+      const barsForVerify = (typeof opts === 'object' && opts && Array.isArray(opts.ohlcBars)) ? opts.ohlcBars : [];
+      let closeBarOhlc = null;
+      let slVerifyStatus = 'NOT_CHECKED';
+      let ambiguousFromOhlc = false;
+      if (st === 'loss' && closedAt != null && barsForVerify.length) {
+        const hitBar = barsForVerify.find(b => b && b.t <= closedAt && closedAt < b.t + 900000)
+          || barsForVerify.slice().reverse().find(b => b && Math.abs(b.t - closedAt) <= 3600000);
+        if (hitBar) {
+          closeBarOhlc = { t: hitBar.t, o: hitBar.o, h: hitBar.h, l: hitBar.l, c: hitBar.c };
+          const _res = resolveBarOutcomeV87(s.side, hitBar, s.sl, s.tp1, s.tp2, s.tp3);
+          if (_res.outcome === 'AMBIGUOUS_BAR') { slVerifyStatus = 'AMBIGUOUS_BAR'; ambiguousFromOhlc = true; }
+          else if (_res.outcome === 'SL') slVerifyStatus = 'CONFIRMED_SL_OHLC';
+          else slVerifyStatus = 'SL_NOT_TOUCHED_ANOMALY';
+        } else {
+          slVerifyStatus = 'UNKNOWN';
+        }
+      } else if (st === 'loss') {
+        slVerifyStatus = 'UNKNOWN';
+      }
+
+      // Root-cause classification for LOSS / SL records (Section 6 + V8.6 OHLC proof)
       let lossCause = null;
       if (st === 'loss') {
         lossTraceCount++;
@@ -2229,7 +2268,10 @@
         else if (s.duplicateStatus === 'duplicate_of' || s.duplicateStatus === 'same_setup') lossCause = 'Bản ghi trùng / cùng setup';
         else if (closedAt == null) lossCause = 'Thiếu timestamp đóng lệnh';
         else if (closedAt < createdAt) lossCause = 'Timestamp lệch (đóng trước mở)';
-        else lossCause = 'Đúng quy tắc SL (có bằng chứng log)';
+        else if (slVerifyStatus === 'AMBIGUOUS_BAR') lossCause = 'AMBIGUOUS_BAR (nến chạm cả SL & TP1)';
+        else if (slVerifyStatus === 'CONFIRMED_SL_OHLC') lossCause = 'CONFIRMED_SL_OHLC (đã xác minh chạm SL qua OHLC)';
+        else if (slVerifyStatus === 'SL_NOT_TOUCHED_ANOMALY') lossCause = 'Bất thường: nến đóng không chạm SL';
+        else lossCause = 'UNKNOWN (thiếu OHLC quanh thời điểm đóng để xác minh)';
       }
 
       if (term && closedAt == null) missingClosedAt++;
@@ -2267,9 +2309,14 @@
       // V8.3: SL Audit (khoảng cách giá & lý do cấu trúc)
       const slDistPts = riskPts > 0 ? +riskPts.toFixed(sym === 'BTCUSDT' ? 1 : 2) : null;
       const slWarn = (sym !== 'BTCUSDT' && slDistPts != null)
-        ? (slDistPts > 45 ? 'SL rộng > 45 giá' : (slDistPts < 3 ? 'SL sát < 3 giá' : 'Hợp lệ'))
+        ? (slDistPts > 45 ? 'SL rộng > 45 giá' : (slDistPts < 3 ? 'SL sát < 3 giá' : 'Trong ngưỡng 3–45 (chưa kiểm cấu trúc)'))
         : '—';
-      const isAmbiguousBar = Boolean(s.ambiguousBar || (typeof s.closeReason === 'string' && s.closeReason.includes('AMBIGUOUS')));
+      const _slTxt = String(s.slReason || s.slSource || s.trigger || '').toUpperCase();
+      const slSource = _slTxt.includes('OB') ? 'OB'
+        : (_slTxt.includes('FVG') ? 'FVG'
+        : (_slTxt.includes('SWING') || _slTxt.includes('STRUCT') ? 'STRUCTURE'
+        : (_slTxt.includes('ATR') ? 'ATR_FALLBACK' : 'UNKNOWN')));
+      const isAmbiguousBar = Boolean(ambiguousFromOhlc || s.ambiguousBar || (typeof s.closeReason === 'string' && s.closeReason.includes('AMBIGUOUS')));
 
       s.event_id = evId;
       s.created_at = createdAt;
@@ -2286,13 +2333,16 @@
       s.realized_R = realizedR;
       s.sl_dist_pts = slDistPts;
       s.sl_audit = slWarn;
+      s.sl_source = slSource;
+      s.sl_verify_status = slVerifyStatus;
+      s.close_bar_ohlc = closeBarOhlc;
       s.ambiguous_bar = isAmbiguousBar;
       s.audit_log = log;
       s.loss_cause = lossCause;
     }
 
     const ambiguousBarCount = list.filter(x => x.ambiguous_bar).length;
-    const slWarnCount = list.filter(x => x.sl_audit && x.sl_audit !== 'Hợp lệ' && x.sl_audit !== '—').length;
+    const slWarnCount = list.filter(x => x.sl_audit && (x.sl_audit.startsWith('SL rộng') || x.sl_audit.startsWith('SL sát'))).length;
 
     return {
       totalRaw: list.length,
@@ -2905,15 +2955,21 @@
     const d1BullOk = d1Bias === 'up' || d1Struct.lastBias === 'up';
     const d1BearOk = d1Bias === 'dn' || d1Struct.lastBias === 'dn';
 
-    // 2. H4: Structure BOS/CHoCH + Fib 0.618-0.786 (prefer 0.705) + OB/FVG confluence
-    const h4Struct = detectStructure(h4, state.cfg?.swingLen || 5);
-    const h4Fvgs = detectFVGs(h4);
-    const h4Obs = detectOBs(h4, 1.05, 5);
-    const h4Last = h4[h4.length - 1]?.c || m15[m15.length - 1]?.c || 0;
-    const h4Atr = (calcATR(h4, 14).slice(-1)[0]) || h4Last * 0.01;
-    const h4Win = h4.slice(-30);
-    const h4Hi = h4Win.length ? Math.max(...h4Win.map(c => c.h)) : h4Last;
-    const h4Lo = h4Win.length ? Math.min(...h4Win.map(c => c.l)) : h4Last;
+    // 2. V8.7 H4: Chỉ dùng nến H4 ĐÃ ĐÓNG + neo Fibonacci theo confirmed swing (fallback 30 nến đóng nếu thiếu swing)
+    const h4Closed = h4.length > 20 ? h4.slice(0, -1) : h4;
+    const h4Struct = detectStructure(h4Closed, state.cfg?.swingLen || 5);
+    const h4Fvgs = detectFVGs(h4Closed);
+    const h4Obs = detectOBs(h4Closed, 1.05, 5);
+    const h4Last = h4Closed[h4Closed.length - 1]?.c || m15[m15.length - 1]?.c || 0;
+    const h4Atr = (calcATR(h4Closed, 14).slice(-1)[0]) || h4Last * 0.01;
+    const h4Piv = detectPivots(h4Closed, Math.min(5, Math.max(3, state.cfg?.swingLen || 5)));
+    const lastSwH = h4Piv.highs.length ? h4Piv.highs[h4Piv.highs.length - 1] : null;
+    const lastSwL = h4Piv.lows.length ? h4Piv.lows[h4Piv.lows.length - 1] : null;
+    const h4Win = h4Closed.slice(-30);
+    const hasConfirmedSw = Boolean(lastSwH && lastSwL && lastSwH.price > lastSwL.price);
+    const h4Hi = hasConfirmedSw ? lastSwH.price : (h4Win.length ? Math.max(...h4Win.map(c => c.h)) : h4Last);
+    const h4Lo = hasConfirmedSw ? lastSwL.price : (h4Win.length ? Math.min(...h4Win.map(c => c.l)) : h4Last);
+    const h4FibAnchor = hasConfirmedSw ? 'CONFIRMED_SWING' : 'ROLLING_FALLBACK';
     const h4Rng = Math.max(h4Hi - h4Lo, h4Atr);
     const fibBuyLo = h4Hi - h4Rng * 0.786, fibBuyHi = h4Hi - h4Rng * 0.618;
     const fibSellLo = h4Lo + h4Rng * 0.618, fibSellHi = h4Lo + h4Rng * 0.786;
@@ -2963,15 +3019,18 @@
       const d1StructLbl = d1Struct.lastBias === 'up' ? '↑' : (d1Struct.lastBias === 'dn' ? '↓' : '→');
       return [
       { text: '2. H4 có cấu trúc rõ ràng.', ok: Boolean(h4Struct.lastEvent), detail: h4Struct.lastEvent ? `${h4Struct.lastEvent.tag} ${h4Struct.lastEvent.dir === 'up' ? '↑' : '↓'}` : 'Đang tích luỹ' },
-      { text: '3. Giá về vùng Fibonacci 0.618–0.786 (ưu tiên 0.705, tuỳ chọn).', ok: isBuy ? h4FibBuy : h4FibSell, optional: true, detail: isBuy ? `${fmtP(fibBuyLo, sym)}–${fmtP(fibBuyHi, sym)}` : `${fmtP(fibSellLo, sym)}–${fmtP(fibSellHi, sym)}` },
+      { text: `3. Giá về vùng Fibonacci 0.618–0.786 (${h4FibAnchor}, tuỳ chọn).`, ok: isBuy ? h4FibBuy : h4FibSell, optional: true, detail: isBuy ? `${fmtP(fibBuyLo, sym)}–${fmtP(fibBuyHi, sym)}` : `${fmtP(fibSellLo, sym)}–${fmtP(fibSellHi, sym)}` },
       { text: '4. Có OB hoặc FVG H4 hợp lưu.', ok: isBuy ? h4BullObFvg : h4BearObFvg, detail: (isBuy ? h4BullObFvg : h4BearObFvg) ? 'Đã hợp lưu vùng H4' : 'Chưa trùng vùng' },
       { text: '5. M15 đã quét thanh khoản (Sweep, tuỳ chọn).', ok: isBuy ? m15SweepSsl : m15SweepBsl, optional: true, detail: isBuy ? (m15Sweeps.recentSsl?.label || 'Chưa quét SSL') : (m15Sweeps.recentBsl?.label || 'Chưa quét BSL') },
       { text: '6. M15 đã xác nhận MSS/CHoCH.', ok: isBuy ? m15BullMss : m15BearMss, detail: (isBuy ? m15BullMss : m15BearMss) ? 'Đã phá cấu trúc M15' : 'Chưa phá' },
       { text: '7. Có FVG hoặc OB M15 tìm Entry.', ok: isBuy ? Boolean(m15BullFvg || m15BullOb) : Boolean(m15BearFvg || m15BearOb), detail: (isBuy ? (m15BullFvg ? 'FVG+' : (m15BullOb ? 'OB+' : 'Chưa có')) : (m15BearFvg ? 'FVG-' : (m15BearOb ? 'OB-' : 'Chưa có'))) },
-      { text: '8. Giá đã retest vùng Entry.', ok: isBuy ? m15RetestBuy : m15RetestSell, detail: (isBuy ? m15RetestBuy : m15RetestSell) ? 'Đang retest vùng' : 'Chờ giá hồi' },
+      { text: '8. Giá đã retest vùng Entry (nến M15 đóng).', ok: isBuy ? m15RetestBuy : m15RetestSell, detail: (isBuy ? m15RetestBuy : m15RetestSell) ? 'Đã xác nhận retest' : 'Chờ nến đóng xác nhận' },
       { text: '9. Đã xác định SL & TP (khung M15).', ok: sigMatchesSide, detail: sigMatchesSide ? `M15: SL ${fmtP(sigM15.sl, sym)} · TP ${fmtP(sigM15.tp1, sym)}` : `Chưa có setup ${isBuy ? 'BUY' : 'SELL'} M15` },
       { text: '10. Risk/Reward đạt tối thiểu 1:2 (tuỳ chọn).', ok: sideRrOk, optional: true, detail: sigMatchesSide ? `TP1 ${sigM15.rr1.toFixed(1)}R · TP2 ${sigM15.rr2.toFixed(1)}R` : '—' }
-    ];
+    ].map(item => ({
+      ...item,
+      auditStatus: item.detail === '—' ? 'NOT_CHECKED' : (item.ok ? 'PASS' : (item.optional ? 'OPTIONAL' : 'FAIL'))
+    }));
     };
 
     const confBuy = detectConfirmCandle(m15, true);
@@ -7568,7 +7627,8 @@
     const _h1ForWave = state.candles[keyOf(state.shSym, '1h')] || [];
     // V8.5 P0 Fix: Tính Wave ID, Audit Trail và giới hạn Re-entry (3 BUY + 3 SELL) trên TOÀN BỘ lịch sử cur.list trước khi lọc ngày/tuần!
     const _waveRegAll = annotateSignalsWithWaveV8(cur.list, state.shSym, _h1ForWave);
-    const _auditFull = applyAuditTrailV82(cur.list, state.shSym);
+    const _m15ForAudit = state.candles[keyOf(state.shSym, '15m')] || [];
+    const _auditFull = applyAuditTrailV82(cur.list, state.shSym, Date.now(), { ohlcBars: _m15ForAudit });
     const _v84Full = applyReentryAndSidewayV84(cur.list, state.shSym);
     const _todayKey = utc7DayKey(Date.now());
     const _thisWkKey = utcWeekKey(Date.now());
@@ -7581,7 +7641,7 @@
       totalRaw: all.length,
       validCount: all.filter(x => x.duplicateStatus !== 'duplicate_of' && x.duplicateStatus !== 'same_setup').length,
       duplicateCount: all.filter(x => x.duplicateStatus === 'duplicate_of' || x.duplicateStatus === 'same_setup').length,
-      slWarnCount: all.filter(x => x.sl_audit && x.sl_audit !== 'Hợp lệ' && x.sl_audit !== '—').length,
+      slWarnCount: all.filter(x => x.sl_audit && (x.sl_audit.startsWith('SL rộng') || x.sl_audit.startsWith('SL sát'))).length,
     };
     const _v84 = _timeMode === 'all' ? _v84Full : {
       ..._v84Full,
@@ -7645,7 +7705,8 @@
         <span>AvgR: <b class="${_v81.avgR >= 0 ? 'up' : 'down'}">${_v81.avgR >= 0 ? '+' : ''}${_v81.avgR}R</b> · DD: <b class="down">-${_v81.maxDrawdownR}R</b></span>
       </div>
       <div style="display:flex;flex-wrap:wrap;gap:6px;margin:0 0 5px;padding:4px 7px;border-radius:6px;background:var(--bg-2);border:1px dashed var(--border);font-size:9px;color:var(--text-2);line-height:1.35">
-        <span><b>Kiểm toán V8.5</b></span>
+        <span><b>Kiểm toán V8.7</b></span>
+        <button type="button" id="btnExportAuditJson" style="margin-left:auto;font-size:8.8px;padding:1px 6px;border-radius:4px;border:1px solid var(--border);background:var(--bg-1);color:var(--text-1);cursor:pointer">Xuất JSON kiểm toán</button>
         <span>Gốc: <b>${_audit.totalRaw}</b> · Hợp lệ: <b class="up">${_audit.validCount}</b> · Trùng: <b>${_audit.duplicateCount}</b></span>
         <span>Lỗi TS: <b class="${(_audit.missingClosedAt + _audit.unexpectedClosedAt) > 0 ? 'down' : 'up'}">${_audit.missingClosedAt + _audit.unexpectedClosedAt}</b> · Cũ&gt;24h: <b>${_audit.staleCount}</b></span>
         <span>Re-entry: <b class="up">${_v84.validReentryCount}</b> · Lặp chạm: <b>${_v84.dupSameTouchCount}</b> · Chặn(3/sóng): <b class="${_v84.waveLimitBlockedCount > 0 ? 'down' : ''}">${_v84.waveLimitBlockedCount}</b> · Giữa range: <b>${_v84.sidewayMidBlockedCount}</b></span>
@@ -7654,6 +7715,37 @@
       <div class="acc-meter"><i style="width:${wr}%;background:${wr >= 55 ? 'var(--up)' : (wr >= 45 ? 'var(--gold)' : 'var(--down)')}"></i></div>
     `;
 
+    const _expBtn = $('#btnExportAuditJson');
+    if (_expBtn) {
+      _expBtn.onclick = () => {
+        try {
+          const payload = {
+            version: 'V8.6',
+            exportedAt: new Date().toISOString(),
+            symbol: symMeta(state.shSym).label,
+            dataSource: _audit.dataSource,
+            summary: { audit: _audit, wave: { tradeWr: _v81.tradeWr, setupWr: _v81.setupWr, waveWr: _v81.waveWr, avgR: _v81.avgR, maxDdR: _v81.maxDrawdownR }, v84: _v84 },
+            records: cur.list.map(x => ({
+              event_id: x.event_id, waveId: x.waveId, setupId: x.setupId, obId: x.obId,
+              sym: x.sym, tf: x.tf, side: x.side, status: x.status, lifecycle_status: x.lifecycle_status,
+              entry: x.entry, sl: x.sl, tp1: x.tp1, tp2: x.tp2, tp3: x.tp3,
+              sl_source: x.sl_source, sl_dist_pts: x.sl_dist_pts, sl_verify_status: x.sl_verify_status,
+              ambiguous_bar: x.ambiguous_bar, planned_RR: x.planned_RR, realized_R: x.realized_R,
+              created_at: x.created_at, pending_at: x.pending_at, filled_at: x.filled_at,
+              closed_at: x.closed_at, closePrice: x.closePrice, closeReason: x.closeReason,
+              close_bar_ohlc: x.close_bar_ohlc, loss_cause: x.loss_cause,
+              reentryStatus: x.reentryStatus, v84Allowed: x.v84Allowed, audit_log: x.audit_log
+            }))
+          };
+          const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+          const a = document.createElement('a');
+          a.href = URL.createObjectURL(blob);
+          a.download = `XAUPRO_audit_V86_${symMeta(state.shSym).label}_${new Date().toISOString().slice(0,10)}.json`;
+          a.click();
+          setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+        } catch (e) { toast('Lỗi xuất JSON: ' + (e?.message || e)); }
+      };
+    }
     $$('.sh-flt-btn').forEach(b => b.classList.toggle('active', b.dataset.shflt === state.shFilter));
     const _ordRank = (st) => st === 'pending' ? 0 : (st === 'open' ? 1 : 2);
     const _grdRank = (g) => g === 'A+' ? 3 : (g === 'A' ? 2 : (g === 'B' ? 1 : 0));
@@ -7711,7 +7803,7 @@
           <summary style="cursor:pointer;user-select:none">🔎 Truy vết: <code>${s.event_id || '—'}</code> · ${s.data_source || '—'}${s.duration_seconds != null ? ` · ${Math.round(s.duration_seconds / 60)}p` : ''}</summary>
           <div style="margin-top:3px;padding:4px 6px;border-radius:4px;background:var(--bg-2);border:1px solid var(--border);line-height:1.45">
             <div><b>Vòng đời:</b> ${s.lifecycle_status || '—'} · <b>V8.4:</b> ${s.v84Note || '—'}</div>
-            <div><b>OB:</b> <code>${s.obId || '—'}</code> · <b>SL:</b> ${s.sl_dist_pts != null ? s.sl_dist_pts : '—'} (${s.sl_audit || '—'})</div>
+            <div><b>OB:</b> <code>${s.obId || '—'}</code> · <b>SL:</b> ${s.sl_dist_pts != null ? s.sl_dist_pts : '—'} [${s.sl_source || 'UNKNOWN'}] · ${s.sl_audit || '—'}</div>
             <div><b>Planned RR:</b> ${s.planned_RR ? `TP1 ${s.planned_RR.rr1 ?? '—'}R / TP2 ${s.planned_RR.rr2 ?? '—'}R / TP3 ${s.planned_RR.rr3 ?? '—'}R` : '—'} · <b>Realized R:</b> ${s.realized_R != null ? (s.realized_R >= 0 ? '+' : '') + s.realized_R + 'R' : '—'}</div>
             ${s.loss_cause ? `<div><b>Nguyên nhân SL/LOSS:</b> ${s.loss_cause}</div>` : ''}
             ${(s.audit_log || []).map(ev => `<div>• <b>${ev.event}</b> (${fmtTimeUtc7(ev.ts)})${ev.price != null ? ` @ ${fmtP(ev.price, s.sym)}` : ''}${ev.reason ? ` — ${ev.reason}` : ''}</div>`).join('')}
