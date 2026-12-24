@@ -2755,14 +2755,25 @@
   }
 
   // Fast on-chart historical backtest for real win-rate %
-  function calcHistoricalAccuracy(arr, side) {
-    if (!arr || arr.length < 70) return { winRate: null, wins: 0, total: 0 };
+  function _sampleTierV92(n) {
+    if (n < 30) return 'Chưa đủ kết luận (<30)';
+    if (n < 50) return 'Đang đánh giá (30–49)';
+    return 'Đủ mẫu phân loại (≥50)';
+  }
+
+  function calcHistoricalAccuracy(arr, side, opts = {}) {
+    if (!arr || arr.length < 70) {
+      return { winRate: null, wins: 0, losses: 0, total: 0, ambiguous: 0, profitFactor: 0, expectancyR: 0, avgR: 0, netR: 0, maxDdR: 0, sampleTier: _sampleTierV92(0) };
+    }
     const isLong = side === 'long';
     const atrArr = calcATR(arr, 14);
     const ema50 = calcEMA(arr, 50);
-    let wins = 0, total = 0;
+    const costR = Number.isFinite(opts.costR) ? opts.costR : 0.05;
+    let wins = 0, losses = 0, total = 0, ambiguous = 0;
+    let eq = 0, peak = 0, maxDd = 0, grossWin = 0, grossLoss = 0;
 
-    for (let i = 52; i < arr.length - 14; i += 3) {
+    // V9.2: Không cho giao dịch chồng lấn (nhảy i tới exitIdx sau khi lệnh trước đóng)
+    for (let i = 52; i < arr.length - 14; i++) {
       const c = arr[i], p = arr[i - 1];
       const atr = atrArr[i] || (c.c * 0.004);
       const e50 = ema50[i] || c.c;
@@ -2778,21 +2789,35 @@
       const sl = isLong ? entry - atr * 1.2 : entry + atr * 1.2;
       const tp = isLong ? entry + atr * 1.8 : entry - atr * 1.8; // 1.5R
       let outcome = 0;
-      for (let j = i + 1; j <= Math.min(arr.length - 1, i + 14); j++) {
-        if (isLong) {
-          if (arr[j].l <= sl) { outcome = -1; break; }
-          if (arr[j].h >= tp) { outcome = 1; break; }
-        } else {
-          if (arr[j].h >= sl) { outcome = -1; break; }
-          if (arr[j].l <= tp) { outcome = 1; break; }
-        }
+      let ambBar = false;
+      let exitIdx = i;
+      const endJ = Math.min(arr.length - 1, i + 14);
+      for (let j = i + 1; j <= endJ; j++) {
+        const res = resolveBarOutcomeV87(side, arr[j], sl, tp);
+        if (res.outcome === 'AMBIGUOUS_BAR') { outcome = -1; ambBar = true; exitIdx = j; break; }
+        if (res.outcome === 'SL') { outcome = -1; exitIdx = j; break; }
+        if (res.outcome === 'TP1') { outcome = 1; exitIdx = j; break; }
       }
       if (outcome !== 0) {
+        const r = +((outcome === 1 ? 1.5 : -1.0) - costR).toFixed(2);
         total++;
-        if (outcome === 1) wins++;
+        if (outcome === 1) { wins++; grossWin += r; }
+        else { losses++; grossLoss += Math.abs(r); if (ambBar) ambiguous++; }
+        eq += r;
+        if (eq > peak) peak = eq;
+        if (eq - peak < maxDd) maxDd = eq - peak;
+        i = exitIdx;
       }
     }
-    return { winRate: total >= 3 ? Math.round((wins / total) * 100) : null, wins, total };
+    const netR = +eq.toFixed(2);
+    const avgR = total > 0 ? +(netR / total).toFixed(2) : 0;
+    const pf = grossLoss > 0 ? +(grossWin / grossLoss).toFixed(2) : (grossWin > 0 ? 99 : 0);
+    return {
+      winRate: total >= 3 ? Math.round((wins / total) * 100) : null,
+      wins, losses, total, ambiguous,
+      profitFactor: pf, expectancyR: avgR, avgR, netR, maxDdR: +maxDd.toFixed(2),
+      sampleTier: _sampleTierV92(total)
+    };
   }
 
   // Dedicated SMC H2 -> M45 -> M15 Entry Filter (exact 7-criteria matrix + 10-step checklist + %)
@@ -3366,13 +3391,15 @@
       ];
       const passed = checks.filter(c => c.ok).length;
       const pct = Math.round((passed / checks.length) * 100);
+      const rejectReasons = checks.filter(c => !c.ok && c.key !== 'sw').map(c => c.key);
       const stateLbl = (!h4Ok || h1Sideway) ? 'invalidated'
         : (h1BosOk && h1ZoneOk && m15BrkOk && m15RetOk && plan.rrOk ? 'entry'
+        : (h1BosOk && h1ZoneOk && m15BrkOk && !m15RetOk ? 'WAIT_RETEST'
         : (h1BosOk && h1ZoneOk && (m15SwOk || m15BrkOk) ? 'confirmed'
-        : 'candidate'));
+        : 'candidate')));
       const grade = stateLbl === 'entry' && m15SwOk && m15DispOk ? 'A+'
         : (stateLbl === 'entry' ? 'A' : (stateLbl === 'confirmed' ? 'B' : 'C'));
-      return { checks, pct, stateLbl, grade };
+      return { checks, pct, stateLbl, grade, rejectReasons };
     };
 
     const longEval = evalSide(true);
@@ -3559,6 +3586,7 @@
         expectancyR: closed.length ? +(eq / closed.length).toFixed(2) : 0,
         netR: +eq.toFixed(2),
         maxDdR: +maxDd.toFixed(2),
+        sampleTier: _sampleTierV92(closed.length),
         bySide: {
           long: closed.filter(s => s.side === 'long').length,
           short: closed.filter(s => s.side === 'short').length,
@@ -5463,7 +5491,7 @@
       mxBox.innerHTML = `<div class="smc-matrix">` + list.map(c =>
         `<div class="mx-row ${c.ok ? 'ok' : 'no'}"><span>${c.label}</span><b>${c.ok ? '✓' : '✕'} ${c.detail}</b></div>`
       ).join('') + `</div>`;
-      if (stBox) stBox.innerHTML = `<div style="font-size:11px;color:var(--muted);padding:4px 0">Tách độc lập với Swing H4/M15 · Chỉ dùng nến đã đóng H4/H1/M15 · MaxDD ${bt.maxDdR}R · Exp ${bt.expectancyR}R/lệnh.</div>`;
+      if (stBox) stBox.innerHTML = `<div style="font-size:11px;color:var(--muted);padding:4px 0">Tách độc lập với Swing H4/M15 · Nến đóng H4/H1/M15 · MaxDD ${bt.maxDdR}R · Exp ${bt.expectancyR}R/lệnh · Mẫu: <b>${bt.sampleTier || ''}</b>.</div>`;
       return;
     }
 
@@ -7054,7 +7082,7 @@
   }
 
   function buildSmcM15SignalsForSym(sym, limit = 100) {
-    // V7.2: Đã tắt SMC M15 (chỉ giữ H4/M15, Fibonacci, 1H PK kép)
+    // V7.2–V9.2: Chủ động tắt SMC M15 (chỉ giữ Swing H4/M15, Intraday H4-H1-M15, Fibonacci, 1H PK kép)
     return [];
     // V6.3: Khớp 100% cài đặt TradingView của bạn (LuxAlgo Swing = 25, Simple MSS Pivot = 3, Break = Close, FVG Filter)
     // Độc lập hoàn toàn (không khóa hướng, không cắt cuối tuần), ĐÓNG LỆNH NGAY khi hoàn thành BSL/SSL ngược lại rồi chờ tín hiệu mới.
@@ -8233,7 +8261,7 @@
         <span>AvgR: <b class="${_v81.avgR >= 0 ? 'up' : 'down'}">${_v81.avgR >= 0 ? '+' : ''}${_v81.avgR}R</b> · DD: <b class="down">-${_v81.maxDrawdownR}R</b></span>
       </div>
       <div style="display:flex;flex-wrap:wrap;gap:6px;margin:0 0 5px;padding:4px 7px;border-radius:6px;background:var(--bg-2);border:1px dashed var(--border);font-size:9px;color:var(--text-2);line-height:1.35">
-        <span><b>Kiểm toán V9.1</b></span>
+        <span><b>Kiểm toán V9.2</b></span>
         <button type="button" id="btnExportAuditJson" style="margin-left:auto;font-size:8.8px;padding:1px 6px;border-radius:4px;border:1px solid var(--border);background:var(--bg-1);color:var(--text-1);cursor:pointer">Xuất JSON kiểm toán</button>
         <span>Gốc: <b>${_audit.totalRaw}</b> · Hợp lệ: <b class="up">${_audit.validCount}</b> · Trùng: <b>${_audit.duplicateCount}</b></span>
         <span>Lỗi TS: <b class="${(_audit.missingClosedAt + _audit.unexpectedClosedAt) > 0 ? 'down' : 'up'}">${_audit.missingClosedAt + _audit.unexpectedClosedAt}</b> · Cũ&gt;24h: <b>${_audit.staleCount}</b></span>
