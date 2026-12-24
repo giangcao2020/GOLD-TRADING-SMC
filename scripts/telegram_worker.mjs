@@ -1220,13 +1220,11 @@ function analyzeXauFibExt(symLabel, m15, h1, dec = 2, h4 = []) {
   return out.sort((a, b) => (b.time || 0) - (a.time || 0));
 }
 
-// V10.6: Fibonacci Extension khung M15 (tương tự H1/H4)
+// V10.7: Fibonacci Extension khung M15 (Limit biên C / OB open · SL sau FVG sóng A->B sau C · TP 0.85 / 1.272 / 1.886)
 function analyzeXauFibExtM15(symLabel, m15, h1 = [], dec = 2) {
   const swingLen = 5;
   if (!Array.isArray(m15) || m15.length < 40) return [];
   const atr15 = _calcAtrTw(m15, 14);
-  const ema14 = _calcEmaTw(m15, 14);
-  const rsi15 = calcRSI(m15, 14);
   const pivs = _detectPivotsTw(m15, swingLen);
   if (pivs.length < 3) return [];
   const out = [];
@@ -1262,11 +1260,40 @@ function analyzeXauFibExtM15(symLabel, m15, h1 = [], dec = 2) {
     }
 
     const buf = Math.max(aVal * 0.25, C.price * 0.0004);
-    const entry = +C.price.toFixed(dec);
-    const tp1 = +(isLong ? (C.price + leg * 1.0) : (C.price - leg * 1.0)).toFixed(dec);
+    // Entry Limit tại biên điểm C (nếu quanh C có OB thì lấy giá mở cửa OB)
+    let entry = +C.price.toFixed(dec);
+    let hasOb = false;
+    const obStart = Math.max(0, C.idx - 2);
+    const obEnd = Math.min(m15.length - 1, C.idx + 1);
+    for (let k = obEnd; k >= obStart; k--) {
+      const b = m15[k];
+      const isObCandle = isLong ? (b.c < b.o) : (b.c > b.o);
+      if (!isObCandle) continue;
+      const okPos = isLong ? (b.o <= C.price + aVal * 0.1) : (b.o >= C.price - aVal * 0.1);
+      if (okPos) { entry = +b.o.toFixed(dec); hasOb = true; break; }
+    }
+
+    // TP1 / TP2 / TP3: Ext 0.85 / 1.272 / 1.886
+    const tp1 = +(isLong ? (C.price + leg * 0.85) : (C.price - leg * 0.85)).toFixed(dec);
     const tp2 = +(isLong ? (C.price + leg * 1.272) : (C.price - leg * 1.272)).toFixed(dec);
-    const tp3 = +(isLong ? (C.price + leg * 1.414) : (C.price - leg * 1.414)).toFixed(dec);
-    const sl = +(isLong ? (Math.min(C.price, A.price) - buf) : (Math.max(C.price, A.price) + buf)).toFixed(dec);
+    const tp3 = +(isLong ? (C.price + leg * 1.886) : (C.price - leg * 1.886)).toFixed(dec);
+
+    // SL: đặt sau FVG của sóng A->B nằm sau sóng C (fallback: sau A/C)
+    const abLo = Math.max(2, Math.min(A.idx, B.idx) + 2);
+    const abHi = Math.min(m15.length - 1, Math.max(A.idx, B.idx));
+    let bestFvg = null;
+    for (let k = abLo; k <= abHi; k++) {
+      const b0 = m15[k - 2], b2 = m15[k];
+      if (!b0 || !b2) continue;
+      if (isLong && b2.l > b0.h && b0.h < Math.min(C.price, entry)) {
+        if (!bestFvg || b0.h > bestFvg.bot) bestFvg = { bot: b0.h, top: b2.l };
+      } else if (!isLong && b2.h < b0.l && b0.l > Math.max(C.price, entry)) {
+        if (!bestFvg || b0.l < bestFvg.top) bestFvg = { bot: b2.h, top: b0.l };
+      }
+    }
+    const sl = bestFvg
+      ? +(isLong ? (bestFvg.bot - buf) : (bestFvg.top + buf)).toFixed(dec)
+      : +(isLong ? (Math.min(C.price, A.price) - buf) : (Math.max(C.price, A.price) + buf)).toFixed(dec);
     if ((isLong && !(sl < entry && entry < tp1)) || (!isLong && !(sl > entry && entry > tp1))) continue;
 
     const confIdx = C.idx + swingLen;
@@ -1274,25 +1301,23 @@ function analyzeXauFibExtM15(symLabel, m15, h1 = [], dec = 2) {
 
     let filledIdx = -1;
     let cancelReason = '';
-    for (let j = confIdx; j < Math.min(m15.length, confIdx + 24); j++) {
+    const scanEnd = Math.min(m15.length, confIdx + 32);
+    for (let j = confIdx; j < scanEnd; j++) {
       const b = m15[j];
-      if ((isLong && b.l <= sl) || (!isLong && b.h >= sl)) { cancelReason = `Phá SL ${sl}`; break; }
-      if ((isLong && b.h >= tp1) || (!isLong && b.l <= tp1)) { cancelReason = `Chạm TP1 ${tp1} trước Entry`; break; }
-      const touched = (b.l <= entry && b.h >= entry) || j === confIdx;
-      const emaOk = ema14[j] == null || (isLong ? b.c >= ema14[j] : b.c <= ema14[j]);
-      const rsiOk = rsi15[j] == null || (isLong ? rsi15[j] >= 48 : rsi15[j] <= 52);
-      if (touched && emaOk && rsiOk) { filledIdx = j; break; }
+      if ((isLong && b.l <= sl) || (!isLong && b.h >= sl)) { cancelReason = `Phá SL ${sl} trước khi khớp`; break; }
+      if ((isLong && b.h >= tp1) || (!isLong && b.l <= tp1)) { cancelReason = `Chạm TP1 ${tp1} trước khi khớp`; break; }
+      if (isLong ? (b.l <= entry) : (b.h >= entry)) { filledIdx = j; break; }
     }
     const id = `fibm15_${symLabel}_${C.t}`;
     usedCTs.add(C.t);
 
     if (cancelReason) {
-      out.push({ id, sym: symLabel, setupTag: 'Fib Ext M15', side, status: 'cancelled', time: m15[confIdx].t, entry, sl, tp1, tp2, tp3, closeReason: cancelReason });
+      out.push({ id, sym: symLabel, setupTag: hasOb ? 'Fib Ext M15 (OB)' : 'Fib Ext M15', side, status: 'cancelled', time: m15[confIdx].t, entry, sl, tp1, tp2, tp3, closeReason: cancelReason });
       continue;
     }
     if (filledIdx < 0) {
-      if ((m15.length - 1 - confIdx) <= 24) {
-        out.push({ id, sym: symLabel, setupTag: 'Fib Ext M15', side, status: 'pending', time: m15[confIdx].t, entry, sl, tp1, tp2, tp3, hitTp1: false, hitTp2: false, hitTp3: false });
+      if ((m15.length - 1 - confIdx) <= 32) {
+        out.push({ id, sym: symLabel, setupTag: hasOb ? 'Fib Ext M15 (OB)' : 'Fib Ext M15', side, status: 'pending', time: m15[confIdx].t, entry, sl, tp1, tp2, tp3, hitTp1: false, hitTp2: false, hitTp3: false });
       }
       continue;
     }
@@ -1307,12 +1332,12 @@ function analyzeXauFibExtM15(symLabel, m15, h1 = [], dec = 2) {
       if (isLong ? b.h >= tp2 : b.l <= tp2) hitTp2 = true;
       if (isLong ? b.h >= tp3 : b.l <= tp3) hitTp3 = true;
       if (hitTp1 && status === 'open') {
-        status = 'win'; closePrice = tp1; closeTime = b.t; closeReason = 'Chạm TP1 (Fib Ext M15)';
+        status = 'win'; closePrice = tp1; closeTime = b.t; closeReason = 'Chạm TP1 (Ext 0.85)';
       }
     }
     const priceDelta = closePrice != null ? +((isLong ? closePrice - entry : entry - closePrice)).toFixed(dec) : null;
     out.push({
-      id, sym: symLabel, setupTag: 'Fib Ext M15', side, status,
+      id, sym: symLabel, setupTag: hasOb ? 'Fib Ext M15 (OB)' : 'Fib Ext M15', side, status,
       time: m15[filledIdx].t, entry, sl, tp1, tp2, tp3,
       hitTp1, hitTp2, hitTp3, closePrice, closeTime, closeReason, priceDelta
     });
