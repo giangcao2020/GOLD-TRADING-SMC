@@ -6411,27 +6411,12 @@
           // Đồng thuận xu hướng HTF tại đúng thời điểm quá khứ + nhận diện hướng sideway (tránh đánh ngược trend gây SL)
           const htfArrForSetup = state.candles[keyOf(sym, setupAtrTf)] || [];
           const htfBiasAtT = getHtfBiasAtTime(htfArrForSetup, c.t);
-          const swAtI = detectSidewayTargetDir(arr, i);
+          // V9.9.3 (v156): Đồng bộ 100% logic H4/M15 với Telegram worker (chỉ lọc H4, gỡ sideway override / H1 EMA14+RSI50 / checkEmaPullbackZone)
           let isLong = e20 >= e50;
-          if (swAtI.isSideway && swAtI.dir !== 'flat') {
-            isLong = swAtI.dir === 'up';
-          }
-          // Cho phép ngược hướng MTF nếu nến khung nhỏ (ưu tiên M10/M15) đảo chiều mạnh VÀ trùng đường EMA
           let counterMtfTag = '';
           const isCounterMtf = (htfBiasAtT === 'up' && !isLong) || (htfBiasAtT === 'dn' && isLong);
           // V122: Cấm tuyệt đối đánh ngược xu hướng H4 (Strict Trend)
           if (isCounterMtf) continue;
-          // V7.2: Lọc thêm H1 giá so với EMA14 + RSI14 khung H1 so với mốc 50 (tăng WR H4/M15 lên ~55.4%, PF 1.52)
-          if (_h1ArrFilt.length >= 20) {
-            const _h1i = _getH1IdxAtFilt(c.t);
-            if (_h1i >= 0 && _h1Ema14Filt[_h1i] != null && _h1Rsi14Filt[_h1i] != null) {
-              if (isLong && (_h1ArrFilt[_h1i].c <= _h1Ema14Filt[_h1i] || _h1Rsi14Filt[_h1i] <= 50)) continue;
-              if (!isLong && (_h1ArrFilt[_h1i].c >= _h1Ema14Filt[_h1i] || _h1Rsi14Filt[_h1i] >= 50)) continue;
-            }
-          }
-          // Tránh vào ngược nhịp hồi mạnh tại cụm EMA 20/34/50/89/200
-          const emaZoneI = checkEmaPullbackZone(arr, i, isLong, atr);
-          if (emaZoneI.blockEntry) continue;
           const pastWin = arr.slice(Math.max(0, i - 20), i - 2);
           const prevHigh20 = pastWin.length ? Math.max(...pastWin.map(b => b.h)) : c.h;
           const prevLow20 = pastWin.length ? Math.min(...pastWin.map(b => b.l)) : c.l;
