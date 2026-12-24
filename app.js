@@ -9684,15 +9684,18 @@
 
   function buildIntradaySignalsForSym(sym, limit = 100) {
     if (sym === 'PAXGUSDT' && !isXauSourceUnified()) return [];
-    // V123: Tích hợp toàn bộ tín hiệu chuẩn (H4/M15 Strict Trend bỏ OB+MSS/OTE + 1H PK kép + Fib Ext) cho CẢ XAU & BTC
+    // V10.1: Intraday gom toàn bộ các phương pháp còn lại trong ngày (H4/M15, 1H PK kép, FVG H1, SMC, Fibonacci)
     const h4 = buildRecentSignalHistoryForSym(sym, 100, 'h4').filter(x => x.status !== 'expired');
     const h1d = buildH1DivSignalsForSym(sym, 100).filter(x => x.status !== 'expired');
-    const fibx = buildFibExtSignalsForSym(sym, 100).filter(x => x.status !== 'expired');
+    const fvg = (typeof buildFvgH1SignalsForSym === 'function' ? buildFvgH1SignalsForSym(sym, 100) : []).filter(x => x.status !== 'expired');
+    const smc = (typeof buildSmcSignalsForSym === 'function' ? buildSmcSignalsForSym(sym, 100) : []).filter(x => x.status !== 'expired');
+    const fibx = (typeof buildFibExtSignalsForSym === 'function' ? buildFibExtSignalsForSym(sym, 100) : []).filter(x => x.status !== 'expired');
     const h4Clean = h4.filter(x => !(String(x.entryTrigger || '').includes('OTE') || String(x.ictTag || '').includes('OTE') || String(x.entryTrigger || '').includes('OB mới + MSS')));
-    const pool = [...h4Clean, ...h1d, ...fibx].map(x => ({
+    const labelOf = (x) => x.srcSetupLbl || (x.setup === 'h1_div' ? '1H PK kép' : (x.setup === 'fvg_h1' ? 'FVG H1' : (x.setup === 'smc' ? 'SMC' : (x.setup === 'fib_ext' ? 'Fib Ext' : 'H4/M15'))));
+    const pool = [...h4Clean, ...h1d, ...fvg, ...smc, ...fibx].map(x => ({
       ...x,
-      srcSetupLbl: x.setup === 'h1_div' ? '1H PK kép' : (x.setup === 'fib_ext' ? 'Fib Ext' : 'H4/M15'),
-      intradayScore: x.setup === 'h1_div' ? Math.max(92, scoreIntradayCandidate(x)) : scoreIntradayCandidate(x)
+      srcSetupLbl: labelOf(x),
+      intradayScore: (x.setup === 'h1_div' || x.setup === 'smc') ? Math.max(92, scoreIntradayCandidate(x)) : scoreIntradayCandidate(x)
     }));
     // V7.3: Bỏ cửa sổ dedup 2h (tránh cắt nhầm lệnh H4/M15 đang lãi), chỉ loại trùng sát cùng chiều & cùng giá
     pool.sort((a, b) => (b.time || 0) - (a.time || 0));
@@ -9726,11 +9729,9 @@
     // Compute Winrate individually for each symbol tab
     $$('.sh-setup-btn').forEach(b => b.classList.toggle('active', b.dataset.shsetup === state.shSetup));
     const calcWr = (symId) => {
-      const raw = state.shSetup === 'intraday_h1_m15'
-        ? buildIntradayH1M15Signals(symId, { lookbackBars: 450 }).signals
-        : (state.shSetup === 'intraday'
-          ? buildIntradaySignalsForSym(symId, 100)
-          : (state.shSetup === 'h1_div' ? buildH1DivSignalsForSym(symId, 100) : (state.shSetup === 'fvg_h1' ? buildFvgH1SignalsForSym(symId, 100) : (state.shSetup === 'suggested_entry' ? buildSuggestedEntrySignalsForSym(symId, 40) : (state.shSetup === 'smc' ? buildSmcSignalsForSym(symId, 100) : (state.shSetup === 'smc_m15' ? buildSmcM15SignalsForSym(symId, 100) : (state.shSetup === 'fib_ext' ? buildFibExtSignalsForSym(symId, 100) : buildRecentSignalHistoryForSym(symId, 100, state.shSetup))))))));
+      const raw = state.shSetup === 'intraday'
+        ? buildIntradaySignalsForSym(symId, 150)
+        : (state.shSetup === 'h1_div' ? buildH1DivSignalsForSym(symId, 100) : (state.shSetup === 'fvg_h1' ? buildFvgH1SignalsForSym(symId, 100) : (state.shSetup === 'smc' ? buildSmcSignalsForSym(symId, 100) : (state.shSetup === 'smc_m15' ? buildSmcM15SignalsForSym(symId, 100) : (state.shSetup === 'fib_ext' ? buildFibExtSignalsForSym(symId, 100) : buildRecentSignalHistoryForSym(symId, 100, state.shSetup))))));
       const list = raw.filter(x => isSignalPriceSane(x));
       const w = list.filter(x => x.status === 'win').length;
       const l = list.filter(x => x.status === 'loss').length;
@@ -9787,7 +9788,7 @@
     badge.textContent = closed > 0 ? `${symMeta(state.shSym).label} ${wr}% WR` : '--% WR';
 
     const tpr = calcTpRates(all);
-    const atrUseLbl = state.shSetup === 'intraday' ? 'Tối ưu (H4/M15 [H1 EMA14 + RSI 50] + 1H PK kép)' : (state.shSetup === 'h1_div' ? '1H PK kép RSI+MACD · Fib ≥ 0.5' : (state.shSetup === 'fvg_h1' ? 'FVG H1 (CHoCH/BOS · OB→FVG 100% chưa lấp · biên ≤ 0.25 ATR14 · chặn OB đối nghịch RR ≥ 1:1.5)' : (state.shSetup === 'smc' ? 'SMC (H4→H1→M15 · BOS đóng thân · OB/Breaker · Wyckoff A–D · Liquidity/FVG · 3 kiểu Entry)' : (state.shSetup === 'smc_m15' ? 'SMC M15 (TV: Swing 25 · MSS 3 Close) · đóng khi xong BSL/SSL' : (state.shSetup === 'fib_ext' ? 'Fibonacci Ext H1 (Pivot 5 · SL sau A · Reclaim H1 EMA14 + RSI 50) · TP1 1.0 · TP2 1.272' : 'H4/M15 · ATR H4 · H1 EMA14 + RSI 50')))));
+    const atrUseLbl = state.shSetup === 'intraday' ? 'Intraday (Gom toàn bộ: H4/M15 + 1H PK kép + FVG H1 + SMC + Fib Ext)' : (state.shSetup === 'h1_div' ? '1H PK kép RSI+MACD · Fib ≥ 0.5' : (state.shSetup === 'fvg_h1' ? 'FVG H1 (CHoCH/BOS · OB→FVG 100% chưa lấp · biên ≤ 0.25 ATR14 · chặn OB đối nghịch RR ≥ 1:1.5)' : (state.shSetup === 'smc' ? 'SMC (H4→H1→M15 · BOS đóng thân · OB/Breaker · Wyckoff A–D · Liquidity/FVG · 3 kiểu Entry)' : (state.shSetup === 'smc_m15' ? 'SMC M15 (TV: Swing 25 · MSS 3 Close) · đóng khi xong BSL/SSL' : (state.shSetup === 'fib_ext' ? 'Fibonacci Ext H1 (Pivot 5 · SL sau A · Reclaim H1 EMA14 + RSI 50) · TP1 1.0 · TP2 1.272' : 'H4/M15 · ATR H4 · H1 EMA14 + RSI 50')))));
     const _dailyPnlClosed = all
       .filter(x => (x.status === 'win' || x.status === 'loss') && utc7DayKey(x.time || 0) === _todayKey)
       .reduce((acc, x) => {
@@ -9825,7 +9826,7 @@
         <span>AvgR: <b class="${_v81.avgR >= 0 ? 'up' : 'down'}">${_v81.avgR >= 0 ? '+' : ''}${_v81.avgR}R</b> · DD: <b class="down">-${_v81.maxDrawdownR}R</b></span>
       </div>
       <div style="display:flex;flex-wrap:wrap;gap:6px;margin:0 0 5px;padding:4px 7px;border-radius:6px;background:var(--bg-2);border:1px dashed var(--border);font-size:9px;color:var(--text-2);line-height:1.35">
-        <span><b>Kiểm toán V10.0.2</b></span>
+        <span><b>Kiểm toán V10.1</b></span>
         <button type="button" id="btnExportAuditJson" style="margin-left:auto;font-size:8.8px;padding:1px 6px;border-radius:4px;border:1px solid var(--border);background:var(--bg-1);color:var(--text-1);cursor:pointer">Xuất JSON kiểm toán</button>
         <span>Gốc: <b>${_audit.totalRaw}</b> · Hợp lệ: <b class="up">${_audit.validCount}</b> · Trùng: <b>${_audit.duplicateCount}</b></span>
         <span>Lỗi TS: <b class="${(_audit.missingClosedAt + _audit.unexpectedClosedAt) > 0 ? 'down' : 'up'}">${_audit.missingClosedAt + _audit.unexpectedClosedAt}</b> · Cũ&gt;24h: <b>${_audit.staleCount}</b></span>
@@ -10093,7 +10094,6 @@
       let arr = [];
       if (methodKey === 'smc') arr = buildSmcSignalsForSym(sym, 100);
       else if (methodKey === 'fvg_h1') arr = buildFvgH1SignalsForSym(sym, 100);
-      else if (methodKey === 'suggested_entry') arr = buildSuggestedEntrySignalsForSym(sym, 40);
       else if (methodKey === 'h1_div') arr = buildH1DivSignalsForSym(sym, 100);
       else if (methodKey === 'fib_ext') arr = typeof buildFibExtSignalsForSym === 'function' ? buildFibExtSignalsForSym(sym, 100) : [];
       else if (methodKey === 'intraday') arr = sym === 'BTCUSDT' ? [] : buildIntradaySignalsForSym(sym, 100);
@@ -10184,17 +10184,12 @@
       setup: 'fvg_h1',
       srcSetupLbl: 'FVG H1'
     }));
-    const _sugRaw = (typeof buildSuggestedEntrySignalsForSym === 'function' ? buildSuggestedEntrySignalsForSym(sym, 40) : []).map(x => ({
-      ...x,
-      setup: 'suggested_entry',
-      srcSetupLbl: 'Entry ĐX'
-    }));
     const _smcRaw = (typeof buildSmcSignalsForSym === 'function' ? buildSmcSignalsForSym(sym, 100) : []).map(x => ({
       ...x,
       setup: 'smc',
       srcSetupLbl: 'SMC'
     }));
-    const allRaw = [..._intradayRaw, ..._fibRaw, ..._fvgH1Raw, ..._sugRaw, ..._smcRaw].filter(x => x.status !== 'expired');
+    const allRaw = [..._intradayRaw, ..._fibRaw, ..._fvgH1Raw, ..._smcRaw].filter(x => x.status !== 'expired');
     // Tự động lưu hiệu quả các tuần cũ trong lịch sử để so sánh với tuần hiện tại
     const prevWeeks = {};
     for (const s of allRaw) {
@@ -10833,7 +10828,6 @@
       addList(typeof buildIntradaySignalsForSym === 'function' ? buildIntradaySignalsForSym(sId, 200) : [], 'Intraday');
       addList(typeof buildH1DivSignalsForSym === 'function' ? buildH1DivSignalsForSym(sId, 200) : [], '1H PK kép');
       addList(typeof buildFvgH1SignalsForSym === 'function' ? buildFvgH1SignalsForSym(sId, 200) : [], 'FVG H1');
-      addList(typeof buildSuggestedEntrySignalsForSym === 'function' ? buildSuggestedEntrySignalsForSym(sId, 60) : [], 'Entry ĐX');
       addList(typeof buildSmcSignalsForSym === 'function' ? buildSmcSignalsForSym(sId, 200) : [], 'SMC');
       addList(typeof buildFibExtSignalsForSym === 'function' ? buildFibExtSignalsForSym(sId, 200) : [], 'Fibonacci');
       addList(typeof buildRecentSignalHistoryForSym === 'function' ? buildRecentSignalHistoryForSym(sId, 200, 'h4') : [], 'H4/M15');
@@ -11224,14 +11218,14 @@
     for (const s of SYMBOLS) {
       let arrS = [];
       if (s.id === 'BTCUSDT') {
-        arrS = state.ptAllSetup === 'fvg_h1' ? buildFvgH1SignalsForSym(s.id, 100) : (state.ptAllSetup === 'suggested_entry' ? buildSuggestedEntrySignalsForSym(s.id, 40) : ((state.ptAllSetup === 'fib_ext' || state.ptAllSetup === 'all') ? buildFibExtSignalsForSym(s.id, 100) : []));
+        arrS = state.ptAllSetup === 'fvg_h1' ? buildFvgH1SignalsForSym(s.id, 100) : ((state.ptAllSetup === 'fib_ext' || state.ptAllSetup === 'all') ? buildFibExtSignalsForSym(s.id, 100) : []);
       } else {
         arrS = state.ptAllSetup === 'intraday'
           ? buildIntradaySignalsForSym(s.id, 100)
           : (state.ptAllSetup === 'h1_div'
               ? buildH1DivSignalsForSym(s.id, 100)
-              : (state.ptAllSetup === 'fvg_h1' ? buildFvgH1SignalsForSym(s.id, 100) : (state.ptAllSetup === 'suggested_entry' ? buildSuggestedEntrySignalsForSym(s.id, 40) : (state.ptAllSetup === 'smc' ? buildSmcSignalsForSym(s.id, 100) : (state.ptAllSetup === 'smc_m15' ? buildSmcM15SignalsForSym(s.id, 100) : (state.ptAllSetup === 'fib_ext' ? buildFibExtSignalsForSym(s.id, 100) : []))))));
-        if (state.ptAllSetup !== 'intraday' && state.ptAllSetup !== 'h1_div' && state.ptAllSetup !== 'fvg_h1' && state.ptAllSetup !== 'suggested_entry' && state.ptAllSetup !== 'smc' && state.ptAllSetup !== 'smc_m15' && state.ptAllSetup !== 'fib_ext') {
+              : (state.ptAllSetup === 'fvg_h1' ? buildFvgH1SignalsForSym(s.id, 100) : (state.ptAllSetup === 'smc' ? buildSmcSignalsForSym(s.id, 100) : (state.ptAllSetup === 'smc_m15' ? buildSmcM15SignalsForSym(s.id, 100) : (state.ptAllSetup === 'fib_ext' ? buildFibExtSignalsForSym(s.id, 100) : [])))));
+        if (state.ptAllSetup !== 'intraday' && state.ptAllSetup !== 'h1_div' && state.ptAllSetup !== 'fvg_h1' && state.ptAllSetup !== 'smc' && state.ptAllSetup !== 'smc_m15' && state.ptAllSetup !== 'fib_ext') {
           for (const stp of setups) arrS = arrS.concat(buildRecentSignalHistoryForSym(s.id, 100, stp));
         }
       }
@@ -11268,10 +11262,9 @@
       <div style="margin-top:6px;padding-top:5px;border-top:1px dashed var(--border)">
         <div style="font-size:9.3px;color:var(--text-3);margin-bottom:4px">Nhấn phương pháp để xem lịch sử lệnh &amp; tổng lợi nhuận theo giá:</div>
         <div style="display:flex;flex-wrap:wrap;gap:4px">
-          <button type="button" class="btn-sec" data-bmh="intraday" style="height:22px;font-size:9.5px;padding:0 7px">⚡ H4/M15</button>
+          <button type="button" class="btn-sec" data-bmh="intraday" style="height:22px;font-size:9.5px;padding:0 7px">Intraday</button>
           <button type="button" class="btn-sec" data-bmh="h1_div" style="height:22px;font-size:9.5px;padding:0 7px">1H PK kép</button>
           <button type="button" class="btn-sec" data-bmh="fvg_h1" style="height:22px;font-size:9.5px;padding:0 7px">FVG H1</button>
-          <button type="button" class="btn-sec" data-bmh="suggested_entry" style="height:22px;font-size:9.5px;padding:0 7px">Entry ĐX</button>
           <button type="button" class="btn-sec" data-bmh="smc" style="height:22px;font-size:9.5px;padding:0 7px">SMC</button>
           <button type="button" class="btn-sec" data-bmh="fib_ext" style="height:22px;font-size:9.5px;padding:0 7px">Fibonacci</button>
         </div>
@@ -11296,11 +11289,10 @@
       const iList = bSym === 'BTCUSDT' ? [] : (buildIntradaySignalsForSym(bSym, 50) || []).filter(x => x.status === 'open' || x.status === 'pending');
       const fList = (typeof buildFibExtSignalsForSym === 'function' ? buildFibExtSignalsForSym(bSym, 50) : []).filter(x => x.status === 'open' || x.status === 'pending');
       const fvgH1List = (typeof buildFvgH1SignalsForSym === 'function' ? buildFvgH1SignalsForSym(bSym, 50) : []).filter(x => x.status === 'open' || x.status === 'pending');
-      const sugList = (typeof buildSuggestedEntrySignalsForSym === 'function' ? buildSuggestedEntrySignalsForSym(bSym, 20) : []).filter(x => x.status === 'open' || x.status === 'pending');
       const smcList = (typeof buildSmcSignalsForSym === 'function' ? buildSmcSignalsForSym(bSym, 50) : []).filter(x => x.status === 'open' || x.status === 'pending');
-      let rawSymList = [...bList, ...iList, ...fList, ...fvgH1List, ...sugList, ...smcList];
+      let rawSymList = [...bList, ...iList, ...fList, ...fvgH1List, ...smcList];
       if (bSym === 'BTCUSDT') {
-        rawSymList = rawSymList.filter(x => x.setup === 'fib_ext' || x.setup === 'fvg_h1' || x.setup === 'suggested_entry' || x.srcSetupLbl === 'Fibonacci');
+        rawSymList = rawSymList.filter(x => x.setup === 'fib_ext' || x.setup === 'fvg_h1' || x.srcSetupLbl === 'Fibonacci');
         const btcOpen = rawSymList.find(x => x.status === 'open');
         const btcPend = rawSymList.find(x => x.status === 'pending');
         rawSymList = btcOpen ? [btcOpen] : (btcPend ? [btcPend] : []);
@@ -11314,7 +11306,7 @@
           ...s,
           sym: s.sym || bSym,
           setup: s.setup || 'intraday',
-          srcSetupLbl: s.srcSetupLbl || (s.setup === 'fib_ext' ? 'Fib' : (s.setup === 'fvg_h1' ? 'FVG H1' : (s.setup === 'smc' ? 'SMC' : (s.setup === 'suggested_entry' ? 'Entry ĐX' : (s.setup === 'h1_div' ? '1H PK' : 'H4/M15'))))),
+          srcSetupLbl: s.srcSetupLbl || (s.setup === 'fib_ext' ? 'Fib' : (s.setup === 'fvg_h1' ? 'FVG H1' : (s.setup === 'smc' ? 'SMC' : (s.setup === 'h1_div' ? '1H PK' : 'H4/M15')))),
           lot: s.lot || BOT_FIXED_LOT,
           qty: s.qty || (BOT_FIXED_LOT * contract),
           openTime: s.openTime || s.time || s.barT
