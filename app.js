@@ -2309,6 +2309,157 @@
     };
   }
 
+  // V8.4 Re-entry (Both dirs, max 3 BUY + 3 SELL per Wave ID) & Sideway Two-Sided Guard
+  function applyReentryAndSidewayV84(signals, sym = 'XAUUSD', opts = {}) {
+    const list = (signals || []).slice().sort((a, b) => (a.time || 0) - (b.time || 0));
+    const maxPerDir = Number.isFinite(opts.maxPerDir) ? opts.maxPerDir : 3;
+    const leaveMinPts = Number.isFinite(opts.leaveMinPts) ? opts.leaveMinPts : (sym === 'BTCUSDT' ? 350 : 6);
+    const isClosed = (st) => st === 'win' || st === 'loss' || st === 'be' || st === 'expired' || st === 'cancelled';
+
+    // Track per-wave, per-direction state (counts reset automatically when waveId changes)
+    const waveState = new Map();
+    const getBucket = (wid, dir) => {
+      const k = `${wid}|${dir}`;
+      if (!waveState.has(k)) waveState.set(k, { count: 0, lastTrade: null, lastObId: null });
+      return waveState.get(k);
+    };
+
+    let validReentryCount = 0;
+    let dupSameTouchCount = 0;
+    let waveLimitBlockedCount = 0;
+    let sidewayMidBlockedCount = 0;
+    let openConflictCount = 0;
+    let invalidObBlockedCount = 0;
+
+    for (const s of list) {
+      const wid = s.waveId || 'W000';
+      const dir = s.side === 'long' ? 'BULLISH' : 'BEARISH';
+      const b = getBucket(wid, dir);
+      const obId = s.obId || `${wid}_${dir}_${Math.round((s.entry || 0) / (sym === 'BTCUSDT' ? 250 : 5))}`;
+      s.obId = obId;
+
+      // Sideway Two-Sided check (allow Supply SELL & Demand BUY independently, block middle zone)
+      if (s.rangeHigh != null && s.rangeLow != null && s.rangeHigh > s.rangeLow) {
+        const pos = (s.entry - s.rangeLow) / (s.rangeHigh - s.rangeLow);
+        s.rangePos = +pos.toFixed(2);
+        if (pos > 0.30 && pos < 0.70) {
+          s.reentryStatus = 'sideway_mid_blocked';
+          s.v84Allowed = false;
+          s.v84Note = `Giữa range (${Math.round(pos * 100)}%) — không tạo entry`;
+          sidewayMidBlockedCount++;
+          continue;
+        }
+        if (pos >= 0.70 && dir === 'BULLISH') {
+          s.reentryStatus = 'sideway_boundary_mismatch';
+          s.v84Allowed = false;
+          s.v84Note = 'Biên trên / Supply OB — chỉ xét SELL';
+          sidewayMidBlockedCount++;
+          continue;
+        }
+        if (pos <= 0.30 && dir === 'BEARISH') {
+          s.reentryStatus = 'sideway_boundary_mismatch';
+          s.v84Allowed = false;
+          s.v84Note = 'Biên dưới / Demand OB — chỉ xét BUY';
+          sidewayMidBlockedCount++;
+          continue;
+        }
+      }
+
+      // First trade in this (waveId, direction)
+      if (b.count === 0) {
+        if (s.obInvalidated === true) {
+          s.reentryStatus = 'invalid_ob_blocked';
+          s.v84Allowed = false;
+          s.v84Note = 'OB đã bị vô hiệu hoá';
+          invalidObBlockedCount++;
+          continue;
+        }
+        b.count = 1;
+        b.lastTrade = s;
+        b.lastObId = obId;
+        s.waveTradeNo = 1;
+        s.waveMaxPerDir = maxPerDir;
+        s.reentryStatus = 'first_entry';
+        s.v84Allowed = true;
+        s.v84Note = `Lệnh 1/${maxPerDir} trong ${wid}`;
+        continue;
+      }
+
+      // Re-entry Step 1: Previous same-direction trade must be closed
+      const prev = b.lastTrade;
+      if (prev && !isClosed(prev.status)) {
+        s.reentryStatus = 'prev_open_blocked';
+        s.v84Allowed = false;
+        s.v84Note = `Chờ lệnh trước (${prev.event_id || prev.id || '—'}) đóng`;
+        openConflictCount++;
+        continue;
+      }
+
+      // Re-entry Step 2: OB must still be valid
+      if (s.obInvalidated === true) {
+        s.reentryStatus = 'invalid_ob_blocked';
+        s.v84Allowed = false;
+        s.v84Note = 'OB cũ đã bị vô hiệu hoá — không re-entry';
+        invalidObBlockedCount++;
+        continue;
+      }
+
+      // Re-entry Step 3: Leave / Retest reset check (prevent multi-candle repeat on same touch)
+      const sameOb = (obId === b.lastObId);
+      const leftZone = Boolean(
+        s.leftOb === true ||
+        (Number.isFinite(s.leaveTime) && Number.isFinite(s.retestTime) && s.retestTime > s.leaveTime) ||
+        (Number.isFinite(s.maxAwayPts) && s.maxAwayPts >= leaveMinPts) ||
+        !sameOb
+      );
+      if (sameOb && !leftZone) {
+        s.reentryStatus = 'duplicate_same_touch';
+        s.v84Allowed = false;
+        s.v84Note = 'Lặp cùng lần chạm OB (chưa rời vùng)';
+        dupSameTouchCount++;
+        continue;
+      }
+
+      // Re-entry Step 4: Rejection + MSS confirmation (if explicitly marked false, block)
+      if (s.hasRejectionMss === false) {
+        s.reentryStatus = 'no_mss_blocked';
+        s.v84Allowed = false;
+        s.v84Note = 'Chạm OB nhưng thiếu rejection + MSS';
+        dupSameTouchCount++;
+        continue;
+      }
+
+      // Re-entry Step 5: Per-wave direction cap (3 BUY + 3 SELL)
+      if (b.count >= maxPerDir) {
+        s.reentryStatus = 'wave_limit_blocked';
+        s.v84Allowed = false;
+        s.v84Note = `Đã đủ ${maxPerDir}/${maxPerDir} lệnh ${dir === 'BULLISH' ? 'BUY' : 'SELL'} trong ${wid}`;
+        waveLimitBlockedCount++;
+        continue;
+      }
+
+      b.count += 1;
+      b.lastTrade = s;
+      b.lastObId = obId;
+      s.waveTradeNo = b.count;
+      s.waveMaxPerDir = maxPerDir;
+      s.reentryStatus = 'valid_reentry';
+      s.v84Allowed = true;
+      s.v84Note = `Re-entry ${b.count}/${maxPerDir} hợp lệ (${wid})`;
+      validReentryCount++;
+    }
+
+    return {
+      maxPerDir,
+      validReentryCount,
+      dupSameTouchCount,
+      waveLimitBlockedCount,
+      sidewayMidBlockedCount,
+      openConflictCount,
+      invalidObBlockedCount
+    };
+  }
+
   // Automatic Liquidity Detection: EQH/EQL, PDH/PDL, Swing H/L, Asia H/L (UTC+7 07:00-14:00)
   function detectLiquidity(arr, swingLen = 5) {
     if (!arr || arr.length < 24) {
@@ -7412,6 +7563,7 @@
     const _timeMode = state.shTimeFilter || 'day';
     const all = _timeMode === 'day' ? _dayList : (_timeMode === 'week' ? _wkList : cur.list);
     const _audit = applyAuditTrailV82(all, state.shSym);
+    const _v84 = applyReentryAndSidewayV84(all, state.shSym);
     const _v81 = computeWaveAnalyticsV8(all, _waveRegAll.waves);
     const wins = all.filter(x => x.status === 'win').length;
     const losses = all.filter(x => x.status === 'loss').length;
@@ -7467,10 +7619,11 @@
         <span>AvgR: <b class="${_v81.avgR >= 0 ? 'up' : 'down'}">${_v81.avgR >= 0 ? '+' : ''}${_v81.avgR}R</b> · DD: <b class="down">-${_v81.maxDrawdownR}R</b></span>
       </div>
       <div style="display:flex;flex-wrap:wrap;gap:6px;margin:0 0 5px;padding:4px 7px;border-radius:6px;background:var(--bg-2);border:1px dashed var(--border);font-size:9px;color:var(--text-2);line-height:1.35">
-        <span><b>Kiểm toán V8.3</b></span>
+        <span><b>Kiểm toán V8.4</b></span>
         <span>Gốc: <b>${_audit.totalRaw}</b> · Hợp lệ: <b class="up">${_audit.validCount}</b> · Trùng: <b>${_audit.duplicateCount}</b></span>
         <span>Lỗi TS: <b class="${(_audit.missingClosedAt + _audit.unexpectedClosedAt) > 0 ? 'down' : 'up'}">${_audit.missingClosedAt + _audit.unexpectedClosedAt}</b> · Cũ&gt;24h: <b>${_audit.staleCount}</b></span>
-        <span>SL bất thường: <b class="${_audit.slWarnCount > 0 ? 'down' : 'up'}">${_audit.slWarnCount}</b> · Mơ hồ: <b>${_audit.ambiguousBarCount}</b> · Nguồn: <b>${_audit.dataSource}</b></span>
+        <span>Re-entry: <b class="up">${_v84.validReentryCount}</b> · Lặp chạm: <b>${_v84.dupSameTouchCount}</b> · Chặn(3/sóng): <b class="${_v84.waveLimitBlockedCount > 0 ? 'down' : ''}">${_v84.waveLimitBlockedCount}</b> · Giữa range: <b>${_v84.sidewayMidBlockedCount}</b></span>
+        <span>SL bất thường: <b class="${_audit.slWarnCount > 0 ? 'down' : 'up'}">${_audit.slWarnCount}</b> · Nguồn: <b>${_audit.dataSource}</b></span>
       </div>
       <div class="acc-meter"><i style="width:${wr}%;background:${wr >= 55 ? 'var(--up)' : (wr >= 45 ? 'var(--gold)' : 'var(--down)')}"></i></div>
     `;
@@ -7531,7 +7684,8 @@
         <details style="margin-top:3px;font-size:9px;color:var(--text-3)">
           <summary style="cursor:pointer;user-select:none">🔎 Truy vết: <code>${s.event_id || '—'}</code> · ${s.data_source || '—'}${s.duration_seconds != null ? ` · ${Math.round(s.duration_seconds / 60)}p` : ''}</summary>
           <div style="margin-top:3px;padding:4px 6px;border-radius:4px;background:var(--bg-2);border:1px solid var(--border);line-height:1.45">
-            <div><b>Vòng đời:</b> ${s.lifecycle_status || '—'} · <b>SL:</b> ${s.sl_dist_pts != null ? s.sl_dist_pts : '—'} (${s.sl_audit || '—'})</div>
+            <div><b>Vòng đời:</b> ${s.lifecycle_status || '—'} · <b>V8.4:</b> ${s.v84Note || '—'}</div>
+            <div><b>OB:</b> <code>${s.obId || '—'}</code> · <b>SL:</b> ${s.sl_dist_pts != null ? s.sl_dist_pts : '—'} (${s.sl_audit || '—'})</div>
             <div><b>Planned RR:</b> ${s.planned_RR ? `TP1 ${s.planned_RR.rr1 ?? '—'}R / TP2 ${s.planned_RR.rr2 ?? '—'}R / TP3 ${s.planned_RR.rr3 ?? '—'}R` : '—'} · <b>Realized R:</b> ${s.realized_R != null ? (s.realized_R >= 0 ? '+' : '') + s.realized_R + 'R' : '—'}</div>
             ${s.loss_cause ? `<div><b>Nguyên nhân SL/LOSS:</b> ${s.loss_cause}</div>` : ''}
             ${(s.audit_log || []).map(ev => `<div>• <b>${ev.event}</b> (${fmtTimeUtc7(ev.ts)})${ev.price != null ? ` @ ${fmtP(ev.price, s.sym)}` : ''}${ev.reason ? ` — ${ev.reason}` : ''}</div>`).join('')}
