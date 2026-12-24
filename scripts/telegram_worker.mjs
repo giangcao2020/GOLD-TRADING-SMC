@@ -420,7 +420,7 @@ function analyzeH1Div(symLabel, h1, contract = 100, dec = 2, h4 = []) {
     const c = h1[i];
     // V126: Đồng bộ giờ chặn 02:00–06:59 UTC+7 với app.js
     const hrUtc7 = new Date(c.t + 7 * 3600 * 1000).getUTCHours();
-    if (hrUtc7 >= 2 && hrUtc7 < 7) continue;
+    if (hrUtc7 >= 1 && hrUtc7 < 7) continue; // V10.5: 01:00-06:59 UTC+7
     const isLong = div.isLong;
     // V126: Đồng bộ Strict H4 Trend (EMA20/50) với app.js — chặn hoàn toàn BUY/SELL ngược H4
     if (Array.isArray(h4) && h4.length >= 30) {
@@ -510,7 +510,7 @@ function analyzeH4M15(symLabel, m15, h4, contract = 100, dec = 2) {
     const c = m15[i], p = m15[i - 1];
     // Chặn giờ chết 01:00–06:59 UTC+7 như web
     const hrUtc7 = new Date(c.t + 7 * 3600 * 1000).getUTCHours();
-    if (hrUtc7 >= 2 && hrUtc7 < 7) continue;
+    if (hrUtc7 >= 1 && hrUtc7 < 7) continue; // V10.5: 01:00-06:59 UTC+7
 
     const atr = atrArr[i] || (c.c * 0.004);
     const e50 = ema50[i] || c.c;
