@@ -619,6 +619,72 @@ function summarizeDay(allSignals, todayKey, lastPrice, contract) {
   return { wins, losses, totalClosed, openCount: openNow.length, wr, deltaPts, pnlUsd, openPts, openUsd, qty };
 }
 
+
+function _buildStructuralSwingWorkerLine(h1Bars, h4Bars, curPx) {
+  try {
+    const arr = (Array.isArray(h4Bars) && h4Bars.length >= 20) ? h4Bars : (Array.isArray(h1Bars) ? h1Bars : []);
+    if (arr.length < 15) return '';
+    const closed = arr.slice(0, -1);
+    const bar = closed[closed.length - 1];
+    const px = Number.isFinite(curPx) && curPx > 0 ? curPx : bar.c;
+    // ATR(14) matching web app getStructuralPivotLadder
+    let trSum = 0, cnt = 0;
+    for (let i = Math.max(1, closed.length - 14); i < closed.length; i++) {
+      const b = closed[i], pb = closed[i - 1];
+      trSum += Math.max(b.h - b.l, Math.abs(b.h - pb.c), Math.abs(b.l - pb.c));
+      cnt++;
+    }
+    const atr = cnt > 0 ? trSum / cnt : 18;
+    const eq = 3660;
+    const step = Math.max(12, Math.min(45, atr * 1.1));
+    const tol = 2.5;
+
+    // Reaction strength & direction (matching evalReactionStrength)
+    const mArr = (Array.isArray(h1Bars) && h1Bars.length >= 18) ? h1Bars.slice(0, -1) : closed;
+    const rBar = mArr[mArr.length - 1];
+    let rTr = 0, rCnt = 0;
+    for (let i = Math.max(1, mArr.length - 14); i < mArr.length; i++) {
+      const b = mArr[i], pb = mArr[i - 1];
+      rTr += Math.max(b.h - b.l, Math.abs(b.h - pb.c), Math.abs(b.l - pb.c));
+      rCnt++;
+    }
+    const rAtr = rCnt > 0 ? rTr / rCnt : Math.max(1e-6, rBar.h - rBar.l);
+    const rng = Math.max(1e-6, rBar.h - rBar.l);
+    const body = Math.abs(rBar.c - rBar.o);
+    const uw = (rBar.h - Math.max(rBar.o, rBar.c)) / rng;
+    const lw = (Math.min(rBar.o, rBar.c) - rBar.l) / rng;
+    const isStrong = rng >= rAtr * 1.15 && (uw >= 0.45 || lw >= 0.45 || body / rng >= 0.62);
+    const isMed = rng >= rAtr * 0.75;
+    const lvl = isStrong ? 'MẠNH' : (isMed ? 'TRUNG BÌNH' : 'YẾU');
+    const dir = px >= eq
+      ? '↗ Giữ trên Pivot — ưu tiên hướng lên vùng BÁN'
+      : '↘ Thủng dưới Pivot — ưu tiên về FVG hỗ trợ sâu';
+
+    const diffEq = px - eq;
+    const posTxt = Math.abs(diffEq) <= tol ? 'ĐANG CHẠM EQ' : (diffEq > 0 ? `TRÊN +${diffEq.toFixed(2)}` : `DƯỚI ${diffEq.toFixed(2)}`);
+
+    const mk = (icon, name, price) => {
+      const d = px - price;
+      const st = Math.abs(d) <= tol ? 'ĐANG CHẠM' : (d > 0 ? 'GIỮ TRÊN' : 'GÃY DƯỚI');
+      return `${icon} ${name}: <code>${price.toFixed(2)}</code> · ${st} (${d >= 0 ? '+' : ''}${d.toFixed(2)})`;
+    };
+    return [
+      `<b>💠 XOAY CẤU TRÚC · Structural Pivot</b>`,
+      `Vị trí: <b>${posTxt}</b> · Phản ứng: <b>${lvl}</b>`,
+      `<i>${dir}</i>`,
+      mk('🔴', 'Bán tại R3', eq + step * 3),
+      mk('🔴', 'Bán tại R2', eq + step * 2),
+      mk('🔴', 'Bán tại R1', eq + step * 1),
+      mk('🔵', 'Vùng cân bằng chờ phản ứng', eq),
+      mk('🟢', 'Mua tại S1', eq - step * 1),
+      mk('🟢', 'Mua tại S2', eq - step * 2),
+      mk('🟢', 'Mua tại S3', eq - step * 3),
+    ].join('\n');
+  } catch (e) {
+    return '';
+  }
+}
+
 async function sendTelegram(msg, replyToMessageId = null) {
   const url = `https://api.telegram.org/bot${TG_TOKEN}/sendMessage`;
   const payload = { chat_id: TG_CHAT, text: msg, parse_mode: 'HTML', disable_web_page_preview: true };
@@ -1304,8 +1370,9 @@ async function main() {
       `SL: <code>${p.sl}</code>`,
       `TP1: <code>${p.tp1}</code> | TP2: <code>${p.tp2 ?? '—'}</code> | TP3: <code>${p.tp3 ?? '—'}</code>`,
       `Xác suất đồng thuận: <b>${prob.text}</b>`,
+      _buildStructuralSwingWorkerLine(gold.h1, gold.h4, lastPx),
       `<i>Trạng thái: Đang chờ khớp</i>`
-    ].join('\n');
+    ].filter(Boolean).join('\n');
     const mid = await sendTelegram(msg);
     if (mid) {
       st.pendingMsgIds[p.id] = mid;
@@ -1335,8 +1402,9 @@ async function main() {
         `SL: <code>${o.sl}</code>`,
         `TP1: <code>${o.tp1}</code> | TP2: <code>${o.tp2 ?? '—'}</code> | TP3: <code>${o.tp3 ?? '—'}</code>`,
         `Xác suất đồng thuận: <b>${prob.text}</b>`,
+        _buildStructuralSwingWorkerLine(gold.h1, gold.h4, lastPx),
         `<i>Đã khớp lệnh và chuyển sang đang mở</i>`
-      ].join('\n');
+      ].filter(Boolean).join('\n');
       const mid = await sendTelegram(msg, replyId);
       if (mid) {
         st.activatedSent[o.id] = now;
@@ -1359,8 +1427,9 @@ async function main() {
         `Entry: <code>${o.entry}</code>`,
         `SL: <code>${o.sl}</code>`,
         `TP1: <code>${o.tp1}</code> | TP2: <code>${o.tp2 ?? '—'}</code> | TP3: <code>${o.tp3 ?? '—'}</code>`,
-        `Xác suất đồng thuận: <b>${prob.text}</b>`
-      ].join('\n');
+        `Xác suất đồng thuận: <b>${prob.text}</b>`,
+        _buildStructuralSwingWorkerLine(gold.h1, gold.h4, lastPx)
+      ].filter(Boolean).join('\n');
       const mid = await sendTelegram(msg);
       if (mid) {
         st.sent[o.id] = now;
@@ -1514,9 +1583,10 @@ async function main() {
     const sumLines = [
       `<b>📊 TỔNG KẾT XAUUSD · ${fmtVn(now)}</b> <i>(Twelve Data)</i>`,
       `Giá hiện tại: <code>${lastPx != null ? lastPx.toFixed(2) : '—'}</code>`,
+      _buildStructuralSwingWorkerLine(gold.h1, gold.h4, lastPx),
       `Tổng lệnh trong ngày: <b>${totalToday}</b> (Đã đóng: ${totalClosed} · Đang mở: ${allSignals.filter(s => s.status === 'open').length})`,
       `Win/Loss: <b>${wins}W / ${losses}L (${wr}%)</b>`
-    ];
+    ].filter(Boolean);
     const mid = await sendTelegram(sumLines.join('\n'));
     if (mid) {
       for (const c of closedToday) st.closedSent[c.id] = now;
