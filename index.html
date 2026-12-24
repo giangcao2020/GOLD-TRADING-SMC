@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-<title>XAUUSD SMC PRO V9.9.3 — Signal Quality Control · Smart SL/TP · Telegram 24/7</title>
+<title>XAUUSD SMC PRO V9.9 — XAU Only · Smart SL/TP · Telegram 24/7</title>
 <link rel="stylesheet" href="style.css?v=94" />
 </head>
 <body>
@@ -12,7 +12,7 @@
   <header class="topbar">
     <div class="brand">
       <div class="brand-badge">XP</div>
-      <span>XAUUSD SMC PRO</span><span style="font-size:9.5px;font-weight:700;color:var(--gold);background:var(--gold-soft);padding:1px 5px;border-radius:4px">V9.9.3</span>
+      <span>XAUUSD SMC PRO</span><span style="font-size:9.5px;font-weight:700;color:var(--gold);background:var(--gold-soft);padding:1px 5px;border-radius:4px">V9.9.4</span>
     </div>
     <div class="sep"></div>
 
@@ -347,6 +347,7 @@
             <button class="sh-setup-btn" data-shsetup="h1_div">1H PK kép</button>
             <button class="sh-setup-btn" data-shsetup="fvg_h1">FVG H1</button>
             <button class="sh-setup-btn" data-shsetup="suggested_entry">Entry ĐX</button>
+            <button class="sh-setup-btn" data-shsetup="smc">SMC</button>
             <button class="sh-setup-btn" data-shsetup="smc_m15">SMC M15</button>
           </div>
           <div class="sh-sym-tabs" id="shSymTabs">
@@ -447,6 +448,7 @@
             <button class="pt-all-setup-btn" data-ptsetup="h1_div">1H PK kép</button>
             <button class="pt-all-setup-btn" data-ptsetup="fvg_h1">FVG H1</button>
             <button class="pt-all-setup-btn" data-ptsetup="suggested_entry">Entry ĐX</button>
+            <button class="pt-all-setup-btn" data-ptsetup="smc">SMC</button>
             <button class="pt-all-setup-btn" data-ptsetup="smc_m15">SMC M15</button>
           </div>
           <div id="paperAllSummaryBody"></div>
@@ -580,8 +582,8 @@
         (2) Cấu trúc BOS/MSS rõ ràng gần nhất;
         (3) Giá hồi về vùng FVG còn mở hoặc OB/OTE 0.618–0.786;
         (4) Có quét thanh khoản (sweep) hoặc tiến gần EQH/EQL/PDH/PDL;
-        (5) Động lượng RSI14 kiểm tra thật (Long ≤ 68 / Short ≥ 32, ngoài ngưỡng không cộng điểm checklist và trừ điểm mềm);
-        (6) V9.9.3 Signal Quality Control: dùng nến ĐÃ ĐÓNG (kể cả MTF/HTF), BOS bắt buộc Close vượt swing kèm buffer ATR, CHoCH/MSS giới hạn độ mới (≤18 nến), lọc trùng V8.4 trước khi hiển thị bảng tổng; cột <b>Hội tụ (đ)</b> là điểm quy đổi nội bộ, <b>không phải win rate thực đo</b>; TP1 đặt tại vùng thanh khoản <b>BSL / SSL gần nhất</b> của khung thời gian, TP2 tại vùng <b>BSL / SSL kế tiếp</b>. <em>Lưu ý: Ưu tiên vào khi có <b>OB mới + MSS</b>, TP hướng tới vùng <b>Structural Pivot gãy</b> (lot 0.005: TP XAU $15).</em>
+        (5) Động lượng RSI14 không quá mua/bán ngược hướng;
+        (6) Bộ lọc chống FOMO: RSI &gt; 68 / &lt; 32 chỉ trừ điểm mềm (không khoá cứng), bắt buộc có vùng FVG/OB/OTE hoặc Sweep + nến xác nhận; TP1 đặt tại vùng thanh khoản <b>BSL / SSL gần nhất</b> của khung thời gian, TP2 tại vùng <b>BSL / SSL kế tiếp</b>. <em>Lưu ý: Ưu tiên vào khi có <b>OB mới + MSS</b>, TP hướng tới vùng <b>Structural Pivot gãy</b> (lot 0.005: TP XAU $15).</em>
       </p>
     </div>
   </div>
@@ -689,6 +691,6 @@
 
 <div id="toast"></div>
 
-<script src="app.js?v=158"></script>
+<script src="app.js?v=159"></script>
 </body>
 </html>
