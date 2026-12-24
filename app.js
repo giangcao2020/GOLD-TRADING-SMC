@@ -2389,7 +2389,8 @@
           fills.push({ ts: closedAt || updatedAt, qtyPct: 20, price: s.tp3 ?? null, feeR: costR * 0.2, rContrib: +(0.20 * _r3).toFixed(3), reason: 'TP3_20%' });
           remQtyPct -= 20;
         } else if (remQtyPct > 0) {
-          fills.push({ ts: closedAt || updatedAt, qtyPct: remQtyPct, price: s.entry ?? null, feeR: costR * (remQtyPct / 100), rContrib: 0, reason: 'BE_REST' });
+          // V9.8 Phương án A (Giữ SL gốc): phần còn lại KHÔNG giả định hòa vốn BE_REST
+          fills.push({ ts: closedAt || updatedAt, qtyPct: remQtyPct, price: s.sl ?? null, feeR: costR * (remQtyPct / 100), rContrib: +(-1.0 * (remQtyPct / 100)).toFixed(3), reason: 'SL_REST_ORIG' });
           remQtyPct = 0;
         }
         const totalFee = fills.reduce((a, f) => a + f.feeR, 0);
@@ -2402,9 +2403,12 @@
 
       // V8.3: SL Audit (khoảng cách giá & lý do cấu trúc)
       const slDistPts = riskPts > 0 ? +riskPts.toFixed(sym === 'BTCUSDT' ? 1 : 2) : null;
-      const slWarn = (sym !== 'BTCUSDT' && slDistPts != null)
-        ? (slDistPts > 45 ? 'SL rộng > 45 giá' : (slDistPts < 3 ? 'SL sát < 3 giá' : 'Trong ngưỡng 3–45 (chưa kiểm cấu trúc)'))
-        : '—';
+      const _atrTfForSl = s.atrTf || s.tf || '1h';
+      const _atrRefVal = (typeof getAtrForTf === 'function' ? getAtrForTf(sym, _atrTfForSl, 14)?.atr : null) || null;
+      const _slMetaV98 = evaluateSlTpAuditV98(s, _atrRefVal, _atrTfForSl);
+      s.sl_atr_ratio = _slMetaV98.sl_atr_ratio;
+      s.tp_sl_status = _slMetaV98.tp_sl_status;
+      const slWarn = _slMetaV98.sl_atr_ratio != null ? _slMetaV98.label : (slDistPts != null ? `${slDistPts} giá (thiếu ATR)` : '—');
       const _slTxt = String(s.slReason || s.slSource || s.trigger || '').toUpperCase();
       const slSource = _slTxt.includes('OB') ? 'OB'
         : (_slTxt.includes('FVG') ? 'FVG'
@@ -4062,7 +4066,7 @@
     };
 
     // 2. TP1: ưu tiên FVG/BSL-SSL có lãi (từ 1.0R trở lên khi biên độ hẹp, mặc định 1.25R)
-    const _minRr1 = Number.isFinite(opts.minRr1) ? opts.minRr1 : 1.05;
+    const _minRr1 = Number.isFinite(opts.minRr1) ? opts.minRr1 : 1.20;
     const tp1MinGap = slDist * _minRr1;
     const fvgTp1 = pickNearestFvg(opts.allFvgs, tp1MinGap, TF_LBL[tf] || tf)
                 || pickNearestFvg(opts.htfFvgs, tp1MinGap, TF_LBL[htfKey] || htfKey);
@@ -6438,7 +6442,7 @@
               if (Number.isFinite(_histHtfAtr) && _histHtfAtr > 0) atrForSetup = _histHtfAtr;
             }
           }
-          const smartH = computeSmartSlTp(isLong, entry, atrForSetup, nearFvg, nearOb, histPools, tf, setupAtrTf, hSwH, hSwL, { sym, atrTf: setupAtrTf, allowTightRange: true, slAtrMult: setup === 'm5_h1' ? 1.05 : (setup === 'h1' ? 1.25 : 1.45), minRr1: 1.0, allFvgs: detectFVGs(arr.slice(Math.max(0, i - 60), i + 1)), allObs: _freshObs, swingHigh: hSwH, swingLow: hSwL });
+          const smartH = computeSmartSlTp(isLong, entry, atrForSetup, nearFvg, nearOb, histPools, tf, setupAtrTf, hSwH, hSwL, { sym, atrTf: setupAtrTf, allowTightRange: true, slAtrMult: setup === 'm5_h1' ? 1.05 : (setup === 'h1' ? 1.25 : 1.45), minRr1: 1.20, allFvgs: detectFVGs(arr.slice(Math.max(0, i - 60), i + 1)), allObs: _freshObs, swingHigh: hSwH, swingLow: hSwL });
           const _divBuf = Math.max(atr * 0.15, entry * 0.0006);
           const sl = _divSig
             ? (isLong ? (_divSig.swingExtreme - _divBuf) : (_divSig.swingExtreme + _divBuf))
@@ -7194,7 +7198,7 @@
     const inDeadHr = hr7 >= 23 || hr7 < 7;
 
     const entry = nearOb ? nearOb.mid : (nearFvg ? nearFvg.ce : curP);
-    const smart = computeSmartSlTp(isLong, entry, h4Atr, nearFvg, nearOb, [{ dir: isLong ? 'up' : 'dn', price: dolPrice, shortLbl: dolName, kind: 'DOL' }], '15m', '4h', h4High, h4Low, { sym, atrTf: '4h', allowTightRange: true, slAtrMult: 1.35, minRr1: 1.0 });
+    const smart = computeSmartSlTp(isLong, entry, h4Atr, nearFvg, nearOb, [{ dir: isLong ? 'up' : 'dn', price: dolPrice, shortLbl: dolName, kind: 'DOL' }], '15m', '4h', h4High, h4Low, { sym, atrTf: '4h', allowTightRange: true, slAtrMult: 1.35, minRr1: 1.20 });
 
     let status = 'wait', statusLbl = 'CHỜ HỒI M15';
     if (inDeadHr) {
@@ -9178,7 +9182,7 @@
         <span>AvgR: <b class="${_v81.avgR >= 0 ? 'up' : 'down'}">${_v81.avgR >= 0 ? '+' : ''}${_v81.avgR}R</b> · DD: <b class="down">-${_v81.maxDrawdownR}R</b></span>
       </div>
       <div style="display:flex;flex-wrap:wrap;gap:6px;margin:0 0 5px;padding:4px 7px;border-radius:6px;background:var(--bg-2);border:1px dashed var(--border);font-size:9px;color:var(--text-2);line-height:1.35">
-        <span><b>Kiểm toán V9.7</b></span>
+        <span><b>Kiểm toán V9.8</b></span>
         <button type="button" id="btnExportAuditJson" style="margin-left:auto;font-size:8.8px;padding:1px 6px;border-radius:4px;border:1px solid var(--border);background:var(--bg-1);color:var(--text-1);cursor:pointer">Xuất JSON kiểm toán</button>
         <span>Gốc: <b>${_audit.totalRaw}</b> · Hợp lệ: <b class="up">${_audit.validCount}</b> · Trùng: <b>${_audit.duplicateCount}</b></span>
         <span>Lỗi TS: <b class="${(_audit.missingClosedAt + _audit.unexpectedClosedAt) > 0 ? 'down' : 'up'}">${_audit.missingClosedAt + _audit.unexpectedClosedAt}</b> · Cũ&gt;24h: <b>${_audit.staleCount}</b></span>
@@ -9407,16 +9411,140 @@
     }
   }
 
+
+  // V9.8: Smart SL/TP Audit helper (SL/ATR ratio & chuẩn mã trạng thái)
+  function evaluateSlTpAuditV98(sig, atrVal, atrTf = '1h') {
+    const entry = Number(sig.entry);
+    const sl = Number(sig.sl);
+    const tp1 = Number(sig.tp1);
+    if (!Number.isFinite(entry) || !Number.isFinite(sl) || !Number.isFinite(atrVal) || atrVal <= 0) {
+      return { sl_atr_ratio: null, sl_class: 'UNKNOWN', tp_sl_status: 'UNKNOWN', label: 'Chưa đủ ATR' };
+    }
+    const slDist = Math.abs(entry - sl);
+    const ratio = +(slDist / atrVal).toFixed(2);
+    const rr1 = (Number.isFinite(tp1) && slDist > 0) ? +(Math.abs(tp1 - entry) / slDist).toFixed(2) : null;
+    let sl_class = 'SL_TARGET', tp_sl_status = 'VALID_SIGNAL', label = `SL/ATR ${ratio} (${atrTf.toUpperCase()} chuẩn)`;
+    if (ratio < 0.50) { sl_class = 'SL_TOO_TIGHT'; tp_sl_status = 'SL_TOO_TIGHT'; label = `SL quá sát (${ratio} ATR < 0.50)`; }
+    else if (ratio < 0.80) { sl_class = 'SL_TIGHT'; label = `SL sát (${ratio} ATR)`; }
+    else if (ratio > 2.00) { sl_class = 'SL_TOO_WIDE'; tp_sl_status = 'SL_TOO_WIDE'; label = `SL quá rộng (${ratio} ATR > 2.00)`; }
+    else if (ratio > 1.50) { sl_class = 'SL_WIDE'; label = `SL rộng (${ratio} ATR)`; }
+    if (tp_sl_status === 'VALID_SIGNAL' && rr1 != null && rr1 < 1.20) {
+      tp_sl_status = 'TP_TOO_CLOSE';
+      label += ` · TP1 ${rr1}R < 1.20`;
+    }
+    return { sl_atr_ratio: ratio, sl_class, tp_sl_status, rr1, label };
+  }
+
+  // V9.8: Mở bảng lịch sử lệnh theo từng phương pháp + Tổng lợi nhuận tính theo giá
+  function showBotMethodHistoryModalV98(methodKey, methodLabel) {
+    const card = $('#botMethodHistCard');
+    const title = $('#bmhTitle');
+    const body = $('#bmhBody');
+    if (!card || !title || !body) return;
+    card.style.display = 'block';
+    title.textContent = `📜 Lịch sử · ${methodLabel}`;
+
+    let orders = [];
+    for (const sym of ['PAXGUSDT', 'BTCUSDT']) {
+      let arr = [];
+      if (methodKey === 'fvg_h1') arr = buildFvgH1SignalsForSym(sym, 100);
+      else if (methodKey === 'suggested_entry') arr = buildSuggestedEntrySignalsForSym(sym, 40);
+      else if (methodKey === 'h1_div') arr = buildH1DivSignalsForSym(sym, 100);
+      else if (methodKey === 'fib_ext') arr = typeof buildFibExtSignalsForSym === 'function' ? buildFibExtSignalsForSym(sym, 100) : [];
+      else if (methodKey === 'intraday') arr = sym === 'BTCUSDT' ? [] : buildIntradaySignalsForSym(sym, 100);
+      else arr = (buildRecentSignalHistoryForSym(sym, 100, methodKey) || []);
+      for (const s of arr) orders.push({ ...s, sym: s.sym || sym });
+    }
+    orders.sort((a, b) => (b.time || 0) - (a.time || 0));
+
+    const closed = orders.filter(x => x.status === 'win' || x.status === 'loss');
+    const wins = closed.filter(x => x.status === 'win').length;
+    const losses = closed.filter(x => x.status === 'loss').length;
+    const wr = closed.length ? Math.round((wins / closed.length) * 100) : 0;
+
+    // Tổng lợi nhuận tính theo GIÁ (tách XAU & BTC cho chính xác đơn vị giá)
+    const sumPtsBySym = (sym) => closed
+      .filter(x => x.sym === sym)
+      .reduce((acc, x) => {
+        const isL = x.side === 'long';
+        const cp = Number(x.closePrice != null ? x.closePrice : (x.status === 'win' ? x.tp1 : x.sl));
+        const d = Number.isFinite(Number(x.priceDelta)) ? Number(x.priceDelta) : (isL ? cp - x.entry : x.entry - cp);
+        return acc + (Number.isFinite(d) ? d : 0);
+      }, 0);
+    const xauPts = sumPtsBySym('PAXGUSDT');
+    const btcPts = sumPtsBySym('BTCUSDT');
+    const totalUsd = closed.reduce((acc, x) => {
+      const ct = symMeta(x.sym).contract || 1;
+      const isL = x.side === 'long';
+      const cp = Number(x.closePrice != null ? x.closePrice : (x.status === 'win' ? x.tp1 : x.sl));
+      const d = Number.isFinite(Number(x.priceDelta)) ? Number(x.priceDelta) : (isL ? cp - x.entry : x.entry - cp);
+      return acc + (Number.isFinite(d) ? d : 0) * BOT_FIXED_LOT * ct;
+    }, 0);
+
+    const rowsHtml = orders.slice(0, 60).map(o => {
+      const isL = o.side === 'long';
+      const cp = o.closePrice != null ? Number(o.closePrice) : null;
+      const d = Number.isFinite(Number(o.priceDelta))
+        ? Number(o.priceDelta)
+        : (cp != null ? (isL ? cp - o.entry : o.entry - cp) : null);
+      const ptsTxt = d != null ? `${d >= 0 ? '+' : ''}${d.toFixed(2)} giá` : (o.status === 'pending' ? 'Chờ khớp' : 'Đang mở');
+      const dCls = d != null ? (d >= 0 ? 'up' : 'down') : '';
+      return `<div class="kv-row" style="align-items:flex-start;padding:4px 0">
+        <span style="font-size:10px;line-height:1.35">
+          <b>${symMeta(o.sym).label}</b> <span class="${isL ? 'up' : 'down'}">${isL ? 'BUY' : 'SELL'}</span> · <b>${String(o.status).toUpperCase()}</b><br>
+          <small style="color:var(--text-3)">E ${fmtP(o.entry, o.sym)} → ${cp != null ? fmtP(cp, o.sym) : '—'} · ${o.closeReason || '—'}</small><br>
+          <small style="color:var(--text-3)">🕒 ${fmtTimeUtc7(o.time)}</small>
+        </span>
+        <b class="${dCls}" style="font-size:10.5px;white-space:nowrap">${ptsTxt}</b>
+      </div>`;
+    }).join('');
+
+    body.innerHTML = `
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:5px;margin-bottom:6px;font-size:10px">
+        <div style="padding:5px 7px;border-radius:5px;background:var(--bg-2)">
+          <div style="color:var(--text-3)">XAUUSD (Tổng giá)</div>
+          <b class="${xauPts >= 0 ? 'up' : 'down'}">${xauPts >= 0 ? '+' : ''}${xauPts.toFixed(2)} giá</b>
+        </div>
+        <div style="padding:5px 7px;border-radius:5px;background:var(--bg-2)">
+          <div style="color:var(--text-3)">BTCUSDT (Tổng giá)</div>
+          <b class="${btcPts >= 0 ? 'up' : 'down'}">${btcPts >= 0 ? '+' : ''}${btcPts.toFixed(2)} giá</b>
+        </div>
+        <div style="padding:5px 7px;border-radius:5px;background:var(--bg-2)">
+          <div style="color:var(--text-3)">Win / Loss (WR)</div>
+          <b class="gold">${wins}W / ${losses}L (${wr}%)</b>
+        </div>
+        <div style="padding:5px 7px;border-radius:5px;background:var(--bg-2)">
+          <div style="color:var(--text-3)">Quy đổi (0.005 lot)</div>
+          <b class="${totalUsd >= 0 ? 'up' : 'down'}">${totalUsd >= 0 ? '+$' : '-$'}${Math.abs(totalUsd).toFixed(2)}</b>
+        </div>
+      </div>
+      <div style="max-height:260px;overflow-y:auto;border-top:1px solid var(--border);padding-top:4px">
+        ${rowsHtml || '<div style="font-size:10.5px;color:var(--text-3);padding:8px 0">Chưa có lệnh cho phương pháp này.</div>'}
+      </div>
+    `;
+    card.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  }
+
   function syncAutoBotFromAllSignals(botObj, sym) {
     const riskPct = botObj.riskPct || 1;
     const curWk = utcWeekKey(Date.now());
-    const _intradayRaw = buildIntradaySignalsForSym(sym, 100);
+    const _intradayRaw = sym === 'BTCUSDT' ? [] : buildIntradaySignalsForSym(sym, 100);
     const _fibRaw = (typeof buildFibExtSignalsForSym === 'function' ? buildFibExtSignalsForSym(sym, 100) : []).map(x => ({
       ...x,
       setup: x.setup || 'fib_ext',
       srcSetupLbl: x.srcSetupLbl || 'Fib'
     }));
-    const allRaw = [..._intradayRaw, ..._fibRaw].filter(x => x.status !== 'expired');
+    const _fvgH1Raw = (typeof buildFvgH1SignalsForSym === 'function' ? buildFvgH1SignalsForSym(sym, 100) : []).map(x => ({
+      ...x,
+      setup: 'fvg_h1',
+      srcSetupLbl: 'FVG H1'
+    }));
+    const _sugRaw = (typeof buildSuggestedEntrySignalsForSym === 'function' ? buildSuggestedEntrySignalsForSym(sym, 40) : []).map(x => ({
+      ...x,
+      setup: 'suggested_entry',
+      srcSetupLbl: 'Entry ĐX'
+    }));
+    const allRaw = [..._intradayRaw, ..._fibRaw, ..._fvgH1Raw, ..._sugRaw].filter(x => x.status !== 'expired');
     // Tự động lưu hiệu quả các tuần cũ trong lịch sử để so sánh với tuần hiện tại
     const prevWeeks = {};
     for (const s of allRaw) {
@@ -10441,7 +10569,19 @@
         <b>${r.label} <small style="color:var(--text-3)">(${r.w}/${r.cl})</small></b>
         <span>TP1 <b class="up">${r.tpr.p1}%</b> · TP2 <b class="gold">${r.tpr.p2}%</b> · TP3 <b style="color:#0ea5e9">${r.tpr.p3}%</b></span>
       </div>`).join('')}
+      <div style="margin-top:6px;padding-top:5px;border-top:1px dashed var(--border)">
+        <div style="font-size:9.3px;color:var(--text-3);margin-bottom:4px">Nhấn phương pháp để xem lịch sử lệnh &amp; tổng lợi nhuận theo giá:</div>
+        <div style="display:flex;flex-wrap:wrap;gap:4px">
+          <button type="button" class="btn-sec" data-bmh="intraday" style="height:22px;font-size:9.5px;padding:0 7px">⚡ H4/M15</button>
+          <button type="button" class="btn-sec" data-bmh="h1_div" style="height:22px;font-size:9.5px;padding:0 7px">1H PK kép</button>
+          <button type="button" class="btn-sec" data-bmh="fvg_h1" style="height:22px;font-size:9.5px;padding:0 7px">FVG H1</button>
+          <button type="button" class="btn-sec" data-bmh="suggested_entry" style="height:22px;font-size:9.5px;padding:0 7px">Entry ĐX</button>
+          <button type="button" class="btn-sec" data-bmh="fib_ext" style="height:22px;font-size:9.5px;padding:0 7px">Fibonacci</button>
+        </div>
+      </div>
     `;
+    $$('[data-bmh]').forEach(btn => btn.addEventListener('click', () => showBotMethodHistoryModalV98(btn.dataset.bmh, btn.textContent.trim())));
+    if ($('#btnCloseBmh')) $('#btnCloseBmh').onclick = () => { if ($('#botMethodHistCard')) $('#botMethodHistCard').style.display = 'none'; };
   }
 
   function renderPaper() {

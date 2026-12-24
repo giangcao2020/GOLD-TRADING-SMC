@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-<title>XAUUSD SMC PRO V9.7 — Paper FVG H1 & Entry Đề Xuất · Telegram 24/7</title>
+<title>XAUUSD SMC PRO V9.8 — Smart SL/TP · Bot Sync · Telegram 24/7</title>
 <link rel="stylesheet" href="style.css?v=94" />
 </head>
 <body>
@@ -12,7 +12,7 @@
   <header class="topbar">
     <div class="brand">
       <div class="brand-badge">XP</div>
-      <span>XAUUSD SMC PRO</span><span style="font-size:9.5px;font-weight:700;color:var(--gold);background:var(--gold-soft);padding:1px 5px;border-radius:4px">V9.7</span>
+      <span>XAUUSD SMC PRO</span><span style="font-size:9.5px;font-weight:700;color:var(--gold);background:var(--gold-soft);padding:1px 5px;border-radius:4px">V9.8</span>
     </div>
     <div class="sep"></div>
 
@@ -455,6 +455,13 @@
           <div style="font-size:9.8px;color:var(--text-3);margin-top:5px">Cơ chế: <b>Không kéo SL về BE</b> — bot chạy đến khi đạt tối thiểu <b>TP1</b> hoặc SL. <b>Lot 0.005</b> · <b>SMC M15</b> khớp TradingView (<b>Swing 25 · MSS Pivot 3 Close</b>) · đóng lệnh ngay khi hoàn thành <b>BSL/SSL</b>.</div>
         </div>
         <div id="autoBotsWrap" style="display:flex;flex-direction:column;gap:8px"></div>
+        <div class="card" id="botMethodHistCard" style="display:none">
+          <div class="card-hd">
+            <span id="bmhTitle">📜 Lịch sử lệnh theo phương pháp</span>
+            <button type="button" id="btnCloseBmh" style="font-size:10px;color:var(--text-2);cursor:pointer">Đóng ×</button>
+          </div>
+          <div id="bmhBody"></div>
+        </div>
 
 
         <div class="card">
@@ -684,6 +691,6 @@
 
 <div id="toast"></div>
 
-<script src="app.js?v=150"></script>
+<script src="app.js?v=151"></script>
 </body>
 </html>
