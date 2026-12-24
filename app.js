@@ -9180,7 +9180,7 @@
         <span>AvgR: <b class="${_v81.avgR >= 0 ? 'up' : 'down'}">${_v81.avgR >= 0 ? '+' : ''}${_v81.avgR}R</b> · DD: <b class="down">-${_v81.maxDrawdownR}R</b></span>
       </div>
       <div style="display:flex;flex-wrap:wrap;gap:6px;margin:0 0 5px;padding:4px 7px;border-radius:6px;background:var(--bg-2);border:1px dashed var(--border);font-size:9px;color:var(--text-2);line-height:1.35">
-        <span><b>Kiểm toán V9.9.1</b></span>
+        <span><b>Kiểm toán V9.9.2</b></span>
         <button type="button" id="btnExportAuditJson" style="margin-left:auto;font-size:8.8px;padding:1px 6px;border-radius:4px;border:1px solid var(--border);background:var(--bg-1);color:var(--text-1);cursor:pointer">Xuất JSON kiểm toán</button>
         <span>Gốc: <b>${_audit.totalRaw}</b> · Hợp lệ: <b class="up">${_audit.validCount}</b> · Trùng: <b>${_audit.duplicateCount}</b></span>
         <span>Lỗi TS: <b class="${(_audit.missingClosedAt + _audit.unexpectedClosedAt) > 0 ? 'down' : 'up'}">${_audit.missingClosedAt + _audit.unexpectedClosedAt}</b> · Cũ&gt;24h: <b>${_audit.staleCount}</b></span>
@@ -10143,38 +10143,83 @@
     }
     const _curWk = utcWeekKey(Date.now());
     const _repMode = state.repMode || 'week';
+
+    // V9.9.2: Gom TOÀN BỘ lệnh MỞ và ĐÓNG (loại bỏ lệnh HUỶ/EXPIRED/PENDING) của TẤT CẢ phương pháp
+    const _collectAllMethodsActiveClosedV992 = (sId) => {
+      const seen = new Set();
+      const out = [];
+      const curPx = state.ticker?.[sId]?.price || ((state.candles[keyOf(sId, '15m')] || []).slice(-1)[0]?.c) || null;
+      const addList = (arr, fallbackLbl) => {
+        if (!Array.isArray(arr)) return;
+        for (const s of arr) {
+          if (!s) continue;
+          const st = String(s.status || '').toLowerCase();
+          // Chỉ lấy lệnh mở và đã đóng; loại bỏ hoàn toàn lệnh huỷ, hết hạn, chờ khớp
+          if (st !== 'win' && st !== 'loss' && st !== 'open') continue;
+          const id = s.id || `${sId}_${s.setup || fallbackLbl}_${s.side}_${s.time || 0}_${Math.round(Number(s.entry) || 0)}`;
+          if (seen.has(id)) continue;
+          seen.add(id);
+          const entry = Number(s.entry);
+          if (!Number.isFinite(entry) || entry <= 0) continue;
+          const isL = s.side === 'long';
+          let cp = null;
+          if (st === 'open') cp = Number.isFinite(curPx) && curPx > 0 ? curPx : entry;
+          else cp = Number(s.closePrice != null ? s.closePrice : (st === 'win' ? s.tp1 : s.sl));
+          if (!Number.isFinite(cp)) cp = entry;
+          out.push({
+            ...s,
+            sym: s.sym || sId,
+            status: st,
+            entry,
+            closePrice: cp,
+            srcSetupLbl: s.srcSetupLbl || fallbackLbl,
+            time: s.time || s.openTime || s.barT || Date.now()
+          });
+        }
+      };
+      addList(typeof buildFull6MonthTradesForSym === 'function' ? buildFull6MonthTradesForSym(sId) : [], 'H4/M15');
+      addList(typeof buildIntradaySignalsForSym === 'function' ? buildIntradaySignalsForSym(sId, 200) : [], 'Intraday');
+      addList(typeof buildH1DivSignalsForSym === 'function' ? buildH1DivSignalsForSym(sId, 200) : [], '1H PK kép');
+      addList(typeof buildFvgH1SignalsForSym === 'function' ? buildFvgH1SignalsForSym(sId, 200) : [], 'FVG H1');
+      addList(typeof buildSuggestedEntrySignalsForSym === 'function' ? buildSuggestedEntrySignalsForSym(sId, 60) : [], 'Entry ĐX');
+      addList(typeof buildFibExtSignalsForSym === 'function' ? buildFibExtSignalsForSym(sId, 200) : [], 'Fibonacci');
+      addList(typeof buildRecentSignalHistoryForSym === 'function' ? buildRecentSignalHistoryForSym(sId, 200, 'h4') : [], 'H4/M15');
+      out.sort((a, b) => (b.time || 0) - (a.time || 0));
+      return out;
+    };
     const _buildPeriodStats = (mode) => {
       const buckets = {};
       const keyFn = (ts) => mode === 'month' ? new Date(ts).toISOString().slice(0, 7) : utcWeekKey(ts);
       for (const sId of ['PAXGUSDT']) {
         const contract = symMeta(sId).contract || 1;
         const q = BOT_FIXED_LOT * contract;
-        const list = buildFull6MonthTradesForSym(sId);
+        const list = _collectAllMethodsActiveClosedV992(sId);
         for (const s of list) {
           const pk = keyFn(s.time || Date.now());
-          if (!buckets[pk]) buckets[pk] = { key: pk, PAXGUSDT: { w: 0, l: 0, pnl: 0 }, BTCUSDT: { w: 0, l: 0, pnl: 0 } };
+          if (!buckets[pk]) buckets[pk] = { key: pk, PAXGUSDT: { w: 0, l: 0, o: 0, pnl: 0 } };
           const isL = s.side === 'long';
-          const cp = Number(s.closePrice != null ? s.closePrice : (s.status === 'win' ? s.tp1 : s.sl));
-          const pnl = (isL ? cp - s.entry : s.entry - cp) * q;
+          const pnl = (isL ? s.closePrice - s.entry : s.entry - s.closePrice) * q;
           buckets[pk][sId].pnl += pnl;
           if (s.status === 'win') buckets[pk][sId].w++;
-          else buckets[pk][sId].l++;
+          else if (s.status === 'loss') buckets[pk][sId].l++;
+          else buckets[pk][sId].o++;
         }
       }
-      return Object.values(buckets).sort((a, b) => b.key.localeCompare(a.key)).slice(0, mode === 'month' ? 2 : 8);
+      return Object.values(buckets).sort((a, b) => b.key.localeCompare(a.key)).slice(0, mode === 'month' ? 6 : 12);
     };
     const _rows = _buildPeriodStats(_repMode);
-    const _tot = { xw: 0, xl: 0, xp: 0, bw: 0, bl: 0, bp: 0 };
+    const _tot = { xw: 0, xl: 0, xo: 0, xp: 0 };
     for (const r of _rows) {
-      _tot.xw += r.PAXGUSDT.w; _tot.xl += r.PAXGUSDT.l; _tot.xp += r.PAXGUSDT.pnl;
-      _tot.bw += r.BTCUSDT.w;  _tot.bl += r.BTCUSDT.l;  _tot.bp += r.BTCUSDT.pnl;
+      _tot.xw += r.PAXGUSDT.w; _tot.xl += r.PAXGUSDT.l; _tot.xo += r.PAXGUSDT.o; _tot.xp += r.PAXGUSDT.pnl;
     }
     const _fmtCell = (o) => {
-      const n = o.w + o.l;
-      if (!n) return '<span style="color:var(--text-3)">—</span>';
-      const wr = Math.round((o.w / n) * 100);
+      const cl = o.w + o.l;
+      const tot = cl + (o.o || 0);
+      if (!tot) return '<span style="color:var(--text-3)">—</span>';
+      const wr = cl ? Math.round((o.w / cl) * 100) + '%' : '—';
       const cls = o.pnl >= 0 ? 'up' : 'down';
-      return `<b>${wr}%</b> <small>(${o.w}/${n})</small><br><span class="${cls}">${o.pnl >= 0 ? '+$' : '-$'}${Math.abs(o.pnl).toFixed(1)}</span>`;
+      const oTxt = o.o ? ` · ${o.o} mở` : '';
+      return `<b>${wr}</b> <small>(${o.w}/${cl}${oTxt})</small><br><span class="${cls}">${o.pnl >= 0 ? '+$' : '-$'}${Math.abs(o.pnl).toFixed(1)}</span>`;
     };
     const _h1Len = Math.max((state.candles[keyOf('PAXGUSDT', '1h')] || []).length, (state.candles[keyOf('BTCUSDT', '1h')] || []).length);
     const _monthsEst = _h1Len ? (_h1Len / 720).toFixed(1) : '—';
@@ -10197,9 +10242,8 @@
             }).join('') : '<tr><td colspan="4" style="text-align:center;color:var(--text-3);padding:8px">Chưa đủ dữ liệu lịch sử.</td></tr>'}
             <tr class="rep-total">
               <td>TỔNG</td>
-              <td>${_fmtCell({ w: _tot.xw, l: _tot.xl, pnl: _tot.xp })}</td>
-              <td>${_fmtCell({ w: _tot.bw, l: _tot.bl, pnl: _tot.bp })}</td>
-              <td class="${(_tot.xp + _tot.bp) >= 0 ? 'up' : 'down'}">${(_tot.xp + _tot.bp) >= 0 ? '+$' : '-$'}${Math.abs(_tot.xp + _tot.bp).toFixed(1)}</td>
+              <td>${_fmtCell({ w: _tot.xw, l: _tot.xl, o: _tot.xo, pnl: _tot.xp })}</td>
+              <td class="${_tot.xp >= 0 ? 'up' : 'down'}">${_tot.xp >= 0 ? '+$' : '-$'}${Math.abs(_tot.xp).toFixed(1)}</td>
             </tr>
           </tbody>
         </table>
@@ -10219,16 +10263,18 @@
         const contract = symMeta(sId).contract || 1;
         const q = BOT_FIXED_LOT * contract;
         const lbl = symMeta(sId).label;
-        const trades = buildFull6MonthTradesForSym(sId);
+        const trades = _collectAllMethodsActiveClosedV992(sId);
         totTrades += trades.length;
         for (const t of trades) {
           const wk = utcWeekKey(t.time || Date.now());
           const gKey = `${wk}__${sId}`;
-          if (!grp[gKey]) grp[gKey] = { wk, sym: sId, lbl, trades: [], w: 0, l: 0, pnl: 0 };
+          if (!grp[gKey]) grp[gKey] = { wk, sym: sId, lbl, trades: [], w: 0, l: 0, o: 0, pnl: 0 };
           const isL = t.side === 'long';
           const pnl = (isL ? t.closePrice - t.entry : t.entry - t.closePrice) * q;
           grp[gKey].pnl += pnl;
-          if (t.status === 'win') grp[gKey].w++; else grp[gKey].l++;
+          if (t.status === 'win') grp[gKey].w++;
+          else if (t.status === 'loss') grp[gKey].l++;
+          else grp[gKey].o++;
           grp[gKey].trades.push({ ...t, pnl });
         }
       }
