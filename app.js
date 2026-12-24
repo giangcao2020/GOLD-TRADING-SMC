@@ -5149,7 +5149,7 @@
     // Chỉ báo riêng: Swing Fibonacci Extension cho H1, H4, D1 (3 đường A->B->C + line giá SWING + 6 mức đồng bộ + chống trùng nhãn)
     const drawFibExtForTf = (tfKey, tfLabel, colLong, colShort, accentCol) => {
       const tfArr = state.candles[keyOf(state.sym, tfKey)] || [];
-      const extSetup = typeof detectH1FibExtension === 'function' ? detectH1FibExtension(tfArr, state.cfg?.swingLen || 5, state.sym) : null;
+      const extSetup = typeof detectH1FibExtension === 'function' ? detectH1FibExtension(tfArr, state.cfg?.swingLen || 5, state.sym, tfKey) : null;
       if (!extSetup) return;
       const nearestIdxByTime = (targetT) => {
         let bestI = 0, bestD = Infinity;
@@ -9133,6 +9133,100 @@
     });
   }
 
+  // V10.8 (M15): Râu nến dùng để kéo SWING, nhưng xác nhận vị trí đỉnh/đáy & nhãn HH/HL/LL/LH DỰA TRÊN GIÁ ĐÓNG CỬA (close) so với nến bên cạnh
+  function _getSmcCloseConfirmedPivotsM15(arr, swingLen = 5, atrMult = 1.0) {
+    const L = Math.max(2, Math.min(20, (swingLen || 5) | 0));
+    if (!arr || arr.length < Math.max(15, L * 3)) return [];
+    const pv = detectPivots(arr, L);
+    const atrArr = calcATR(arr, 14);
+
+    const shiftByClose = (idx, kind) => {
+      const start = Math.max(0, idx - 1);
+      const end = Math.min(arr.length - 1, idx + 1);
+      let bestIdx = idx;
+      for (let k = start; k <= end; k++) {
+        if (kind === 'L' ? (arr[k].c < arr[bestIdx].c) : (arr[k].c > arr[bestIdx].c)) {
+          bestIdx = k;
+        }
+      }
+      // Nếu nến liền sau vẫn đóng cửa thấp hơn (Low) / cao hơn (High) thì dời tiếp về nến đó (tối đa 3 bước)
+      let steps = 0;
+      while (steps < 3 && bestIdx + 1 < arr.length) {
+        const nxt = arr[bestIdx + 1];
+        if (kind === 'L' ? (nxt.c < arr[bestIdx].c) : (nxt.c > arr[bestIdx].c)) {
+          bestIdx++;
+          steps++;
+        } else {
+          break;
+        }
+      }
+      const wickPrice = kind === 'L'
+        ? Math.min(arr[idx].l, arr[bestIdx].l)
+        : Math.max(arr[idx].h, arr[bestIdx].h);
+      return {
+        idx: bestIdx,
+        t: arr[bestIdx]?.t || 0,
+        price: wickPrice,             // Râu nến để kéo đường SWING
+        closePrice: arr[bestIdx].c,   // Giá đóng cửa để xác nhận HH/HL/LL/LH
+        wickIdx: idx,
+        kind
+      };
+    };
+
+    const raw = [
+      ...pv.highs.map(p => shiftByClose(p.idx, 'H')),
+      ...pv.lows.map(p => shiftByClose(p.idx, 'L'))
+    ].sort((a, b) => a.idx - b.idx);
+
+    const alt = [];
+    for (const p of raw) {
+      const last = alt[alt.length - 1];
+      if (!last) { alt.push({ ...p }); continue; }
+      if (last.kind === p.kind) {
+        const better = p.kind === 'H'
+          ? (p.closePrice > last.closePrice || (p.closePrice === last.closePrice && p.price > last.price))
+          : (p.closePrice < last.closePrice || (p.closePrice === last.closePrice && p.price < last.price));
+        if (better) alt[alt.length - 1] = { ...p };
+      } else {
+        alt.push({ ...p });
+      }
+    }
+
+    const filt = [];
+    for (const p of alt) {
+      const last = filt[filt.length - 1];
+      if (!last) { filt.push({ ...p }); continue; }
+      if (last.kind === p.kind) {
+        const better = p.kind === 'H'
+          ? (p.closePrice > last.closePrice)
+          : (p.closePrice < last.closePrice);
+        if (better) filt[filt.length - 1] = { ...p };
+        continue;
+      }
+      const atrNow = atrArr[p.idx] || (p.price * 0.004);
+      if (Math.abs(p.price - last.price) < atrNow * atrMult) {
+        const prevSame = filt.length >= 2 ? filt[filt.length - 2] : null;
+        if (prevSame && prevSame.kind === p.kind && (p.kind === 'H' ? p.closePrice > prevSame.closePrice : p.closePrice < prevSame.closePrice)) {
+          filt[filt.length - 2] = { ...p };
+        }
+        continue;
+      }
+      filt.push({ ...p });
+    }
+
+    let prevHClose = null, prevLClose = null;
+    return filt.map(p => {
+      if (p.kind === 'H') {
+        const tag = prevHClose == null ? 'SH' : (p.closePrice > prevHClose ? 'HH' : 'LH');
+        prevHClose = p.closePrice;
+        return { ...p, tag };
+      }
+      const tag = prevLClose == null ? 'SL' : (p.closePrice < prevLClose ? 'LL' : 'HL');
+      prevLClose = p.closePrice;
+      return { ...p, tag };
+    });
+  }
+
   function _pickSmc3PointAt(pivs, cPos, allowFallback = true) {
     const C = pivs[cPos];
     if (!C || cPos < 2) return null;
@@ -9154,11 +9248,11 @@
       if (aPos < 0) return null;
       const A = pivs[aPos];
       const isTrendShort = A.tag === 'LH' && B.tag === 'LL' && C.tag === 'LH' && A.price > C.price;
-      const isRevShort = A.tag === 'HH' && B.tag === 'HL' && C.tag === 'LH' && A.price > C.price;
+      const isRevShort = A.tag === 'HH' && B.tag === 'HL' && C.tag === 'LH';
       const isContShort = C.tag === 'LH' && A.price > C.price && B.price < C.price && B.price < A.price;
       if (isTrendShort || isRevShort || isContShort) {
         const pat = isTrendShort ? 'LH–LL–LH' : (isRevShort ? 'HH–HL–LH' : `${A.tag}–${B.tag}–${C.tag}`);
-        return { side: 'short', pattern: pat, isStrict: true, A, B, C };
+        return { side: 'short', pattern: pat, extType: `SELL · Bearish Ext (${pat})`, isStrict: true, A, B, C };
       }
       if (!allowFallback) return null;
       return { side: 'short', pattern: 'Swing H–L–H', isStrict: false, A, B, C };
@@ -9181,11 +9275,11 @@
       if (aPos < 0) return null;
       const A = pivs[aPos];
       const isTrendLong = A.tag === 'HL' && B.tag === 'HH' && C.tag === 'HL' && A.price < C.price;
-      const isRevLong = A.tag === 'LL' && B.tag === 'LH' && C.tag === 'HL' && A.price < C.price;
+      const isRevLong = A.tag === 'LL' && B.tag === 'LH' && C.tag === 'HL';
       const isContLong = C.tag === 'HL' && A.price < C.price && B.price > C.price && B.price > A.price;
       if (isTrendLong || isRevLong || isContLong) {
         const pat = isTrendLong ? 'HL–HH–HL' : (isRevLong ? 'LL–LH–HL' : `${A.tag}–${B.tag}–${C.tag}`);
-        return { side: 'long', pattern: pat, isStrict: true, A, B, C };
+        return { side: 'long', pattern: pat, extType: `BUY · Bullish Ext (${pat})`, isStrict: true, A, B, C };
       }
       if (!allowFallback) return null;
       return { side: 'long', pattern: 'Swing L–H–L', isStrict: false, A, B, C };
@@ -9193,10 +9287,10 @@
     return null;
   }
 
-  function detectH1FibExtension(h1Arr, swingLen = 5, sym = '') {
+  function detectH1FibExtension(h1Arr, swingLen = 5, sym = '', tfKey = '1h') {
     const L = Math.max(2, Math.min(20, (swingLen || 5) | 0));
     if (!h1Arr || h1Arr.length < Math.max(20, L * 3)) return null;
-    const pivs = _getSmcTaggedPivots(h1Arr, L);
+    const pivs = (tfKey === '15m' && typeof _getSmcCloseConfirmedPivotsM15 === 'function') ? _getSmcCloseConfirmedPivotsM15(h1Arr, L) : _getSmcTaggedPivots(h1Arr, L);
     if (pivs.length < 3) return null;
     const atrArr = calcATR(h1Arr, 14);
 
@@ -9619,7 +9713,7 @@
     if (m15.length < Math.max(40, swingLen * 4)) return [];
     const dec = symMeta(sym).dec || 2;
     const atr15 = calcATR(m15, 14);
-    const pivs = _getSmcTaggedPivots(m15, swingLen);
+    const pivs = _getSmcCloseConfirmedPivotsM15(m15, swingLen);
     if (pivs.length < 3) return [];
 
     const out = [];
@@ -9738,7 +9832,8 @@
       const rr = +(tp1Dist / Math.max(1e-6, slDist)).toFixed(2);
       const baseScore = Math.min(96, Math.round(70 + (hasOb ? 8 : 0) + (bestFvg ? 6 : 0) + (rr >= 1.5 ? 10 : (rr >= 1.2 ? 6 : 2))));
       const grade = baseScore >= 88 ? 'A+' : (baseScore >= 80 ? 'A' : 'B');
-      const trigTxt = `Fib Ext M15 · ${entryTag} · SL: ${slSource}`;
+      const extTypeTxt = pick.extType || (isLong ? `BUY · Bullish Ext (${pattern})` : `SELL · Bearish Ext (${pattern})`);
+      const trigTxt = `${extTypeTxt} · ${entryTag} · SL: ${slSource}`;
 
       if (filledIdx < 0) {
         if ((m15.length - 1 - confIdx) <= 32) {
@@ -10198,7 +10293,7 @@
         <span>AvgR: <b class="${_v81.avgR >= 0 ? 'up' : 'down'}">${_v81.avgR >= 0 ? '+' : ''}${_v81.avgR}R</b> · DD: <b class="down">-${_v81.maxDrawdownR}R</b></span>
       </div>
       <div style="display:flex;flex-wrap:wrap;gap:6px;margin:0 0 5px;padding:4px 7px;border-radius:6px;background:var(--bg-2);border:1px dashed var(--border);font-size:9px;color:var(--text-2);line-height:1.35">
-        <span><b>Kiểm toán V10.7</b></span>
+        <span><b>Kiểm toán V10.8</b></span>
         <button type="button" id="btnExportAuditJson" style="margin-left:auto;font-size:8.8px;padding:1px 6px;border-radius:4px;border:1px solid var(--border);background:var(--bg-1);color:var(--text-1);cursor:pointer">Xuất JSON kiểm toán</button>
         <span>Gốc: <b>${_audit.totalRaw}</b> · Hợp lệ: <b class="up">${_audit.validCount}</b> · Trùng: <b>${_audit.duplicateCount}</b></span>
         <span>Lỗi TS: <b class="${(_audit.missingClosedAt + _audit.unexpectedClosedAt) > 0 ? 'down' : 'up'}">${_audit.missingClosedAt + _audit.unexpectedClosedAt}</b> · Cũ&gt;24h: <b>${_audit.staleCount}</b></span>
