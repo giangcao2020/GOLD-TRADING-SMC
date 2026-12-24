@@ -78,6 +78,7 @@
     spotXau: null,
     xauOffset: 0,
     xauFeed: (() => {
+      // V9.9.3 Security Note: Không phát hành API key thật trong JS công khai; hãy xoay key và nhập key riêng trong Cài đặt hoặc chuyển sang proxy backend.
       const def = { provider: 'twelvedata', apiKey: 'c42cb28a207a4b259629ad65e57c7a19' };
       const saved = storage.get('t49_xau_feed_v43', null);
       const apiKey = (saved && (saved.apiKey || '').trim()) ? saved.apiKey.trim() : def.apiKey;
@@ -3802,8 +3803,9 @@
   // Kiểm tra phản ứng khung nhỏ (LTF) với vùng OB + chấm điểm OB Hold Score (0-100%)
   function checkLtfObReaction(sym, tf, obZone, isLong, atr) {
     const ltfKey = getLtfKey(tf);
-    const ltfCandles = ltfKey ? (state.candles[keyOf(sym, ltfKey)] || []) : [];
-    const curCandles = state.candles[keyOf(sym, tf)] || [];
+    const _nowRx = Date.now();
+    const ltfCandles = ltfKey ? getClosedCandles(state.candles[keyOf(sym, ltfKey)] || [], ltfKey, _nowRx) : [];
+    const curCandles = getClosedCandles(state.candles[keyOf(sym, tf)] || [], tf, _nowRx);
     const usedTf = ltfCandles.length >= 20 ? ltfKey : tf;
     const arr = ltfCandles.length >= 20 ? ltfCandles : curCandles;
 
@@ -4261,7 +4263,9 @@
   }
 
   function evaluateSignal(sym, tf) {
-    const arr = state.candles[keyOf(sym, tf)] || [];
+    // V9.9.3 P0: Bắt buộc lọc nến ĐÃ ĐÓNG cho cả khung hiện tại & tất cả khung MTF (chống repaint)
+    const nowTs = Date.now();
+    const arr = getClosedCandles(state.candles[keyOf(sym, tf)] || [], tf, nowTs);
     if (arr.length < 40) return null;
     const last = arr[arr.length - 1];
     const prev = arr[arr.length - 2] || last;
@@ -4279,10 +4283,10 @@
     const atr = atrArr[atrArr.length - 1] || (last.c * 0.005);
 
     const mtf = {
-      '15m': getBias(state.candles[keyOf(sym, '15m')]),
-      '1h':  getBias(state.candles[keyOf(sym, '1h')]),
-      '4h':  getBias(state.candles[keyOf(sym, '4h')]),
-      '1d':  getBias(state.candles[keyOf(sym, '1d')])
+      '15m': getBias(getClosedCandles(state.candles[keyOf(sym, '15m')] || [], '15m', nowTs)),
+      '1h':  getBias(getClosedCandles(state.candles[keyOf(sym, '1h')] || [], '1h', nowTs)),
+      '4h':  getBias(getClosedCandles(state.candles[keyOf(sym, '4h')] || [], '4h', nowTs)),
+      '1d':  getBias(getClosedCandles(state.candles[keyOf(sym, '1d')] || [], '1d', nowTs))
     };
     const upCnt = Object.values(mtf).filter(x => x === 'up').length;
     const dnCnt = Object.values(mtf).filter(x => x === 'dn').length;
@@ -4302,13 +4306,31 @@
     const prevSlice = arr.slice(-42, -10);
     const prevH = Math.max(...prevSlice.map(c => c.h));
     const prevL = Math.min(...prevSlice.map(c => c.l));
-    const recentMax = Math.max(...arr.slice(-10).map(c => c.h));
-    const recentMin = Math.min(...arr.slice(-10).map(c => c.l));
-    const bosBull = (structInfo.lastEvent && structInfo.lastEvent.dir === 'up') || recentMax > prevH;
-    const bosBear = (structInfo.lastEvent && structInfo.lastEvent.dir === 'dn') || recentMin < prevL;
+    // V9.9.3 P1: BOS chỉ hợp lệ khi CLOSE vượt swing đã xác nhận kèm buffer ATR/tick (chống false-BOS do râu nến)
+    const bosBuffer = Math.max(atr * 0.08, sym === 'BTCUSDT' ? 10 : 0.15);
+    const recentBars10 = arr.slice(-10);
+    const closeBreakBull = recentBars10.some(c => c.c > prevH + bosBuffer);
+    const closeBreakBear = recentBars10.some(c => c.c < prevL - bosBuffer);
+    const structEventAgeBars = structInfo.lastEvent && Number.isFinite(structInfo.lastEvent.breakIdx)
+      ? Math.max(0, (arr.length - 1) - structInfo.lastEvent.breakIdx)
+      : null;
+    const MAX_STRUCT_AGE_BARS = 24;
+    const structFresh = structEventAgeBars !== null && structEventAgeBars <= MAX_STRUCT_AGE_BARS;
+    const bosBull = (structFresh && structInfo.lastEvent.dir === 'up') || closeBreakBull;
+    const bosBear = (structFresh && structInfo.lastEvent.dir === 'dn') || closeBreakBear;
 
-    const sweepLow = Boolean(sweepInfo.recentSsl) || arr.slice(-6).some(c => c.l < (liq.pdl || swLow) && c.c > (liq.pdl || swLow));
-    const sweepHigh = Boolean(sweepInfo.recentBsl) || arr.slice(-6).some(c => c.h > (liq.pdh || swHigh) && c.c < (liq.pdh || swHigh));
+    // V9.9.3 P1: Phân loại Sweep (reclaim đóng lại bên trong) vs Breakout (đóng vượt ra ngoài)
+    const sslLvl = liq.pdl || swLow;
+    const bslLvl = liq.pdh || swHigh;
+    const recent6 = arr.slice(-6);
+    const sweepLowReclaim = Boolean(sweepInfo.recentSsl) || recent6.some(c => c.l < sslLvl && c.c > sslLvl);
+    const sweepHighReclaim = Boolean(sweepInfo.recentBsl) || recent6.some(c => c.h > bslLvl && c.c < bslLvl);
+    const breakoutDownHold = recent6.some(c => c.c < sslLvl - bosBuffer) && !sweepLowReclaim;
+    const breakoutUpHold = recent6.some(c => c.c > bslLvl + bosBuffer) && !sweepHighReclaim;
+    const sweepLow = sweepLowReclaim && !breakoutDownHold;
+    const sweepHigh = sweepHighReclaim && !breakoutUpHold;
+    const sweepClassification = (sweepLow || sweepHigh) ? 'SWEEP_RECLAIM'
+      : ((breakoutDownHold || breakoutUpHold) ? 'BREAKOUT_HOLD' : 'NONE');
 
     const barRange = Math.max(1e-6, last.h - last.l);
     const lowerWick = (Math.min(last.o, last.c) - last.l) / barRange;
@@ -4317,8 +4339,10 @@
     const bearConfirm = (upperWick >= 0.42 && last.c <= last.o) || (last.c < prev.l && last.c < last.o && prev.c > prev.o);
 
     const lastEv = structInfo.lastEvent;
-    const isFreshChochBull = Boolean(lastEv && (lastEv.type === 'choch' || lastEv.isMss) && lastEv.dir === 'up');
-    const isFreshChochBear = Boolean(lastEv && (lastEv.type === 'choch' || lastEv.isMss) && lastEv.dir === 'dn');
+    // V9.9.3 P1: Giới hạn độ mới CHoCH/MSS (<= 18 nến đóng) để không dùng sự kiện cũ hợp thức hoá entry mới
+    const isRecentEv = Boolean(lastEv && structEventAgeBars !== null && structEventAgeBars <= 18);
+    const isFreshChochBull = Boolean(isRecentEv && (lastEv.type === 'choch' || lastEv.isMss) && lastEv.dir === 'up');
+    const isFreshChochBear = Boolean(isRecentEv && (lastEv.type === 'choch' || lastEv.isMss) && lastEv.dir === 'dn');
 
     // Trọng số SMC: CHoCH/MSS đảo chiều ưu tiên cao (+3), BOS (+1), MTF 4H (+2), 1H/1D (+1), EMA50 (+1), Sweep (+1)
     const bullBias = (mtf['4h'] === 'up' ? 2 : 0) + (mtf['1h'] === 'up' ? 1 : 0) + (mtf['1d'] === 'up' ? 1 : 0) + (last.c >= e50 ? 1 : 0) + (isFreshChochBull ? 3 : (bosBull ? 1 : 0)) + (sweepLow ? 1 : 0);
@@ -4353,7 +4377,8 @@
     const liqOk = isLong ? (sweepLow || liq.below.some(x => (last.c - x.price) <= atr * 1.6)) : (sweepHigh || liq.above.some(x => (x.price - last.c) <= atr * 1.6));
     const rsiExt = isLong ? (rsi > 68) : (rsi < 32);
     const rsiSoftDelta = rsiExt ? -5 : (rsi >= 34 && rsi <= 66 ? 3 : 0);
-    const momOk = true; // V9.5: Bỏ khoá cứng RSI 68/32 — chỉ trừ điểm mềm trong Tầng B
+    // V9.9.3 P1: Bỏ gán cứng momOk = true; kiểm tra thật RSI14 không rơi vào vùng quá mua/quá bán ngược hướng
+    const momOk = !rsiExt;
     // Xác nhận nến: ưu tiên phản ứng khung nhỏ với OB nếu có OB
     const confirmOk = matchOb ? ltfObRx.ok : (isLong ? bullConfirm : bearConfirm);
 
@@ -4365,7 +4390,8 @@
                 : (inOte ? last.c : (isLong ? Math.min(last.c, (oteBuyHi + oteBuyLo) / 2) : Math.max(last.c, (oteSellHi + oteSellLo) / 2)));
 
     const htfKey = (tf === '5m' || tf === '15m' || tf === '30m') ? '1h' : ((tf === '45m' || tf === '1h' || tf === '2h') ? '4h' : (tf === '1w' ? '1M' : '1d'));
-    const htfArr = state.candles[keyOf(sym, htfKey)] || arr;
+    const htfClosed = getClosedCandles(state.candles[keyOf(sym, htfKey)] || [], htfKey, nowTs);
+    const htfArr = htfClosed.length >= 20 ? htfClosed : arr;
     const htfWin = htfArr.slice(-40);
     const htfHigh = Math.max(...htfWin.map(c => c.h));
     const htfLow = Math.min(...htfWin.map(c => c.l));
@@ -4394,7 +4420,7 @@
       { label: '2. Cấu trúc BOS / CHoCH / MSS', ok: structOk, detail: structInfo.lastEvent ? `${structInfo.lastEvent.tag} ${structInfo.lastEvent.dir === 'up' ? 'Tăng ↑' : 'Giảm ↓'}` : (isLong ? (bosBull ? 'BOS Tăng' : 'Chưa phá đỉnh') : (bosBear ? 'BOS Giảm' : 'Chưa phá đáy')) },
       { label: '3. Vùng OB / FVG / OTE', ok: zoneOk, detail: zoneRef ? zoneRef.name : (inOte ? 'Đang trong OTE' : 'Giá chưa hồi vùng') },
       { label: '4. Thanh khoản (Sweep / EQH-L)', ok: liqOk, detail: (isLong ? sweepLow : sweepHigh) ? 'Đã quét SL' : (liqOk ? 'Sát vùng TK' : 'Chưa quét') },
-      { label: '5. Động lượng RSI14 (mềm)', ok: momOk, detail: rsiExt ? `RSI ${rsi.toFixed(1)} (${rsiSoftDelta}đ mềm)` : `RSI ${rsi.toFixed(1)} (+${rsiSoftDelta}đ)` },
+      { label: '5. Động lượng RSI14 (≤68 / ≥32)', ok: momOk, detail: rsiExt ? `RSI ${rsi.toFixed(1)} quá mức (${rsiSoftDelta}đ mềm)` : `RSI ${rsi.toFixed(1)} hợp lệ (+${rsiSoftDelta}đ)` },
       { label: '6. Khung nhỏ phản ứng OB / Xác nhận', ok: confirmOk, detail: matchOb ? ltfObRx.detail : (confirmOk ? 'Có nến xác nhận đóng cửa' : 'Chưa có nến xác nhận') },
       { label: '7. Risk/Reward (TP2 ≥ 1.5R / TP3 ≥ 2R)', ok: rrOk7, detail: `TP1 ${rr1.toFixed(1)}R · TP2 ${rr2.toFixed(1)}R · TP3 ${rr3.toFixed(1)}R` }
     ];
@@ -4439,6 +4465,13 @@
       entry, sl, tp1, tp2, tp3, tp1Label, tp2Label, tp3Label, sideLiq, htfLow, htfHigh, fib05, rr1, rr2, rr3, atr, rsi, e20, e50,
       mtf, mtfSummary, liq, structInfo, sweepInfo, ltfObRx, matchOb,
       accuracyPct: Math.min(96, Math.max(12, Math.round((score / 7) * 72 + (htfOk ? 10 : 0) + (zoneOk ? 8 : 0) + (ltfObRx.ok ? 6 : 0)))),
+      convergenceScore: Math.min(96, Math.max(12, Math.round((score / 7) * 72 + (htfOk ? 10 : 0) + (zoneOk ? 8 : 0) + (ltfObRx.ok ? 6 : 0)))),
+      evaluatedBarTime: last.t || null,
+      isClosedBar: true,
+      structEventAgeBars,
+      structFresh,
+      sweepClassification,
+      bosBuffer,
       fvgLabel: zoneRef ? zoneRef.name : (inOte ? 'Vùng OTE' : '—'),
       liqLabel: (isLong ? sweepInfo.recentSsl : sweepInfo.recentBsl) ? (isLong ? sweepInfo.recentSsl.label : sweepInfo.recentBsl.label) : ((isLong ? sweepLow : sweepHigh) ? 'Đã Sweep' : (liqOk ? 'Gần TK' : '—')),
       idxStart: Math.max(0, arr.length - 12),
@@ -6184,12 +6217,40 @@
   function computeAllSignalsTable() {
     const rows = [];
     for (const s of SYMBOLS) {
+      const symRows = [];
       for (const tf of ['15m', '1h', '4h']) {
         const sig = evaluateSignal(s.id, tf);
-        if (sig) rows.push(sig);
+        if (!sig) continue;
+        // V9.9.3 P1: Chuẩn hoá khoá Wave ID / OB ID để đưa qua bộ lọc chống trùng V8.4 trước khi hiển thị bảng tổng
+        const evIdx = sig.structInfo?.lastEvent?.breakIdx ?? 'none';
+        sig.waveId = sig.waveId || state.currentWaveId || `W_${s.id}_${evIdx}`;
+        sig.obId = sig.obId || (sig.matchOb ? `${sig.waveId}_${sig.side}_${Math.round((sig.matchOb.mid || sig.entry || 0) * 10)}` : `${sig.waveId}_${sig.side}_${Math.round((sig.entry || 0) / (s.id === 'BTCUSDT' ? 250 : 5))}`);
+        sig.time = sig.evaluatedBarTime || Date.now();
+        sig.obInvalidated = Boolean(sig.matchOb && sig.ltfObRx?.obBroken);
+        sig.hasRejectionMss = Boolean(sig.ltfObRx?.ok || (sig.structFresh && sig.sweepClassification === 'SWEEP_RECLAIM'));
+        sig.rawStatus = sig.status;
+        symRows.push(sig);
+      }
+      // Chạy V8.4 cho nhóm tín hiệu của từng mã
+      const v84Summary = applyReentryAndSidewayV84(symRows, s.id === 'BTCUSDT' ? 'BTCUSDT' : 'XAUUSD');
+      for (const sig of symRows) {
+        if (sig.v84Allowed === false && sig.status === 'valid') {
+          sig.status = 'skip';
+          sig.statusLbl = 'TRÙNG V8.4';
+          sig.reason = `Đã lọc bởi V8.4 (${sig.reentryStatus}): ${sig.v84Note || ''}`;
+        }
+        sig.v84Summary = v84Summary;
+        rows.push(sig);
       }
     }
-    rows.sort((a, b) => b.score - a.score);
+    rows.sort((a, b) => (b.convergenceScore ?? b.score * 10) - (a.convergenceScore ?? a.score * 10));
+    state.sigTableStats = {
+      total: rows.length,
+      valid: rows.filter(r => r.status === 'valid').length,
+      wait: rows.filter(r => r.status === 'wait').length,
+      skip: rows.filter(r => r.status === 'skip').length,
+      v84Blocked: rows.filter(r => r.v84Allowed === false).length
+    };
     state.allSignals = rows;
     renderFullSignalsTable();
   }
@@ -6210,9 +6271,9 @@
       return `<tr>
         <td><b>${symMeta(r.sym).label}</b></td>
         <td>${TF_LBL[r.tf]}</td>
-        <td><span class="v-badge ${bCls}">${r.statusLbl}</span></td>
+        <td><span class="v-badge ${bCls}" title="${(r.v84Note || r.reason || '').replace(/"/g, '&quot;')}">${r.statusLbl}</span></td>
         <td><b>${r.score}/7</b></td>
-        <td><span class="acc-pill ${r.accuracyPct >= 70 ? 'high' : (r.accuracyPct >= 45 ? 'mid' : 'low')}">${r.accuracyPct || 0}%</span></td>
+        <td><span class="acc-pill ${(r.convergenceScore ?? r.accuracyPct) >= 70 ? 'high' : ((r.convergenceScore ?? r.accuracyPct) >= 45 ? 'mid' : 'low')}" title="Điểm hội tụ nội bộ (không phải win rate thực đo)">${r.convergenceScore ?? r.accuracyPct ?? 0}đ</span></td>
         <td class="${r.side === 'long' ? 'up' : 'down'}"><b>${r.side === 'long' ? '▲ LONG' : '▼ SHORT'}</b></td>
         <td>${fmtP(r.entry, r.sym)}</td>
         <td class="down">${fmtP(r.sl, r.sym)}</td>
