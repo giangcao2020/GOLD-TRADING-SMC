@@ -3,8 +3,7 @@
 
   // ==================== CONFIG & STATE ====================
   const SYMBOLS = [
-    { id: 'PAXGUSDT', label: 'XAUUSD', name: 'Vàng (XAU/USD Spot)', dec: 2, base: 3657, vol: 14, unit: 'oz', contract: 100, tvPrimary: 'OANDA:XAUUSD', tvAlt: 'TVC:GOLD' },
-    { id: 'BTCUSDT',  label: 'BTCUSDT', name: 'Bitcoin (Binance / Coinbase)', dec: 2, base: 46740, vol: 340, unit: 'BTC', contract: 1, tvPrimary: 'BINANCE:BTCUSDT', tvAlt: 'COINBASE:BTCUSD' }
+    { id: 'PAXGUSDT', label: 'XAUUSD', name: 'Vàng (XAU/USD Spot)', dec: 2, base: 3657, vol: 14, unit: 'oz', contract: 100, tvPrimary: 'OANDA:XAUUSD', tvAlt: 'TVC:GOLD' }
   ];
   const TFS = ['1m', '3m', '5m', '15m', '30m', '1h', '2h', '4h', '6h', '8h', '12h', '1d', '3d', '1w', '1M'];
   const TF_MS = {
@@ -6656,7 +6655,7 @@
     const arch = getBotWeeklyArchive();
     if (!arch.some(a => a.week === lastWk)) {
       const snap = {};
-      for (const s of ['PAXGUSDT', 'BTCUSDT']) {
+      for (const s of ['PAXGUSDT']) {
         const b = state.autoPaper?.[s];
         const h = b?.hist || [];
         const wins = h.filter(x => x.pnl > 0).length;
@@ -6678,7 +6677,7 @@
     }
     // Reset active week state
     storage.set('t49_active_week_utc_v1', curWk);
-    for (const s of ['PAXGUSDT', 'BTCUSDT']) {
+    for (const s of ['PAXGUSDT']) {
       if (state.autoPaper?.[s]) {
         state.autoPaper[s].balance = 10000;
         state.autoPaper[s].hist = [];
@@ -9094,12 +9093,11 @@
       return { list, w, l, cl, wr: cl > 0 ? Math.round((w / cl) * 100) : 0 };
     };
     const rXau = calcWr('PAXGUSDT');
-    const rBtc = calcWr('BTCUSDT');
     if ($('#wrSymXau')) $('#wrSymXau').textContent = rXau.cl > 0 ? `${rXau.wr}% (${rXau.w}/${rXau.cl})` : '--%';
-    if ($('#wrSymBtc')) $('#wrSymBtc').textContent = rBtc.cl > 0 ? `${rBtc.wr}% (${rBtc.w}/${rBtc.cl})` : '--%';
-    $$('.sh-sym-btn').forEach(b => b.classList.toggle('active', b.dataset.shsym === state.shSym));
+    state.shSym = 'PAXGUSDT';
+    $$('.sh-sym-btn').forEach(b => b.classList.toggle('active', b.dataset.shsym === 'PAXGUSDT'));
 
-    const cur = state.shSym === 'BTCUSDT' ? rBtc : rXau;
+    const cur = rXau;
     enforceConflictAndPriorityRules(cur.list);
     const _h1ForWave = state.candles[keyOf(state.shSym, '1h')] || [];
     // V8.5 P0 Fix: Tính Wave ID, Audit Trail và giới hạn Re-entry (3 BUY + 3 SELL) trên TOÀN BỘ lịch sử cur.list trước khi lọc ngày/tuần!
@@ -9182,7 +9180,7 @@
         <span>AvgR: <b class="${_v81.avgR >= 0 ? 'up' : 'down'}">${_v81.avgR >= 0 ? '+' : ''}${_v81.avgR}R</b> · DD: <b class="down">-${_v81.maxDrawdownR}R</b></span>
       </div>
       <div style="display:flex;flex-wrap:wrap;gap:6px;margin:0 0 5px;padding:4px 7px;border-radius:6px;background:var(--bg-2);border:1px dashed var(--border);font-size:9px;color:var(--text-2);line-height:1.35">
-        <span><b>Kiểm toán V9.8</b></span>
+        <span><b>Kiểm toán V9.9</b></span>
         <button type="button" id="btnExportAuditJson" style="margin-left:auto;font-size:8.8px;padding:1px 6px;border-radius:4px;border:1px solid var(--border);background:var(--bg-1);color:var(--text-1);cursor:pointer">Xuất JSON kiểm toán</button>
         <span>Gốc: <b>${_audit.totalRaw}</b> · Hợp lệ: <b class="up">${_audit.validCount}</b> · Trùng: <b>${_audit.duplicateCount}</b></span>
         <span>Lỗi TS: <b class="${(_audit.missingClosedAt + _audit.unexpectedClosedAt) > 0 ? 'down' : 'up'}">${_audit.missingClosedAt + _audit.unexpectedClosedAt}</b> · Cũ&gt;24h: <b>${_audit.staleCount}</b></span>
@@ -9327,7 +9325,7 @@
   // ==================== AUTO PAPER BOTS (XAU & BTC) ====================
   function ensureAutoBots() {
     if (!state.autoPaper) state.autoPaper = {};
-    for (const sym of ['PAXGUSDT', 'BTCUSDT']) {
+    for (const sym of ['PAXGUSDT']) {
       if (!state.autoPaper[sym]) {
         state.autoPaper[sym] = { enabled: true, setup: 'unified', balance: 10000, riskPct: 1, open: null, hist: [], lastBarT: 0 };
       }
@@ -9351,7 +9349,7 @@
 
   function runAutoBots() {
     ensureAutoBots();
-    for (const sym of ['PAXGUSDT', 'BTCUSDT']) {
+    for (const sym of ['PAXGUSDT']) {
       const bot = state.autoPaper[sym];
       const curArr = state.candles[keyOf(sym, '15m')] || state.candles[keyOf(sym, '1h')] || state.candles[keyOf(sym, state.tf)] || [];
       const lastBar = curArr[curArr.length - 1];
@@ -9445,7 +9443,7 @@
     title.textContent = `📜 Lịch sử · ${methodLabel}`;
 
     let orders = [];
-    for (const sym of ['PAXGUSDT', 'BTCUSDT']) {
+    for (const sym of ['PAXGUSDT']) {
       let arr = [];
       if (methodKey === 'fvg_h1') arr = buildFvgH1SignalsForSym(sym, 100);
       else if (methodKey === 'suggested_entry') arr = buildSuggestedEntrySignalsForSym(sym, 40);
@@ -9506,8 +9504,8 @@
           <b class="${xauPts >= 0 ? 'up' : 'down'}">${xauPts >= 0 ? '+' : ''}${xauPts.toFixed(2)} giá</b>
         </div>
         <div style="padding:5px 7px;border-radius:5px;background:var(--bg-2)">
-          <div style="color:var(--text-3)">BTCUSDT (Tổng giá)</div>
-          <b class="${btcPts >= 0 ? 'up' : 'down'}">${btcPts >= 0 ? '+' : ''}${btcPts.toFixed(2)} giá</b>
+          <div style="color:var(--text-3)">Số lệnh (Mở / Chờ)</div>
+          <b>${orders.filter(x => x.status === 'open').length} / ${orders.filter(x => x.status === 'pending').length}</b>
         </div>
         <div style="padding:5px 7px;border-radius:5px;background:var(--bg-2)">
           <div style="color:var(--text-3)">Win / Loss (WR)</div>
@@ -10028,7 +10026,7 @@
     const wrap = $('#autoBotsWrap');
     if (!wrap) return;
     ensureAutoBots();
-    for (const bSym of ['PAXGUSDT', 'BTCUSDT']) {
+    for (const bSym of ['PAXGUSDT']) {
       if (state.candles[keyOf(bSym, '15m')]?.length >= 65 || state.candles[keyOf(bSym, '5m')]?.length >= 65) {
         syncAutoBotFromAllSignals(state.autoPaper[bSym], bSym);
       }
@@ -10149,7 +10147,7 @@
     const _buildPeriodStats = (mode) => {
       const buckets = {};
       const keyFn = (ts) => mode === 'month' ? new Date(ts).toISOString().slice(0, 7) : utcWeekKey(ts);
-      for (const sId of ['PAXGUSDT', 'BTCUSDT']) {
+      for (const sId of ['PAXGUSDT']) {
         const contract = symMeta(sId).contract || 1;
         const q = BOT_FIXED_LOT * contract;
         const list = buildFull6MonthTradesForSym(sId);
@@ -10218,7 +10216,7 @@
     if (ptHistEl) {
       const grp = {};
       let totTrades = 0;
-      for (const sId of ['PAXGUSDT', 'BTCUSDT']) {
+      for (const sId of ['PAXGUSDT']) {
         const contract = symMeta(sId).contract || 1;
         const q = BOT_FIXED_LOT * contract;
         const lbl = symMeta(sId).label;
@@ -10587,14 +10585,14 @@
   function renderPaper() {
     ensureAutoBots();
     let unreal = 0;
-    for (const bSym of ['PAXGUSDT', 'BTCUSDT']) {
+    for (const bSym of ['PAXGUSDT']) {
       if (state.candles[keyOf(bSym, '15m')]?.length >= 65 || state.candles[keyOf(bSym, '5m')]?.length >= 65) {
         syncAutoBotFromAllSignals(state.autoPaper[bSym], bSym);
       }
     }
     const botAllOrders = [];
     const seenBotKey = new Set();
-    for (const bSym of ['PAXGUSDT', 'BTCUSDT']) {
+    for (const bSym of ['PAXGUSDT']) {
       const bList = Array.isArray(state.autoPaper[bSym]?.openList) ? state.autoPaper[bSym].openList : (state.autoPaper[bSym]?.open ? [state.autoPaper[bSym].open] : []);
       const iList = bSym === 'BTCUSDT' ? [] : (buildIntradaySignalsForSym(bSym, 50) || []).filter(x => x.status === 'open' || x.status === 'pending');
       const fList = (typeof buildFibExtSignalsForSym === 'function' ? buildFibExtSignalsForSym(bSym, 50) : []).filter(x => x.status === 'open' || x.status === 'pending');
@@ -11235,6 +11233,7 @@
     const firstShBtn = document.querySelector('.sh-setup-btn');
     // Ẩn nút tab SMC M15 nếu HTML vẫn còn nút cũ
     document.querySelectorAll('[data-shsetup="smc_m15"], [data-ptsetup="smc_m15"]').forEach(el => { el.style.display = 'none'; });
+    state.sym = 'PAXGUSDT'; state.shSym = 'PAXGUSDT';
     if (state.shSetup === 'smc_m15') state.shSetup = 'intraday';
     if (state.ptAllSetup === 'smc_m15') state.ptAllSetup = 'intraday';
     if (firstShBtn && firstShBtn.parentElement && !firstShBtn.parentElement.querySelector('[data-shsetup="fvg_h1"]')) {
@@ -11275,7 +11274,7 @@
     renderChart();
   });
   if ($('#btnScanAllBotsPast')) $('#btnScanAllBotsPast').addEventListener('click', () => {
-    for (const s of ['PAXGUSDT', 'BTCUSDT']) { const b = state.autoPaper[s]; runBotBacktestPast(b, s, b.setup === 'h1' ? '45m' : '4h', [0,1,2,3,4,5,6], 0, 24, b.riskPct || 1); }
+    for (const s of ['PAXGUSDT']) { const b = state.autoPaper[s]; runBotBacktestPast(b, s, b.setup === 'h1' ? '45m' : '4h', [0,1,2,3,4,5,6], 0, 24, b.riskPct || 1); }
     for (const cb of (state.customBots || [])) runBotBacktestPast(cb, cb.sym, cb.tf, cb.days, cb.startHr, cb.endHr, cb.riskPct);
     saveAutoBots();
     storage.set('t49_custom_bots_v30', state.customBots);
@@ -11701,7 +11700,7 @@
       await loadAllForCurrent();
       await scanAllSignals();
       ensureAutoBots();
-      for (const bSym of ['PAXGUSDT', 'BTCUSDT']) {
+      for (const bSym of ['PAXGUSDT']) {
         const b = state.autoPaper[bSym];
         const sTf = b.setup === 'h1' ? '45m' : '4h';
         runBotBacktestPast(b, bSym, sTf, [0,1,2,3,4,5,6], 0, 24, b.riskPct || 1);
@@ -11800,7 +11799,7 @@
     let totW = 0, totL = 0, totUsd = 0, totWkW = 0, totWkL = 0, totWkUsd = 0, totOpenCount = 0, totOpenUsd = 0;
     const allPending = [];
 
-    for (const sym of ['PAXGUSDT', 'BTCUSDT']) {
+    for (const sym of ['PAXGUSDT']) {
       const meta = symMeta(sym);
       const label = meta.label;
       const contract = meta.contract || 1;

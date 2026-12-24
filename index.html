@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-<title>XAUUSD SMC PRO V9.8 — Smart SL/TP · Bot Sync · Telegram 24/7</title>
+<title>XAUUSD SMC PRO V9.9 — XAU Only · Smart SL/TP · Telegram 24/7</title>
 <link rel="stylesheet" href="style.css?v=94" />
 </head>
 <body>
@@ -12,12 +12,11 @@
   <header class="topbar">
     <div class="brand">
       <div class="brand-badge">XP</div>
-      <span>XAUUSD SMC PRO</span><span style="font-size:9.5px;font-weight:700;color:var(--gold);background:var(--gold-soft);padding:1px 5px;border-radius:4px">V9.8</span>
+      <span>XAUUSD SMC PRO</span><span style="font-size:9.5px;font-weight:700;color:var(--gold);background:var(--gold-soft);padding:1px 5px;border-radius:4px">V9.9</span>
     </div>
     <div class="sep"></div>
 
     <button class="tb-btn sym" id="btnSymXau" title="Vàng XAU/USD (Twelve Data duy nhất)">🥇 XAUUSD</button>
-    <button class="tb-btn sym" id="btnSymBtc" title="Bitcoin BTC/USDT (TradingView Binance / Coinbase)">₿ BTCUSDT</button>
     <div class="sep"></div>
     <div class="mode-pill" title="Chuyển giữa TradingView Live và Canvas SMC tự vẽ">
       <button class="mode-btn" id="btnModeTV">TV Live</button>
@@ -297,7 +296,7 @@
         </div>
 
         <button class="btn-sec" id="btnOpenFullSigTable" style="width:100%">
-          📋 Mở bảng tín hiệu đầy đủ (XAU · BTC đa khung)
+          📋 Mở bảng tín hiệu đầy đủ (XAU đa khung)
         </button>
 
         <div class="card">
@@ -352,7 +351,6 @@
           </div>
           <div class="sh-sym-tabs" id="shSymTabs">
             <button class="sh-sym-btn active" data-shsym="PAXGUSDT">XAUUSD<small id="wrSymXau">--%</small></button>
-            <button class="sh-sym-btn" data-shsym="BTCUSDT">BTCUSDT<small id="wrSymBtc">--%</small></button>
           </div>
           <div id="shSummary"></div>
           <div class="sh-time-filter-row">
@@ -492,7 +490,7 @@
         </div>
 
         <div class="card">
-          <div class="card-hd"><span>Lịch sử theo tuần (XAU &amp; BTC · chạm để xem lệnh)</span><span id="ptHistCnt" class="mono">0</span></div>
+          <div class="card-hd"><span>Lịch sử theo tuần (XAUUSD · chạm để xem lệnh)</span><span id="ptHistCnt" class="mono">0</span></div>
           <div id="ptHistList" style="display:block"></div>
         </div>
       </section>
@@ -549,7 +547,7 @@
           <button class="btn-sec sig-flt" data-flt="long">LONG</button>
           <button class="btn-sec sig-flt" data-flt="short">SHORT</button>
         </div>
-        <button class="btn-primary" id="btnRefreshAllSignals">↻ Quét lại XAU / BTC</button>
+        <button class="btn-primary" id="btnRefreshAllSignals">↻ Quét lại XAUUSD</button>
       </div>
       <div id="modalSmcFilterWrap" style="margin-bottom:12px"></div>
       <div class="tbl-wrap">
@@ -583,7 +581,7 @@
         (3) Giá hồi về vùng FVG còn mở hoặc OB/OTE 0.618–0.786;
         (4) Có quét thanh khoản (sweep) hoặc tiến gần EQH/EQL/PDH/PDL;
         (5) Động lượng RSI14 không quá mua/bán ngược hướng;
-        (6) Bộ lọc chống FOMO: RSI &gt; 68 / &lt; 32 chỉ trừ điểm mềm (không khoá cứng), bắt buộc có vùng FVG/OB/OTE hoặc Sweep + nến xác nhận; TP1 đặt tại vùng thanh khoản <b>BSL / SSL gần nhất</b> của khung thời gian, TP2 tại vùng <b>BSL / SSL kế tiếp</b>. <em>Lưu ý: Ưu tiên vào khi có <b>OB mới + MSS</b>, TP hướng tới vùng <b>Structural Pivot gãy</b> (lot 0.005: TP XAU $15 / BTC $10).</em>
+        (6) Bộ lọc chống FOMO: RSI &gt; 68 / &lt; 32 chỉ trừ điểm mềm (không khoá cứng), bắt buộc có vùng FVG/OB/OTE hoặc Sweep + nến xác nhận; TP1 đặt tại vùng thanh khoản <b>BSL / SSL gần nhất</b> của khung thời gian, TP2 tại vùng <b>BSL / SSL kế tiếp</b>. <em>Lưu ý: Ưu tiên vào khi có <b>OB mới + MSS</b>, TP hướng tới vùng <b>Structural Pivot gãy</b> (lot 0.005: TP XAU $15).</em>
       </p>
     </div>
   </div>
@@ -691,6 +689,6 @@
 
 <div id="toast"></div>
 
-<script src="app.js?v=151"></script>
+<script src="app.js?v=152"></script>
 </body>
 </html>
