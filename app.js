@@ -2711,8 +2711,9 @@
     const m15SweepSsl = Boolean(m15Sweeps.recentSsl);
 
     const m5Struct = detectStructure(m5, Math.min(4, state.cfg?.swingLen || 5));
-    const m5BullMss = Boolean(m5Struct.events.slice(-4).some(e => (e.type === 'choch' || e.isMss || e.tag === 'BOS') && e.dir === 'up'));
-    const m5BearMss = Boolean(m5Struct.events.slice(-4).some(e => (e.type === 'choch' || e.isMss || e.tag === 'BOS') && e.dir === 'dn'));
+    // V8.5: Tách rõ BOS tiếp diễn khỏi CHoCH/MSS đảo chiều (không gắn nhãn MSS cho BOS thường)
+    const m5BullMss = Boolean(m5Struct.events.slice(-4).some(e => (e.type === 'choch' || e.isMss) && e.dir === 'up'));
+    const m5BearMss = Boolean(m5Struct.events.slice(-4).some(e => (e.type === 'choch' || e.isMss) && e.dir === 'dn'));
     const m5BullChoch = Boolean(m5Struct.events.slice(-4).some(e => (e.type === 'choch' || e.isMss) && e.dir === 'up'));
     const m5BearChoch = Boolean(m5Struct.events.slice(-4).some(e => (e.type === 'choch' || e.isMss) && e.dir === 'dn'));
 
@@ -2937,12 +2938,20 @@
     const m15BearFvg = m15Fvgs.slice().reverse().find(f => f.type === 'bear');
     const m15BullOb = m15Obs.slice().reverse().find(o => o.type === 'bull');
     const m15BearOb = m15Obs.slice().reverse().find(o => o.type === 'bear');
-    const m15BullMss = Boolean(m15Struct.events.slice(-4).some(e => (e.type === 'choch' || e.isMss || e.tag === 'BOS') && e.dir === 'up'));
-    const m15BearMss = Boolean(m15Struct.events.slice(-4).some(e => (e.type === 'choch' || e.isMss || e.tag === 'BOS') && e.dir === 'dn'));
+    // V8.5: Chỉ nhận CHoCH/MSS đảo chiều thật sự (loại BOS tiếp diễn khỏi nhãn MSS)
+    const m15BullMss = Boolean(m15Struct.events.slice(-4).some(e => (e.type === 'choch' || e.isMss) && e.dir === 'up'));
+    const m15BearMss = Boolean(m15Struct.events.slice(-4).some(e => (e.type === 'choch' || e.isMss) && e.dir === 'dn'));
     const m15SweepSsl = Boolean(m15Sweeps.recentSsl);
     const m15SweepBsl = Boolean(m15Sweeps.recentBsl);
-    const m15RetestBuy = Boolean((m15BullFvg && m15Last <= m15BullFvg.origTop + m15Atr * 0.8) || (m15BullOb && m15Last <= m15BullOb.top + m15Atr * 0.8));
-    const m15RetestSell = Boolean((m15BearFvg && m15Last >= m15BearFvg.origBot - m15Atr * 0.8) || (m15BearOb && m15Last >= m15BearOb.bot - m15Atr * 0.8));
+    // V8.5: Retest M15 yêu cầu chạm vùng (biên hẹp 0.35 ATR) + nến M15 ĐÃ ĐÓNG có phản ứng/rejection cùng hướng
+    const _m15Prev = m15.length >= 2 ? m15[m15.length - 2] : m15[m15.length - 1];
+    const _m15PrevRng = Math.max(1e-6, (_m15Prev.h - _m15Prev.l));
+    const _bullReject = (_m15Prev.c > _m15Prev.o) || ((Math.min(_m15Prev.o, _m15Prev.c) - _m15Prev.l) / _m15PrevRng >= 0.38);
+    const _bearReject = (_m15Prev.c < _m15Prev.o) || ((_m15Prev.h - Math.max(_m15Prev.o, _m15Prev.c)) / _m15PrevRng >= 0.38);
+    const _touchBuy = Boolean((m15BullFvg && _m15Prev.l <= m15BullFvg.origTop + m15Atr * 0.35) || (m15BullOb && _m15Prev.l <= m15BullOb.top + m15Atr * 0.35));
+    const _touchSell = Boolean((m15BearFvg && _m15Prev.h >= m15BearFvg.origBot - m15Atr * 0.35) || (m15BearOb && _m15Prev.h >= m15BearOb.bot - m15Atr * 0.35));
+    const m15RetestBuy = _touchBuy && _bullReject;
+    const m15RetestSell = _touchSell && _bearReject;
 
     const sigM15 = evaluateSignal(sym, '15m');
     const rrOk = sigM15 ? (sigM15.rr2 >= 2.0 || sigM15.rr1 >= 1.8) : false;
@@ -6216,19 +6225,21 @@
     const h4 = state.candles[keyOf(sym, '4h')] || [];
     const m15 = state.candles[keyOf(sym, '15m')] || [];
     if (h4.length < 30 || m15.length < 30) return null;
-    const h4Last = h4.length - 1;
+    // V8.5: Chỉ dùng nến H4 ĐÃ ĐÓNG (loại bỏ nến H4 cuối đang hình thành) để bias, range & DOL không repaint
+    const h4Closed = h4.length > 30 ? h4.slice(0, -1) : h4;
+    const h4Last = h4Closed.length - 1;
     const m15Last = m15.length - 1;
-    const h4Bias = getHtfBiasAtTime(h4, h4[h4Last].t);
-    const h4Sw = detectSidewayTargetDir(h4, h4Last);
-    const dir = h4Bias !== 'flat' ? h4Bias : (h4Sw.dir !== 'flat' ? h4Sw.dir : (h4[h4Last].c >= h4[h4Last - 10].c ? 'up' : 'dn'));
+    const h4Bias = getHtfBiasAtTime(h4Closed, h4Closed[h4Last].t + 14400000);
+    const h4Sw = detectSidewayTargetDir(h4Closed, h4Last);
+    const dir = h4Bias !== 'flat' ? h4Bias : (h4Sw.dir !== 'flat' ? h4Sw.dir : (h4Closed[h4Last].c >= h4Closed[Math.max(0, h4Last - 10)].c ? 'up' : 'dn'));
     const isLong = dir === 'up';
 
-    // Vùng Premium / Discount & Draw on Liquidity (DOL) trên H4
-    const h4Win = h4.slice(-30);
+    // Vùng Premium / Discount & Draw on Liquidity (DOL) trên nến H4 đã đóng
+    const h4Win = h4Closed.slice(-30);
     const h4High = Math.max(...h4Win.map(b => b.h));
     const h4Low = Math.min(...h4Win.map(b => b.l));
     const h4Eq = (h4High + h4Low) / 2;
-    const curP = m15[m15Last].c;
+    const curP = m15[Math.max(0, m15Last - 1)].c;
     const zoneLbl = curP >= h4Eq ? 'Premium (Vùng bán)' : 'Discount (Vùng mua)';
     const zoneAligned = isLong ? (curP <= h4Eq * 1.002) : (curP >= h4Eq * 0.998);
     const dolPrice = isLong ? h4High : h4Low;
@@ -7555,15 +7566,30 @@
     const cur = state.shSym === 'BTCUSDT' ? rBtc : rXau;
     enforceConflictAndPriorityRules(cur.list);
     const _h1ForWave = state.candles[keyOf(state.shSym, '1h')] || [];
+    // V8.5 P0 Fix: Tính Wave ID, Audit Trail và giới hạn Re-entry (3 BUY + 3 SELL) trên TOÀN BỘ lịch sử cur.list trước khi lọc ngày/tuần!
     const _waveRegAll = annotateSignalsWithWaveV8(cur.list, state.shSym, _h1ForWave);
+    const _auditFull = applyAuditTrailV82(cur.list, state.shSym);
+    const _v84Full = applyReentryAndSidewayV84(cur.list, state.shSym);
     const _todayKey = utc7DayKey(Date.now());
     const _thisWkKey = utcWeekKey(Date.now());
     const _dayList = cur.list.filter(x => utc7DayKey(x.time || 0) === _todayKey);
     const _wkList = cur.list.filter(x => utcWeekKey(x.time || 0) === _thisWkKey);
     const _timeMode = state.shTimeFilter || 'day';
     const all = _timeMode === 'day' ? _dayList : (_timeMode === 'week' ? _wkList : cur.list);
-    const _audit = applyAuditTrailV82(all, state.shSym);
-    const _v84 = applyReentryAndSidewayV84(all, state.shSym);
+    const _audit = _timeMode === 'all' ? _auditFull : {
+      ..._auditFull,
+      totalRaw: all.length,
+      validCount: all.filter(x => x.duplicateStatus !== 'duplicate_of' && x.duplicateStatus !== 'same_setup').length,
+      duplicateCount: all.filter(x => x.duplicateStatus === 'duplicate_of' || x.duplicateStatus === 'same_setup').length,
+      slWarnCount: all.filter(x => x.sl_audit && x.sl_audit !== 'Hợp lệ' && x.sl_audit !== '—').length,
+    };
+    const _v84 = _timeMode === 'all' ? _v84Full : {
+      ..._v84Full,
+      validReentryCount: all.filter(x => x.reentryStatus === 'valid_reentry').length,
+      dupSameTouchCount: all.filter(x => x.reentryStatus === 'duplicate_same_touch').length,
+      waveLimitBlockedCount: all.filter(x => x.reentryStatus === 'wave_limit_blocked').length,
+      sidewayMidBlockedCount: all.filter(x => x.reentryStatus === 'sideway_mid_blocked' || x.reentryStatus === 'sideway_boundary_mismatch').length,
+    };
     const _v81 = computeWaveAnalyticsV8(all, _waveRegAll.waves);
     const wins = all.filter(x => x.status === 'win').length;
     const losses = all.filter(x => x.status === 'loss').length;
@@ -7619,7 +7645,7 @@
         <span>AvgR: <b class="${_v81.avgR >= 0 ? 'up' : 'down'}">${_v81.avgR >= 0 ? '+' : ''}${_v81.avgR}R</b> · DD: <b class="down">-${_v81.maxDrawdownR}R</b></span>
       </div>
       <div style="display:flex;flex-wrap:wrap;gap:6px;margin:0 0 5px;padding:4px 7px;border-radius:6px;background:var(--bg-2);border:1px dashed var(--border);font-size:9px;color:var(--text-2);line-height:1.35">
-        <span><b>Kiểm toán V8.4</b></span>
+        <span><b>Kiểm toán V8.5</b></span>
         <span>Gốc: <b>${_audit.totalRaw}</b> · Hợp lệ: <b class="up">${_audit.validCount}</b> · Trùng: <b>${_audit.duplicateCount}</b></span>
         <span>Lỗi TS: <b class="${(_audit.missingClosedAt + _audit.unexpectedClosedAt) > 0 ? 'down' : 'up'}">${_audit.missingClosedAt + _audit.unexpectedClosedAt}</b> · Cũ&gt;24h: <b>${_audit.staleCount}</b></span>
         <span>Re-entry: <b class="up">${_v84.validReentryCount}</b> · Lặp chạm: <b>${_v84.dupSameTouchCount}</b> · Chặn(3/sóng): <b class="${_v84.waveLimitBlockedCount > 0 ? 'down' : ''}">${_v84.waveLimitBlockedCount}</b> · Giữa range: <b>${_v84.sidewayMidBlockedCount}</b></span>
