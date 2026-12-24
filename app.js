@@ -6592,7 +6592,7 @@
             closePrice,
             closeReason,
             priceDelta,
-            isSideway: swAtI.isSideway,
+            isSideway: Boolean(detectSidewayTargetDir(arr, i)?.isSideway),
             tightRange: Boolean(smartH.tightRange),
             source: 'auto'
           });
@@ -11801,8 +11801,9 @@
       refreshUI();
       if (state.chartMode === 'canvas') renderChart();
       toast('✅ Đã quét xong toàn bộ dữ liệu XAU · BTC');
-    } catch {
-      toast('⚠️ Có lỗi khi quét dữ liệu, vui lòng thử lại');
+    } catch (err) {
+      console.error('[scanAllDataUnified]', err);
+      toast(`⚠️ Có lỗi khi quét dữ liệu: ${err?.message || 'vui lòng thử lại'}`);
     } finally {
       _isScanningAll = false;
       btns.forEach(b => { b.disabled = false; b.textContent = '🔄 Quét toàn bộ dữ liệu'; });
