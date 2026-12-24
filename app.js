@@ -5702,7 +5702,7 @@
     $('#indCount').textContent = `(${Object.values(state.indicators).filter(Boolean).length})`;
     // Active symbol button highlight
     $('#btnSymXau').classList.toggle('active', state.sym === 'PAXGUSDT');
-    $('#btnSymBtc').classList.toggle('active', state.sym === 'BTCUSDT');
+    if ($('#btnSymBtc')) $('#btnSymBtc').classList.toggle('active', state.sym === 'BTCUSDT');
     $$('.tf-btn').forEach(b => b.classList.toggle('active', b.dataset.tf === state.tf));
     if ($('#topTfSelect')) $('#topTfSelect').value = state.tf;
     if ($('#canvasTfSelect')) $('#canvasTfSelect').value = state.tf;
@@ -9180,7 +9180,7 @@
         <span>AvgR: <b class="${_v81.avgR >= 0 ? 'up' : 'down'}">${_v81.avgR >= 0 ? '+' : ''}${_v81.avgR}R</b> · DD: <b class="down">-${_v81.maxDrawdownR}R</b></span>
       </div>
       <div style="display:flex;flex-wrap:wrap;gap:6px;margin:0 0 5px;padding:4px 7px;border-radius:6px;background:var(--bg-2);border:1px dashed var(--border);font-size:9px;color:var(--text-2);line-height:1.35">
-        <span><b>Kiểm toán V9.9</b></span>
+        <span><b>Kiểm toán V9.9.1</b></span>
         <button type="button" id="btnExportAuditJson" style="margin-left:auto;font-size:8.8px;padding:1px 6px;border-radius:4px;border:1px solid var(--border);background:var(--bg-1);color:var(--text-1);cursor:pointer">Xuất JSON kiểm toán</button>
         <span>Gốc: <b>${_audit.totalRaw}</b> · Hợp lệ: <b class="up">${_audit.validCount}</b> · Trùng: <b>${_audit.duplicateCount}</b></span>
         <span>Lỗi TS: <b class="${(_audit.missingClosedAt + _audit.unexpectedClosedAt) > 0 ? 'down' : 'up'}">${_audit.missingClosedAt + _audit.unexpectedClosedAt}</b> · Cũ&gt;24h: <b>${_audit.staleCount}</b></span>
@@ -10032,8 +10032,7 @@
       }
     }
     const botDefs = [
-      { sym: 'PAXGUSDT', title: '🤖 Bot XAUUSD (Auto)' },
-      { sym: 'BTCUSDT',  title: '🤖 Bot BTCUSDT (Auto)' }
+      { sym: 'PAXGUSDT', title: '🤖 Bot XAUUSD (Auto)' }
     ];
     let botsHtml = botDefs.map(({ sym, title }) => {
       const bot = state.autoPaper[sym];
@@ -10190,11 +10189,11 @@
       </div>
       <div class="rep-tbl-wrap">
         <table class="rep-tbl">
-          <thead><tr><th>${_repMode === 'week' ? 'Tuần' : 'Tháng'}</th><th>XAUUSD</th><th>BTCUSDT</th><th>Tổng PnL</th></tr></thead>
+          <thead><tr><th>${_repMode === 'week' ? 'Tuần' : 'Tháng'}</th><th>XAUUSD</th><th>Tổng PnL</th></tr></thead>
           <tbody>
             ${_rows.length ? _rows.map(r => {
-              const tp = r.PAXGUSDT.pnl + r.BTCUSDT.pnl;
-              return `<tr><td>${r.key}</td><td>${_fmtCell(r.PAXGUSDT)}</td><td>${_fmtCell(r.BTCUSDT)}</td><td class="${tp >= 0 ? 'up' : 'down'}"><b>${tp >= 0 ? '+$' : '-$'}${Math.abs(tp).toFixed(1)}</b></td></tr>`;
+              const tp = r.PAXGUSDT.pnl;
+              return `<tr><td>${r.key}</td><td>${_fmtCell(r.PAXGUSDT)}</td><td class="${tp >= 0 ? 'up' : 'down'}"><b>${tp >= 0 ? '+$' : '-$'}${Math.abs(tp).toFixed(1)}</b></td></tr>`;
             }).join('') : '<tr><td colspan="4" style="text-align:center;color:var(--text-3);padding:8px">Chưa đủ dữ liệu lịch sử.</td></tr>'}
             <tr class="rep-total">
               <td>TỔNG</td>
@@ -11185,7 +11184,7 @@
   if ($('#btnFeedPrimary')) $('#btnFeedPrimary').addEventListener('click', () => renderTradingView());
   if ($('#btnFeedAlt')) $('#btnFeedAlt').addEventListener('click', () => renderTradingView());
   $('#btnSymXau').addEventListener('click', () => switchSymbol('PAXGUSDT'));
-  $('#btnSymBtc').addEventListener('click', () => switchSymbol('BTCUSDT'));
+  if ($('#btnSymBtc')) $('#btnSymBtc').addEventListener('click', () => switchSymbol('BTCUSDT'));
   $$('.tf-btn').forEach(b => b.addEventListener('click', () => switchTf(b.dataset.tf)));
   $$('.flt-side-btn').forEach(b => b.addEventListener('click', () => {
     state.entryFilterSide = b.dataset.fside;
