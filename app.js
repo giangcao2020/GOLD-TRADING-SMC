@@ -3596,6 +3596,59 @@
     };
   }
 
+
+  // ==================== V9.3: ENTRY ĐỀ XUẤT (M15 & H1) — CHỈ THAM KHẢO, KHÔNG TÍNH WR ====================
+  function computeSuggestedEntryM15H1(sym = state.sym, side = 'long') {
+    const isLong = side === 'long';
+    const buildTfPlan = (tf) => {
+      const raw = state.candles[keyOf(sym, tf)] || [];
+      const arr = getClosedCandles(raw, tf);
+      if (arr.length < 25) return null;
+      const last = arr[arr.length - 1];
+      const atr = (calcATR(arr, 14).slice(-1)[0]) || last.c * (tf === '1h' ? 0.005 : 0.0025);
+      const obs = detectOBs(arr, 1.05, 5).filter(o => !o.mitigated && o.type === (isLong ? 'bull' : 'bear'));
+      const fvgs = detectFVGs(arr).filter(f => !f.mitigated && f.type === (isLong ? 'bull' : 'bear'));
+      const buf = atr * 0.25;
+
+      let entry = null, zoneLow = null, zoneHigh = null, src = 'SWING_PULLBACK';
+      if (obs.length) {
+        const ob = obs[obs.length - 1];
+        zoneLow = ob.bot; zoneHigh = ob.top;
+        entry = (ob.bot + ob.top) / 2;
+        src = `OB_${tf.toUpperCase()}`;
+      } else if (fvgs.length) {
+        const fg = fvgs[fvgs.length - 1];
+        zoneLow = fg.origBot ?? fg.bot; zoneHigh = fg.origTop ?? fg.top;
+        entry = (zoneLow + zoneHigh) / 2;
+        src = `FVG_${tf.toUpperCase()}`;
+      } else {
+        const win = arr.slice(-16);
+        const hi = Math.max(...win.map(c => c.h));
+        const lo = Math.min(...win.map(c => c.l));
+        const rng = Math.max(hi - lo, atr);
+        entry = isLong ? (hi - rng * 0.618) : (lo + rng * 0.618);
+        zoneLow = isLong ? lo : entry;
+        zoneHigh = isLong ? entry : hi;
+      }
+
+      const sl = isLong ? (zoneLow - buf) : (zoneHigh + buf);
+      const slDist = Math.abs(entry - sl);
+      if (!Number.isFinite(slDist) || slDist <= 0.2) return null;
+      const tp1 = isLong ? (entry + slDist * 1.5) : (entry - slDist * 1.5);
+      const tp2 = isLong ? (entry + slDist * 2.2) : (entry - slDist * 2.2);
+      return {
+        tf, src, isSuggestion: true,
+        entry: +entry.toFixed(2),
+        sl: +sl.toFixed(2),
+        tp1: +tp1.toFixed(2),
+        tp2: +tp2.toFixed(2),
+        slDist: +slDist.toFixed(2),
+        rr1: 1.5, rr2: 2.2
+      };
+    };
+    return { m15: buildTfPlan('15m'), h1: buildTfPlan('1h') };
+  }
+
   // Chọn khung nhỏ (LTF) để kiểm tra phản ứng giá với OB trước khi vào lệnh
   function getLtfKey(tf) {
     if (tf === '15m' || tf === '30m' || tf === '45m') return '5m';
@@ -8261,7 +8314,7 @@
         <span>AvgR: <b class="${_v81.avgR >= 0 ? 'up' : 'down'}">${_v81.avgR >= 0 ? '+' : ''}${_v81.avgR}R</b> · DD: <b class="down">-${_v81.maxDrawdownR}R</b></span>
       </div>
       <div style="display:flex;flex-wrap:wrap;gap:6px;margin:0 0 5px;padding:4px 7px;border-radius:6px;background:var(--bg-2);border:1px dashed var(--border);font-size:9px;color:var(--text-2);line-height:1.35">
-        <span><b>Kiểm toán V9.2</b></span>
+        <span><b>Kiểm toán V9.3</b></span>
         <button type="button" id="btnExportAuditJson" style="margin-left:auto;font-size:8.8px;padding:1px 6px;border-radius:4px;border:1px solid var(--border);background:var(--bg-1);color:var(--text-1);cursor:pointer">Xuất JSON kiểm toán</button>
         <span>Gốc: <b>${_audit.totalRaw}</b> · Hợp lệ: <b class="up">${_audit.validCount}</b> · Trùng: <b>${_audit.duplicateCount}</b></span>
         <span>Lỗi TS: <b class="${(_audit.missingClosedAt + _audit.unexpectedClosedAt) > 0 ? 'down' : 'up'}">${_audit.missingClosedAt + _audit.unexpectedClosedAt}</b> · Cũ&gt;24h: <b>${_audit.staleCount}</b></span>
@@ -8351,6 +8404,18 @@
           <div class="sh-tp-cell ${tp3H ? 'hit' : ''}"><span>TP3</span><b>${s.tp3 != null ? fmtP(s.tp3, s.sym) : '—'}</b><small>${s.tp3 != null ? '+$' + getExpectedTpUsd(s.sym, s.entry, s.tp3).toFixed(1) : ''}</small></div>
         </div>
         ${tpBadges}
+        ${(() => {
+          const sg = computeSuggestedEntryM15H1(s.sym, s.side);
+          if (!sg || (!sg.m15 && !sg.h1)) return '';
+          const fmtRow = (lbl, p) => p
+            ? `<div style="display:flex;justify-content:space-between;gap:6px;flex-wrap:wrap"><span><b>${lbl}</b> <span style="opacity:.75">(${p.src})</span></span><span>E <b>${fmtP(p.entry, s.sym)}</b> · SL <b class="down">${fmtP(p.sl, s.sym)}</b> · TP1 <b class="up">${fmtP(p.tp1, s.sym)}</b> · TP2 <b class="up">${fmtP(p.tp2, s.sym)}</b></span></div>`
+            : '';
+          return `<div style="margin-top:4px;padding:4px 6px;border-radius:5px;background:rgba(245,158,11,.08);border:1px dashed rgba(245,158,11,.45);font-size:9.3px;line-height:1.45">
+            <div style="font-weight:700;color:#b45309;margin-bottom:1px">🎯 Entry đề xuất (chờ retest · không tính WR)</div>
+            ${fmtRow('M15', sg.m15)}
+            ${fmtRow('H1', sg.h1)}
+          </div>`;
+        })()}
         <div class="sh-meta" style="margin-top:2px;color:var(--text-3);font-size:9.8px">
           <span>🕒 Vào: ${fmtTimeUtc7(s.time)}</span>
           <span>${s.atrTf ? 'ATR ' + TF_LBL[s.atrTf] : (s.source === 'live' ? 'Live' : 'Lịch sử')}${s.tightRange ? ' · Biên hẹp' : ''}${s.isSideway ? ' · Sideway' : ''}</span>
