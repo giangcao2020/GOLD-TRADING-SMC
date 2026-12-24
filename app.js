@@ -643,11 +643,146 @@
   }
   // V8.8 P0: Data Integrity (stale detection) & Unified Closed Candle Engine
   const _TF_MS_V88 = { '1m': 60000, '3m': 180000, '5m': 300000, '15m': 900000, '30m': 1800000, '45m': 2700000, '1h': 3600000, '2h': 7200000, '4h': 14400000, '6h': 21600000, '8h': 28800000, '12h': 43200000, '1d': 86400000 };
+  // V10.0 P0: Chuẩn hóa duy nhất nến đóng + kiểm tra toàn vẹn OHLCV
+  function getClosedCandlesStrict(arr, tf = '15m', nowTs = Date.now()) {
+    const stepMs = _TF_MS_V88[tf];
+    if (!Array.isArray(arr) || !arr.length) {
+      return { candles: [], lastClosedAt: null, status: 'DATA_UNAVAILABLE', reason: 'EMPTY_ARRAY', invalidCount: 0, duplicateCount: 0, gapCount: 0 };
+    }
+    if (!stepMs || !Number.isFinite(nowTs)) {
+      return { candles: [], lastClosedAt: null, status: 'UNKNOWN_CANDLE_STATE', reason: 'INVALID_TIMEFRAME_OR_CLOCK', invalidCount: 0, duplicateCount: 0, gapCount: 0 };
+    }
+    const byTs = new Map();
+    let invalidCount = 0;
+    let duplicateCount = 0;
+    for (const b of arr) {
+      if (!b || !Number.isFinite(b.t) || !Number.isFinite(b.o) || !Number.isFinite(b.h) || !Number.isFinite(b.l) || !Number.isFinite(b.c)) {
+        invalidCount++; continue;
+      }
+      if (b.h < Math.max(b.o, b.c, b.l) || b.l > Math.min(b.o, b.c, b.h)) {
+        invalidCount++; continue;
+      }
+      if (b.v != null && (!Number.isFinite(b.v) || b.v < 0)) {
+        invalidCount++; continue;
+      }
+      if (byTs.has(b.t)) duplicateCount++;
+      byTs.set(b.t, b);
+    }
+    const sorted = [...byTs.values()].sort((a, b) => a.t - b.t);
+    if (!sorted.length) {
+      return { candles: [], lastClosedAt: null, status: 'OHLC_INVALID', reason: 'NO_VALID_OHLC_BARS', invalidCount, duplicateCount, gapCount: 0 };
+    }
+    // Chỉ giữ nến ĐÃ ĐÓNG (t + stepMs <= nowTs), tuyệt đối không giữ nến đang chạy
+    const closed = sorted.filter(b => (b.t + stepMs) <= nowTs);
+    let gapCount = 0;
+    for (let i = 1; i < closed.length; i++) {
+      if (closed[i].t - closed[i - 1].t > stepMs * 1.5) gapCount++;
+    }
+    if (!closed.length) {
+      return { candles: [], lastClosedAt: null, status: 'UNKNOWN_CANDLE_STATE', reason: 'NO_CLOSED_BAR_YET', invalidCount, duplicateCount, gapCount };
+    }
+    return {
+      candles: closed,
+      lastClosedAt: closed[closed.length - 1].t,
+      status: 'OK',
+      reason: 'VALIDATED',
+      invalidCount,
+      duplicateCount,
+      gapCount
+    };
+  }
   function getClosedCandles(arr, tf = '15m', nowTs = Date.now()) {
-    if (!Array.isArray(arr) || !arr.length) return [];
-    const stepMs = _TF_MS_V88[tf] || 900000;
-    const closed = arr.filter(b => b && Number.isFinite(b.t) && (b.t + stepMs) <= nowTs);
-    return closed.length ? closed : (arr.length > 1 ? arr.slice(0, -1) : []);
+    return getClosedCandlesStrict(arr, tf, nowTs).candles;
+  }
+  // V10.0 P0: Hard filter gate cho feed health & các timeframe bắt buộc
+  function checkV10DataGate(sym = 'PAXGUSDT', requiredTfs = ['15m', '1h', '4h'], nowTs = Date.now()) {
+    const tfStatus = {};
+    let ok = true;
+    const reasons = [];
+    for (const tf of requiredTfs) {
+      const raw = (state.candles && state.candles[keyOf(sym, tf)]) || [];
+      const res = getClosedCandlesStrict(raw, tf, nowTs);
+      tfStatus[tf] = { status: res.status, reason: res.reason, count: res.candles.length, lastClosedAt: res.lastClosedAt, invalidCount: res.invalidCount, gapCount: res.gapCount };
+      if (res.status !== 'OK' || res.candles.length < 15) {
+        ok = false;
+        reasons.push(`${tf}:${res.status}`);
+      }
+    }
+    const feed = (sym === 'PAXGUSDT' && typeof getXauFeedHealth === 'function')
+      ? getXauFeedHealth('15m')
+      : { stale: false, status: 'OK', lastSuccessfulFetch: null };
+    return {
+      ok,
+      status: ok ? (feed.stale ? 'STALE_CACHE' : 'OK') : 'DATA_UNAVAILABLE',
+      reason: reasons.length ? reasons.join(', ') : (feed.stale ? feed.status : 'ALL_OK'),
+      feedHealth: feed,
+      tfStatus
+    };
+  }
+  // V10.0 P1: Decision Trace chuẩn hóa (không lưu API key)
+  function buildV10DecisionTrace({ setupId, symbol, timeframe, candleIds, biasSnapshot, poiIds, structureEvents, filters, score, decision, createdAt }) {
+    return {
+      version: 'V10.0',
+      setupId: setupId || 'unknown',
+      symbol: symbol || 'XAUUSD',
+      timeframe: timeframe || '15m',
+      candleIds: Array.isArray(candleIds) ? candleIds : [],
+      biasSnapshot: biasSnapshot || {},
+      poiIds: Array.isArray(poiIds) ? poiIds : [],
+      structureEvents: Array.isArray(structureEvents) ? structureEvents : [],
+      filters: Array.isArray(filters) ? filters : [],
+      score: Number.isFinite(score) ? score : null,
+      decision: decision || 'REJECTED',
+      createdAt: createdAt || Date.now()
+    };
+  }
+  // V10.0 P1: Thống kê chuẩn tách biệt Signal vs Filled Trade và Ambiguous Bar
+  function computeV10AuditStats(list) {
+    const arr = Array.isArray(list) ? list : [];
+    const filled = arr.filter(x => x && (x.status === 'win' || x.status === 'loss' || x.status === 'breakeven' || x.status === 'open'));
+    const ambiguous = arr.filter(x => x && (x.ambiguousBar || x.lossCause === 'AMBIGUOUS_BAR' || (typeof x.closeReason === 'string' && x.closeReason.includes('AMBIGUOUS'))));
+    const wins = filled.filter(x => x.status === 'win' && !x.ambiguousBar);
+    const losses = filled.filter(x => x.status === 'loss' && !x.ambiguousBar);
+    const closedDef = wins.length + losses.length;
+    const winRate = closedDef > 0 ? +((wins.length / closedDef) * 100).toFixed(1) : null;
+    const rVals = filled
+      .filter(x => (x.status === 'win' || x.status === 'loss') && !x.ambiguousBar)
+      .map(x => Number.isFinite(x.realizedR) ? x.realizedR : (x.status === 'win' ? (Number(x.rr1 || x.rr || 1.5)) : -1));
+    const posR = rVals.filter(r => r > 0).reduce((a, b) => a + b, 0);
+    const negR = Math.abs(rVals.filter(r => r < 0).reduce((a, b) => a + b, 0));
+    const profitFactor = negR > 0 ? +(posR / negR).toFixed(2) : (posR > 0 ? 99 : 0);
+    const expectancyR = rVals.length > 0 ? +(rVals.reduce((a, b) => a + b, 0) / rVals.length).toFixed(2) : 0;
+    let eq = 0, peak = 0, maxDdR = 0;
+    for (const r of rVals) {
+      eq += r;
+      if (eq > peak) peak = eq;
+      const dd = peak - eq;
+      if (dd > maxDdR) maxDdR = dd;
+    }
+    return {
+      signalCount: arr.length,
+      filledTradeCount: filled.length,
+      wins: wins.length,
+      losses: losses.length,
+      closedDefinite: closedDef,
+      ambiguousCount: ambiguous.length,
+      pendingCount: arr.filter(x => x && x.status === 'pending').length,
+      winRate,
+      profitFactor,
+      expectancyR,
+      maxDrawdownR: +maxDdR.toFixed(2)
+    };
+  }
+  // V10.0: Nhật ký kiểm toán append-only (lưu trên bộ nhớ phiên)
+  window._v10AuditLog = window._v10AuditLog || [];
+  function appendV10AuditEvent(ev) {
+    if (!ev) return;
+    window._v10AuditLog.push({
+      event_id: `ev_${Date.now()}_${window._v10AuditLog.length + 1}`,
+      timestamp: Date.now(),
+      ...ev
+    });
+    if (window._v10AuditLog.length > 500) window._v10AuditLog.splice(0, window._v10AuditLog.length - 500);
   }
   function getXauFeedHealth(tf = '15m', maxAgeMs = 30 * 60000) {
     const k = keyOf('PAXGUSDT', tf);
@@ -2870,11 +3005,17 @@
 
   // Dedicated SMC H2 -> M45 -> M15 Entry Filter (exact 7-criteria matrix + 10-step checklist + %)
   function evaluateSmcEntryFilter(sym = state.sym) {
-    const rawM15 = state.candles[keyOf(sym, '15m')] || state.candles[keyOf(sym, state.tf)] || [];
-    const h1 = state.candles[keyOf(sym, '2h')] || state.candles[keyOf(sym, '1h')] || state.candles[keyOf(sym, state.tf)] || [];
-    const m15 = state.candles[keyOf(sym, '45m')] || build45mFrom15m(rawM15) || rawM15;
-    const m5 = rawM15;
-    if (h1.length < 20 && m15.length < 20 && m5.length < 25) return null;
+    // V10.0 P0: Không fallback âm thầm sai timeframe (m5 != rawM15, m15 != 45m)
+    const closedM15Res = getClosedCandlesStrict(state.candles[keyOf(sym, '15m')] || [], '15m');
+    const closedH2Res = getClosedCandlesStrict(state.candles[keyOf(sym, '2h')] || [], '2h');
+    const closedH1Res = getClosedCandlesStrict(state.candles[keyOf(sym, '1h')] || [], '1h');
+    const closed45Res = getClosedCandlesStrict(state.candles[keyOf(sym, '45m')] || [], '45m');
+    const closedM5Res = getClosedCandlesStrict(state.candles[keyOf(sym, '5m')] || [], '5m');
+    const rawM15 = closedM15Res.candles;
+    const h1 = closedH2Res.candles.length >= 20 ? closedH2Res.candles : closedH1Res.candles;
+    const m15 = closed45Res.candles.length >= 20 ? closed45Res.candles : (rawM15.length >= 60 ? (build45mFrom15m(rawM15) || []) : rawM15);
+    const m5 = closedM5Res.candles.length >= 25 ? closedM5Res.candles : rawM15;
+    if (h1.length < 20 || m15.length < 20 || m5.length < 25) return null;
 
     const h1Bias = getBias(h1);
     const h1Struct = detectStructure(h1, state.cfg?.swingLen || 5);
@@ -3684,19 +3825,16 @@
           closeReason = 'Đang mở';
           for (let j = fillIdx + 1; j < look.length; j++) {
             const b = look[j];
-            if (isLong) {
-              if (!hitTp1 && b.l <= p.sl) { status = 'loss'; closePrice = p.sl; closeTime = b.t; closeReason = 'Chạm SL'; break; }
-              if (!hitTp1 && b.h >= p.tp1) { status = 'win'; hitTp1 = true; closePrice = p.tp1; closeTime = b.t; closeReason = 'Chạm TP1 (1.5R)'; }
-              if (hitTp1 && !hitTp2 && b.h >= p.tp2) hitTp2 = true;
-              if (hitTp2 && !hitTp3 && b.h >= tp3) { hitTp3 = true; break; }
-              if (hitTp1 && b.l <= p.sl) break;
-            } else {
-              if (!hitTp1 && b.h >= p.sl) { status = 'loss'; closePrice = p.sl; closeTime = b.t; closeReason = 'Chạm SL'; break; }
-              if (!hitTp1 && b.l <= p.tp1) { status = 'win'; hitTp1 = true; closePrice = p.tp1; closeTime = b.t; closeReason = 'Chạm TP1 (1.5R)'; }
-              if (hitTp1 && !hitTp2 && b.l <= p.tp2) hitTp2 = true;
-              if (hitTp2 && !hitTp3 && b.l <= tp3) { hitTp3 = true; break; }
-              if (hitTp1 && b.h >= p.sl) break;
-            }
+            const _slH = isLong ? (b.l <= p.sl) : (b.h >= p.sl);
+            const _tp1H = isLong ? (b.h >= p.tp1) : (b.l <= p.tp1);
+            const _tp2H = isLong ? (b.h >= p.tp2) : (b.l <= p.tp2);
+            const _tp3H = isLong ? (b.h >= tp3) : (b.l <= tp3);
+            if (!hitTp1 && _slH && _tp1H) { status = 'loss'; closePrice = p.sl; closeTime = b.t; closeReason = 'AMBIGUOUS_BAR (nến chạm cả SL & TP1)'; break; }
+            if (!hitTp1 && _slH) { status = 'loss'; closePrice = p.sl; closeTime = b.t; closeReason = 'Chạm SL'; break; }
+            if (!hitTp1 && _tp1H) { status = 'win'; hitTp1 = true; closePrice = p.tp1; closeTime = b.t; closeReason = 'Chạm TP1 (1.5R)'; }
+            if (hitTp1 && !hitTp2 && _tp2H) hitTp2 = true;
+            if (hitTp2 && !hitTp3 && _tp3H) { hitTp3 = true; break; }
+            if (hitTp1 && _slH) break;
           }
         }
         const risk = Math.max(1e-6, Math.abs(p.entry - p.sl));
@@ -5662,7 +5800,7 @@
     const i = Math.max(0, Math.min(arr.length - 1, idx));
     const c = arr[i];
     if (!c) return;
-    const _xauLbl = (state.xauActiveSource && state.xauActiveSource.startsWith('OANDA')) ? 'OANDA:XAUUSD' : ((state.xauActiveSource && state.xauActiveSource.startsWith('Twelve Data')) ? 'TD:XAUUSD' : 'XAUUSD (PAXG Proxy)');
+    const _xauLbl = 'TD:XAUUSD'; // V10.0 P0: Nguồn duy nhất Twelve Data XAU/USD
     $('#hudSym').textContent = `${state.sym === 'PAXGUSDT' ? _xauLbl : symMeta().label} · ${TF_LBL[state.tf]}`;
     const chg = c.c - c.o;
     const pct = c.o ? (chg / c.o) * 100 : 0;
@@ -7414,16 +7552,8 @@
   if (typeof state !== 'undefined' && typeof state.fvgH1V96Enabled === 'undefined') {
     state.fvgH1V96Enabled = true;
   }
-  function _normalizeClosedCandlesV96(rawArr) {
-    if (!Array.isArray(rawArr) || rawArr.length === 0) return [];
-    const byTs = new Map();
-    for (const c of rawArr) {
-      if (!c || !Number.isFinite(c.t) || !Number.isFinite(c.o) || !Number.isFinite(c.h) || !Number.isFinite(c.l) || !Number.isFinite(c.c)) continue;
-      byTs.set(c.t, c);
-    }
-    const sorted = [...byTs.values()].sort((a, b) => a.t - b.t);
-    // Chỉ giữ nến ĐÃ ĐÓNG (loại nến cuối đang chạy)
-    return sorted.length > 1 ? sorted.slice(0, -1) : [];
+  function _normalizeClosedCandlesV96(rawArr, tf = '15m') {
+    return getClosedCandlesStrict(rawArr, tf).candles;
   }
 
   function _computeCoverageV96(closedArr) {
@@ -7771,11 +7901,7 @@
   // ============================================================================
   function _smcPdfClosedBars(sym, tf) {
     const raw = (state.candles && state.candles[keyOf(sym, tf)]) || [];
-    if (typeof _normalizeClosedCandlesV96 === 'function') {
-      const norm = _normalizeClosedCandlesV96(raw, tf);
-      if (norm && Array.isArray(norm.closed) && norm.closed.length) return norm.closed;
-    }
-    return raw.length > 1 ? raw.slice(0, -1) : raw.slice();
+    return getClosedCandlesStrict(raw, tf).candles;
   }
 
   function _smcPdfCalcAtr(bars, period = 14) {
@@ -8094,11 +8220,8 @@
           fillIdx = consIdx;
           confirmIdx = consIdx;
         } else if (hitMid) {
-          entryType = 'risk';
-          entryTypeLbl = 'Rủi ro 50%';
-          entry = midOb;
-          fillIdx = hitMidIdx;
-          confirmIdx = hitMidIdx;
+          // V10.0.2: Đã loại bỏ điểm vào Rủi ro 50% theo yêu cầu (chỉ giữ Thận trọng & Thông thường)
+          continue;
         } else {
           entryType = 'standard';
           entryTypeLbl = 'Thông thường';
@@ -8109,11 +8232,7 @@
       } else {
         // Not filled yet -> if recent, show as pending limit at OB (50% if strong confluence, else near edge)
         if (m15.length - 1 - bosIdx > 24) continue;
-        if (fvg && liq.swept) {
-          entryType = 'risk';
-          entryTypeLbl = 'Rủi ro 50%';
-          entry = midOb;
-        }
+        // V10.0.2: Không dùng pending Rủi ro 50% (chỉ giữ mép OB Thông thường hoặc chờ Thận trọng)
       }
 
       // Step 5: SL beyond OB/protecting low-high + small ATR buffer; TP ladder (R:R)
@@ -8131,27 +8250,38 @@
       const tp2 = +(isLong ? entry + risk * rr2T : entry - risk * rr2T).toFixed(dec);
       const tp3 = +(isLong ? entry + risk * rr3T : entry - risk * rr3T).toFixed(dec);
 
-      // Step 6: Simulate outcome strictly forward from fillIdx (no lookahead)
+      // Step 6 (V10.0 P1): Simulate outcome forward with explicit AMBIGUOUS_BAR detection
       let status = fillIdx >= 0 ? 'open' : 'pending';
       let closeTime = null, closePrice = null, closeReason = fillIdx >= 0 ? 'Đang mở' : 'Chờ hồi OB';
       let hitTp1 = false, hitTp2 = false, hitTp3 = false;
+      let ambiguousBar = false;
+      let lossCause = '';
 
       if (fillIdx >= 0) {
         for (let j = fillIdx + 1; j < m15.length; j++) {
           const b = m15[j];
-          if (isLong) {
-            if (!hitTp1 && b.l <= sl) { status = 'loss'; closePrice = sl; closeTime = b.t; closeReason = 'Chạm SL'; break; }
-            if (!hitTp1 && b.h >= tp1) { status = 'win'; hitTp1 = true; closePrice = tp1; closeTime = b.t; closeReason = `Chạm TP1 (${rr1T}R)`; }
-            if (hitTp1 && !hitTp2 && b.h >= tp2) hitTp2 = true;
-            if (hitTp2 && !hitTp3 && b.h >= tp3) { hitTp3 = true; break; }
-            if (hitTp1 && b.l <= sl) break;
-          } else {
-            if (!hitTp1 && b.h >= sl) { status = 'loss'; closePrice = sl; closeTime = b.t; closeReason = 'Chạm SL'; break; }
-            if (!hitTp1 && b.l <= tp1) { status = 'win'; hitTp1 = true; closePrice = tp1; closeTime = b.t; closeReason = `Chạm TP1 (${rr1T}R)`; }
-            if (hitTp1 && !hitTp2 && b.l <= tp2) hitTp2 = true;
-            if (hitTp2 && !hitTp3 && b.l <= tp3) { hitTp3 = true; break; }
-            if (hitTp1 && b.h >= sl) break;
+          const slHitNow = isLong ? (b.l <= sl) : (b.h >= sl);
+          const tp1HitNow = isLong ? (b.h >= tp1) : (b.l <= tp1);
+          const tp2HitNow = isLong ? (b.h >= tp2) : (b.l <= tp2);
+          const tp3HitNow = isLong ? (b.h >= tp3) : (b.l <= tp3);
+          if (!hitTp1 && slHitNow && tp1HitNow) {
+            status = 'loss';
+            ambiguousBar = true;
+            closePrice = sl;
+            closeTime = b.t;
+            lossCause = 'AMBIGUOUS_BAR';
+            closeReason = 'AMBIGUOUS_BAR (nến chạm cả SL & TP1)';
+            break;
           }
+          if (!hitTp1 && slHitNow) {
+            status = 'loss'; closePrice = sl; closeTime = b.t; lossCause = 'SL_HIT'; closeReason = 'Chạm SL'; break;
+          }
+          if (!hitTp1 && tp1HitNow) {
+            status = 'win'; hitTp1 = true; closePrice = tp1; closeTime = b.t; lossCause = 'TP_HIT'; closeReason = `Chạm TP1 (${rr1T}R)`;
+          }
+          if (hitTp1 && !hitTp2 && tp2HitNow) hitTp2 = true;
+          if (hitTp2 && !hitTp3 && tp3HitNow) { hitTp3 = true; break; }
+          if (hitTp1 && slHitNow) break;
         }
       }
 
@@ -8198,6 +8328,37 @@
         closePrice: closePrice != null ? +closePrice.toFixed(dec) : null,
         closeReason,
         priceDelta,
+        ambiguousBar,
+        lossCause: lossCause || (status === 'open' ? 'OPEN' : 'PENDING'),
+        lifecycleState: ambiguousBar ? 'AMBIGUOUS' : ((status === 'win' || status === 'loss') ? 'CLOSED' : (status === 'open' ? 'ENTRY_FILLED' : 'ENTRY_PENDING')),
+        signalCreatedAt: ev.t,
+        pendingAt: ev.t,
+        filledAt: fillIdx >= 0 ? m15[fillIdx].t : null,
+        closedAt: closeTime,
+        plannedEntry: +entry.toFixed(dec),
+        actualSimulatedFill: fillIdx >= 0 ? +entry.toFixed(dec) : null,
+        initialSL: sl,
+        realizedR: status === 'win' ? rr1T : (status === 'loss' ? -1 : null),
+        waveId: `wave_${sym}_${ev.dir}_${ev.t}`,
+        decisionTrace: buildV10DecisionTrace({
+          setupId: 'smc',
+          symbol: sym === 'PAXGUSDT' ? 'XAUUSD' : sym,
+          timeframe: '15m',
+          candleIds: [obC.t, ev.t],
+          biasSnapshot: { h4: h4B, h1: h1B, m15: ev.dir },
+          poiIds: [obKey],
+          structureEvents: [`${ev.type.toUpperCase()}_${ev.dir}`],
+          filters: [
+            { name: 'CLOSED_CANDLES_ONLY', passed: true, reason: 'getClosedCandlesStrict OK' },
+            { name: 'MTF_ALIGNMENT', passed: strictAligned || structInStruct, reason: `H4=${h4B}, H1=${h1B}` },
+            { name: 'OB_BELOW_OR_ABOVE_BOS', passed: true, reason: obType },
+            { name: 'FVG_CONFLUENCE', passed: !!fvg, reason: fvg ? 'Có Imbalance FVG' : 'Không có FVG' },
+            { name: 'LIQUIDITY_CONTEXT', passed: !!(liq.swept || liq.hasEq), reason: liq.wyckoff }
+          ],
+          score: grade === 'A+' ? 92 : (grade === 'A' ? 82 : 74),
+          decision: 'ACCEPTED',
+          createdAt: barTime
+        }),
         source: sym === 'PAXGUSDT' ? (state.candleSource[keyOf(sym, '15m')] || state.xauActiveSource || 'Twelve Data XAU/USD') : 'Twelve Data'
       });
     }
@@ -8222,7 +8383,22 @@
         <span>H1: <b style="color:${col(ctx.h1Bias)}">${ctx.h1Lbl}</b></span>
         <span>M15: <b style="color:${col(ctx.m15Bias)}">${ctx.m15Lbl}</b></span>
       </div>
-      <div style="color:var(--text-3);font-size:9px;margin-top:2px">Điểm vào: <b>Thông thường</b> (mép OB) · <b>Rủi ro 50%</b> (giữa OB) · <b>Thận trọng</b> (BOS nến mạnh ít râu → OB mới) · BOS đóng thân · Breaker &amp; Wyckoff A–D</div>
+      <div style="color:var(--text-3);font-size:9px;margin-top:2px">Điểm vào: <b>Thận trọng</b> (BOS nến mạnh ít râu → OB mới) · <b>Thông thường</b> (mép OB) · <i>đã bỏ Rủi ro 50%</i> · BOS đóng thân · Breaker &amp; Wyckoff A–D</div>
+      ${(() => {
+        const g = checkV10DataGate(sym, ['15m', '1h', '4h']);
+        const sigs = buildSmcSignalsForSym(sym, 100);
+        const st = computeV10AuditStats(sigs);
+        const fc = g.ok ? '#166534' : '#991b1b';
+        return `<div style="margin-top:4px;padding-top:3px;border-top:1px dashed var(--border);font-size:8.9px;display:flex;gap:8px;flex-wrap:wrap;color:var(--text-2)">
+          <span>V10 Feed: <b style="color:${fc}">${g.status}</b></span>
+          <span>Signal: <b>${st.signalCount}</b> · Khớp: <b>${st.filledTradeCount}</b></span>
+          <span>WR: <b>${st.winRate != null ? st.winRate + '%' : '--'}</b></span>
+          <span>PF: <b>${st.profitFactor}</b></span>
+          <span>Exp: <b>${st.expectancyR}R</b></span>
+          <span>DD: <b>${st.maxDrawdownR}R</b></span>
+          ${st.ambiguousCount > 0 ? `<span style="color:#b45309">Ambiguous: <b>${st.ambiguousCount}</b></span>` : ''}
+        </div>`;
+      })()}
     </div>`;
   }
 
@@ -9502,7 +9678,7 @@
   function isXauSourceUnified() {
     const wantExt = state.xauFeed && state.xauFeed.provider !== 'paxg' && (state.xauFeed.apiKey || '').trim();
     if (!wantExt) return true;
-    const provTag = state.xauFeed.provider === 'oanda' ? 'oanda' : 'twelvedata';
+    const provTag = 'twelvedata';
     return ['15m', '1h', '4h'].every(tf => state.candleSource[keyOf('PAXGUSDT', tf)] === provTag);
   }
 
@@ -9649,7 +9825,7 @@
         <span>AvgR: <b class="${_v81.avgR >= 0 ? 'up' : 'down'}">${_v81.avgR >= 0 ? '+' : ''}${_v81.avgR}R</b> · DD: <b class="down">-${_v81.maxDrawdownR}R</b></span>
       </div>
       <div style="display:flex;flex-wrap:wrap;gap:6px;margin:0 0 5px;padding:4px 7px;border-radius:6px;background:var(--bg-2);border:1px dashed var(--border);font-size:9px;color:var(--text-2);line-height:1.35">
-        <span><b>Kiểm toán V9.9.4</b></span>
+        <span><b>Kiểm toán V10.0.2</b></span>
         <button type="button" id="btnExportAuditJson" style="margin-left:auto;font-size:8.8px;padding:1px 6px;border-radius:4px;border:1px solid var(--border);background:var(--bg-1);color:var(--text-1);cursor:pointer">Xuất JSON kiểm toán</button>
         <span>Gốc: <b>${_audit.totalRaw}</b> · Hợp lệ: <b class="up">${_audit.validCount}</b> · Trùng: <b>${_audit.duplicateCount}</b></span>
         <span>Lỗi TS: <b class="${(_audit.missingClosedAt + _audit.unexpectedClosedAt) > 0 ? 'down' : 'up'}">${_audit.missingClosedAt + _audit.unexpectedClosedAt}</b> · Cũ&gt;24h: <b>${_audit.staleCount}</b></span>
