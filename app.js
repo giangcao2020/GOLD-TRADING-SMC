@@ -642,6 +642,12 @@
     } catch {}
   }
   // V8.8 P0: Data Integrity (stale detection) & Unified Closed Candle Engine
+  // V10.5 Audit: Một hàm duy nhất kiểm tra giờ cấm 01:00–06:59 UTC+7 cho cả backfill và live
+  function isDeadHourUtc7(tsMs) {
+    if (!Number.isFinite(tsMs)) return false;
+    const hrUtc7 = new Date(tsMs + 7 * 3600 * 1000).getUTCHours();
+    return hrUtc7 >= 1 && hrUtc7 < 7;
+  }
   const _TF_MS_V88 = { '1m': 60000, '3m': 180000, '5m': 300000, '15m': 900000, '30m': 1800000, '45m': 2700000, '1h': 3600000, '2h': 7200000, '4h': 14400000, '6h': 21600000, '8h': 28800000, '12h': 43200000, '1d': 86400000 };
   // V10.0 P0: Chuẩn hóa duy nhất nến đóng + kiểm tra toàn vẹn OHLCV
   function getClosedCandlesStrict(arr, tf = '15m', nowTs = Date.now()) {
@@ -6502,8 +6508,7 @@
           if (i - lastEntryIdx < 6) continue;
           const c = arr[i], p = arr[i - 1];
           // V10.4: Chặn giờ chết 01:00–06:59 UTC+7 theo cấu hình đã chốt
-          const hrUtc7 = new Date(c.t + 7 * 3600 * 1000).getUTCHours();
-          if (hrUtc7 >= 1 && hrUtc7 < 7) continue;
+          if (isDeadHourUtc7(c.t)) continue;
           const atr = atrArr[i] || (c.c * 0.004);
           const e50 = ema50[i] || c.c;
           const e50Prev = ema50[i - 8] || e50;
@@ -7472,8 +7477,7 @@
       if (!div) continue;
       const c = arr[i];
       // V10.4: Chặn giờ chết 01:00–06:59 UTC+7 và lọc không đánh ngược xu hướng H4 (EMA20/50)
-      const hrUtc7 = new Date(c.t + 7 * 3600 * 1000).getUTCHours();
-      if (hrUtc7 >= 1 && hrUtc7 < 7) continue;
+      if (isDeadHourUtc7(c.t)) continue;
       const isLong = div.isLong;
       const h4Bias = getH4SimpleBiasAt(c.t);
       if ((isLong && h4Bias === 'dn') || (!isLong && h4Bias === 'up')) continue;
@@ -9721,7 +9725,7 @@
     const pool = [...h4Clean, ...h1d, ...fvg, ...smc, ...fibx].map(x => ({
       ...x,
       srcSetupLbl: labelOf(x),
-      intradayScore: (x.setup === 'h1_div' || x.setup === 'smc') ? Math.max(92, scoreIntradayCandidate(x)) : scoreIntradayCandidate(x)
+      intradayScore: scoreIntradayCandidate(x) // V10.5 Audit: bỏ nâng sàn nhân tạo 92
     }));
     // V7.3: Bỏ cửa sổ dedup 2h (tránh cắt nhầm lệnh H4/M15 đang lãi), chỉ loại trùng sát cùng chiều & cùng giá
     pool.sort((a, b) => (b.time || 0) - (a.time || 0));
@@ -9860,7 +9864,7 @@
         <span>AvgR: <b class="${_v81.avgR >= 0 ? 'up' : 'down'}">${_v81.avgR >= 0 ? '+' : ''}${_v81.avgR}R</b> · DD: <b class="down">-${_v81.maxDrawdownR}R</b></span>
       </div>
       <div style="display:flex;flex-wrap:wrap;gap:6px;margin:0 0 5px;padding:4px 7px;border-radius:6px;background:var(--bg-2);border:1px dashed var(--border);font-size:9px;color:var(--text-2);line-height:1.35">
-        <span><b>Kiểm toán V10.4</b></span>
+        <span><b>Kiểm toán V10.5</b></span>
         <button type="button" id="btnExportAuditJson" style="margin-left:auto;font-size:8.8px;padding:1px 6px;border-radius:4px;border:1px solid var(--border);background:var(--bg-1);color:var(--text-1);cursor:pointer">Xuất JSON kiểm toán</button>
         <span>Gốc: <b>${_audit.totalRaw}</b> · Hợp lệ: <b class="up">${_audit.validCount}</b> · Trùng: <b>${_audit.duplicateCount}</b></span>
         <span>Lỗi TS: <b class="${(_audit.missingClosedAt + _audit.unexpectedClosedAt) > 0 ? 'down' : 'up'}">${_audit.missingClosedAt + _audit.unexpectedClosedAt}</b> · Cũ&gt;24h: <b>${_audit.staleCount}</b></span>
@@ -12535,9 +12539,38 @@
       const label = meta.label;
       const contract = meta.contract || 1;
       const qty = BOT_FIXED_LOT * contract;
-      const optList = sym === 'BTCUSDT' ? [] : (buildIntradaySignalsForSym(sym, 60) || []).filter(x => isSignalPriceSane(x));
-      const fibList = (typeof buildFibExtSignalsForSym === 'function' ? buildFibExtSignalsForSym(sym, 50) : []).filter(x => isSignalPriceSane(x));
-      const combined = [...optList, ...fibList];
+      // V10.5: Tổng hợp ĐẦY ĐỦ tất cả phương pháp (Intraday + H4/M15 + 1H PK + FVG H1 + SMC + Fib Ext), khử trùng triệt để
+      const _rawPool = [
+        ...(buildIntradaySignalsForSym(sym, 150) || []),
+        ...(typeof buildFvgH1SignalsForSym === 'function' ? buildFvgH1SignalsForSym(sym, 100) : []),
+        ...(typeof buildSmcSignalsForSym === 'function' ? buildSmcSignalsForSym(sym, 100) : []),
+        ...(typeof buildFibExtSignalsForSym === 'function' ? buildFibExtSignalsForSym(sym, 100) : []),
+        ...(typeof buildH1DivSignalsForSym === 'function' ? buildH1DivSignalsForSym(sym, 100) : [])
+      ].filter(x => x && x.status !== 'expired' && isSignalPriceSane(x));
+      const _seenTg = new Set();
+      const combined = [];
+      for (const x of _rawPool) {
+        const kId = x.id || '';
+        const kGeo = `${sym}_${x.side}_${Math.round((Number(x.entry) || 0) * 10)}_${Math.round((x.time || 0) / 900000)}`;
+        if ((kId && _seenTg.has(kId)) || _seenTg.has(kGeo)) continue;
+        if (kId) _seenTg.add(kId);
+        _seenTg.add(kGeo);
+        combined.push(x);
+      }
+      const _fmtSetupMeta = (o) => {
+        const g = o.grade ? ` ${o.grade}` : '';
+        const sc = Number.isFinite(o.decisionTrace?.score)
+          ? ` (${o.decisionTrace.score}đ)`
+          : (Number.isFinite(o.intradayScore) ? ` (${Math.round(o.intradayScore)}đ)` : (Number.isFinite(o.score) ? ` (${o.score}/${o.totalChecks || 7})` : ''));
+        return `[${o.srcSetupLbl || o.setup}${g}${sc}]`;
+      };
+      const _fmtTpTicks = (o) => {
+        const t = [];
+        if (o.hitTp1) t.push('TP1✓');
+        if (o.hitTp2) t.push('TP2✓');
+        if (o.hitTp3) t.push('TP3✓');
+        return t.length ? ` · ${t.join(' ')}` : '';
+      };
 
       const rawOpen = combined.filter(x => x.status === 'open');
       const allOpen = sym === 'BTCUSDT' ? rawOpen.slice(0, 1) : rawOpen;
@@ -12572,12 +12605,29 @@
       lines.push(`• Tuần này: <b>${wkSt.w + wkSt.l} lệnh (${wkSt.w}W/${wkSt.l}L)</b> · WR <b>${wkSt.wr}%</b> · <b>${fmtUsdSigned(wkSt.usd)}</b>`);
 
       if (allOpen.length) {
-        lines.push(`• <b>Đang mở (${allOpen.length}):</b> Tạm tính <b>${openPts >= 0 ? '+' : ''}${openPts.toFixed(2)} giá</b> (<b>${fmtUsdSigned(openUsd)}</b>)`);
-        for (const o of allOpen.slice(0, 8)) {
+        lines.push(`• <b>Đang mở (${allOpen.length}):</b> Tạm tính <b>${openPts >= 0 ? '+' : ''}${openPts.toFixed(2)} giá</b>`);
+        for (const o of allOpen) {
           const sd = o.side === 'long' ? '🟢 BUY' : '🔴 SELL';
           const flt = Number.isFinite(lastPx) && lastPx > 0 ? (o.side === 'long' ? lastPx - o.entry : o.entry - lastPx) : 0;
-          const fltUsd = flt * qty;
-          lines.push(`  - [${o.srcSetupLbl || o.setup}] ${sd} E:<code>${fmtP(o.entry, sym)}</code> SL:<code>${fmtP(o.sl, sym)}</code> TP1:<code>${fmtP(o.tp1, sym)}</code> | <b>${fmtUsdSigned(fltUsd)}</b>`);
+          const carryTag = vnDay(o.time || 0) !== todayK ? ` ⚠️ <b>Mở ${fmtVnLocal(o.time)}</b>` : ` ${fmtVnLocal(o.time)}`;
+          const tp2Txt = o.tp2 != null ? ` TP2:<code>${fmtP(o.tp2, sym)}</code>` : '';
+          const tp3Txt = o.tp3 != null ? ` TP3:<code>${fmtP(o.tp3, sym)}</code>` : '';
+          lines.push(`  - ${_fmtSetupMeta(o)} ${sd}${carryTag}\n    E:<code>${fmtP(o.entry, sym)}</code> SL:<code>${fmtP(o.sl, sym)}</code> TP1:<code>${fmtP(o.tp1, sym)}</code>${tp2Txt}${tp3Txt}${_fmtTpTicks(o)} | <b>${flt >= 0 ? '+' : ''}${flt.toFixed(2)} giá</b>`);
+        }
+      }
+      if (pendSym.length) {
+        lines.push(`• <b>Lệnh chờ (${pendSym.length}):</b>`);
+        for (const p of pendSym.slice(0, 12)) {
+          const sd = p.side === 'long' ? '🟡 BUY LIMIT' : '🟡 SELL LIMIT';
+          lines.push(`  - ${_fmtSetupMeta(p)} ${sd} E:<code>${fmtP(p.entry, sym)}</code> SL:<code>${fmtP(p.sl, sym)}</code> TP1:<code>${fmtP(p.tp1, sym)}</code>`);
+        }
+      }
+      const _closedToday = allClosed.filter(x => vnDay(x.closeTime || x.time) === todayK).slice(0, 10);
+      if (_closedToday.length) {
+        lines.push(`• <b>Đã đóng hôm nay (${_closedToday.length}):</b>`);
+        for (const c of _closedToday) {
+          const pts = Number(c.priceDelta != null ? c.priceDelta : (c.status === 'win' ? (c.side === 'long' ? c.tp1 - c.entry : c.entry - c.tp1) : -Math.abs(c.entry - c.sl)));
+          lines.push(`  - ${_fmtSetupMeta(c)} ${c.status === 'win' ? '✅ WIN' : '❌ LOSS'}${_fmtTpTicks(c)} E:<code>${fmtP(c.entry, sym)}</code> | <b>${pts >= 0 ? '+' : ''}${pts.toFixed(2)} giá</b>`);
         }
       } else {
         lines.push('• Đang mở: 0 lệnh');
