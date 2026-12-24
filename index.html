@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-<title>XAUUSD SMC PRO V8.9 — SMC M15 (BSL/SSL + MSS) · Telegram 24/7</title>
+<title>XAUUSD SMC PRO V9.0 — SMC M15 (BSL/SSL + MSS) · Telegram 24/7</title>
 <link rel="stylesheet" href="style.css?v=94" />
 </head>
 <body>
@@ -12,7 +12,7 @@
   <header class="topbar">
     <div class="brand">
       <div class="brand-badge">XP</div>
-      <span>XAUUSD SMC PRO</span><span style="font-size:9.5px;font-weight:700;color:var(--gold);background:var(--gold-soft);padding:1px 5px;border-radius:4px">V8.9</span>
+      <span>XAUUSD SMC PRO</span><span style="font-size:9.5px;font-weight:700;color:var(--gold);background:var(--gold-soft);padding:1px 5px;border-radius:4px">V9.0</span>
     </div>
     <div class="sep"></div>
 
@@ -262,8 +262,9 @@
             <span id="smcFilterTitle">Báo cáo SMC</span>
             <span id="smcAccBadge" class="acc-pill">--%</span>
           </div>
-          <div class="setup-report-tabs cols-1">
-            <button class="setup-rep-btn active" data-srep="h4">Báo cáo H4 (D1→H4→M15)</button>
+          <div class="setup-report-tabs cols-2" style="display:grid;grid-template-columns:1fr 1fr;gap:6px">
+            <button class="setup-rep-btn active" data-srep="h4">Swing H4/M15</button>
+            <button class="setup-rep-btn" data-srep="intraday">Intraday H1/M15</button>
           </div>
           <div id="smcFilterSummary"></div>
           <div class="flt-side-tabs">
@@ -671,6 +672,6 @@
 
 <div id="toast"></div>
 
-<script src="app.js?v=140"></script>
+<script src="app.js?v=141"></script>
 </body>
 </html>

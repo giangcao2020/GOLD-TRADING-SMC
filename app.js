@@ -3231,6 +3231,339 @@
     };
   }
 
+
+  // ==================== V9.0: INTRADAY SMC H1/M15 (ĐỘC LẬP VỚI SWING H4/M15) ====================
+  function _getSessionVnV90(tsMs) {
+    const vnHour = new Date(tsMs + 7 * 3600000).getUTCHours();
+    if (vnHour >= 14 && vnHour < 20) return 'London';
+    if (vnHour >= 20 || vnHour < 4) return 'NY';
+    return 'Asia';
+  }
+
+  function evaluateIntradayH1M15(sym = state.sym, overrideBars = null) {
+    const h4Raw = overrideBars?.h4 || state.candles[keyOf(sym, '4h')] || [];
+    const h1Raw = overrideBars?.h1 || state.candles[keyOf(sym, '1h')] || [];
+    const m15Raw = overrideBars?.m15 || state.candles[keyOf(sym, '15m')] || [];
+    const nowRef = overrideBars?.nowTs || Date.now();
+
+    const h4 = overrideBars ? h4Raw : getClosedCandles(h4Raw, '4h', nowRef);
+    const h1 = overrideBars ? h1Raw : getClosedCandles(h1Raw, '1h', nowRef);
+    const m15 = overrideBars ? m15Raw : getClosedCandles(m15Raw, '15m', nowRef);
+    if (h1.length < 25 || m15.length < 25) return null;
+
+    const lastM15 = m15[m15.length - 1];
+    const lastH1 = h1[h1.length - 1];
+    const candleClosedAt = (lastM15 && Number.isFinite(lastM15.t)) ? (lastM15.t + 900000) : null;
+    const session = candleClosedAt ? _getSessionVnV90(candleClosedAt) : _getSessionVnV90(nowRef);
+
+    // 1. H4 Bias tổng thể (chỉ nến đóng; Neutral có thể đứng ngoài hoặc giao dịch có điều kiện)
+    const h4BiasRaw = h4.length >= 20 ? getBias(h4) : 'flat';
+    const h4Struct = h4.length >= 20 ? detectStructure(h4, Math.min(4, state.cfg?.swingLen || 5)) : { lastBias: 'flat' };
+    const h4Dir = (h4BiasRaw === 'up' || h4Struct.lastBias === 'up') ? 'bull'
+      : ((h4BiasRaw === 'dn' || h4Struct.lastBias === 'dn') ? 'bear' : 'neutral');
+    const h4StrongBull = h4BiasRaw === 'up' && h4Struct.lastBias === 'up';
+    const h4StrongBear = h4BiasRaw === 'dn' && h4Struct.lastBias === 'dn';
+
+    // 2. H1 Cấu trúc Intraday / POI (xác nhận BOS/CHoCH bằng nến đóng, lọc sideway & Premium/Discount)
+    const h1Struct = detectStructure(h1, Math.min(4, state.cfg?.swingLen || 5));
+    const h1Fvgs = detectFVGs(h1).filter(f => !f.mitigated);
+    const h1Obs = detectOBs(h1, 1.05, 5).filter(o => !o.mitigated);
+    const h1Atr = (calcATR(h1, 14).slice(-1)[0]) || lastH1.c * 0.005;
+    const h1LowVol = lastH1.c > 0 ? (h1Atr / lastH1.c) < 0.0008 : false;
+
+    const h1Win = h1.slice(-30);
+    const h1Hi = Math.max(...h1Win.map(c => c.h));
+    const h1Lo = Math.min(...h1Win.map(c => c.l));
+    const h1Rng = Math.max(h1Hi - h1Lo, h1Atr);
+    const h1Pos = (lastM15.c - h1Lo) / h1Rng; // <= 0.50 Discount, >= 0.50 Premium
+    const h1MidRange = h1Pos > 0.35 && h1Pos < 0.65;
+    const h1BullBosClose = Boolean(h1Struct.events.slice(-4).some(e => (e.tag === 'BOS' || e.tag === 'CHoCH' || e.isMss) && e.dir === 'up'));
+    const h1BearBosClose = Boolean(h1Struct.events.slice(-4).some(e => (e.tag === 'BOS' || e.tag === 'CHoCH' || e.isMss) && e.dir === 'dn'));
+    const h1Sideway = h1LowVol || (!h1BullBosClose && !h1BearBosClose && h1MidRange);
+
+    const h1BullPoi = h1Obs.slice().reverse().find(o => o.type === 'bull' && lastM15.c >= o.bot - h1Atr * 0.6 && lastM15.c <= o.top + h1Atr * 0.8)
+      || h1Fvgs.slice().reverse().find(f => f.type === 'bull' && lastM15.c >= f.origBot - h1Atr * 0.6 && lastM15.c <= f.origTop + h1Atr * 0.8)
+      || null;
+    const h1BearPoi = h1Obs.slice().reverse().find(o => o.type === 'bear' && lastM15.c >= o.bot - h1Atr * 0.8 && lastM15.c <= o.top + h1Atr * 0.6)
+      || h1Fvgs.slice().reverse().find(f => f.type === 'bear' && lastM15.c >= f.origBot - h1Atr * 0.8 && lastM15.c <= f.origTop + h1Atr * 0.6)
+      || null;
+
+    // 3. M15 Entry: Sweep -> MSS/BOS -> Displacement -> Retest OB/FVG (nến đóng)
+    const m15Liq = detectLiquidity(m15, Math.min(4, state.cfg?.swingLen || 5));
+    const m15Sweeps = detectLiquiditySweeps(m15, m15Liq, 40);
+    const m15Struct = detectStructure(m15, Math.min(3, state.cfg?.swingLen || 4));
+    const m15Disp = detectDisplacement(m15, 16);
+    const m15Fvgs = detectFVGs(m15).filter(f => !f.mitigated);
+    const m15Obs = detectOBs(m15, 1.05, 5).filter(o => !o.mitigated);
+    const m15Atr = (calcATR(m15, 14).slice(-1)[0]) || lastM15.c * 0.0025;
+
+    const m15BullFvg = m15Fvgs.slice().reverse().find(f => f.type === 'bull') || null;
+    const m15BearFvg = m15Fvgs.slice().reverse().find(f => f.type === 'bear') || null;
+    const m15BullOb = m15Obs.slice().reverse().find(o => o.type === 'bull') || null;
+    const m15BearOb = m15Obs.slice().reverse().find(o => o.type === 'bear') || null;
+
+    const m15BullBreak = Boolean(m15Struct.events.slice(-4).some(e => (e.tag === 'BOS' || e.tag === 'CHoCH' || e.isMss) && e.dir === 'up'));
+    const m15BearBreak = Boolean(m15Struct.events.slice(-4).some(e => (e.tag === 'BOS' || e.tag === 'CHoCH' || e.isMss) && e.dir === 'dn'));
+    const m15SweepSsl = Boolean(m15Sweeps.recentSsl);
+    const m15SweepBsl = Boolean(m15Sweeps.recentBsl);
+
+    const rngLast = Math.max(1e-6, lastM15.h - lastM15.l);
+    const bullReject = (lastM15.c > lastM15.o) || ((Math.min(lastM15.o, lastM15.c) - lastM15.l) / rngLast >= 0.35);
+    const bearReject = (lastM15.c < lastM15.o) || ((lastM15.h - Math.max(lastM15.o, lastM15.c)) / rngLast >= 0.35);
+    const touchBuy = Boolean((m15BullFvg && lastM15.l <= m15BullFvg.origTop + m15Atr * 0.4) || (m15BullOb && lastM15.l <= m15BullOb.top + m15Atr * 0.4));
+    const touchSell = Boolean((m15BearFvg && lastM15.h >= m15BearFvg.origBot - m15Atr * 0.4) || (m15BearOb && lastM15.h >= m15BearOb.bot - m15Atr * 0.4));
+    const m15RetestBuy = touchBuy && bullReject;
+    const m15RetestSell = touchSell && bearReject;
+
+    const buildPlan = (isBuy) => {
+      const entry = lastM15.c;
+      const buf = m15Atr * 0.25;
+      const recentSlice = m15.slice(-12);
+      const swLow = Math.min(...recentSlice.map(c => c.l));
+      const swHigh = Math.max(...recentSlice.map(c => c.h));
+      const obRef = isBuy ? m15BullOb : m15BearOb;
+      const sl = isBuy
+        ? Math.min(swLow, obRef ? obRef.bot : swLow) - buf
+        : Math.max(swHigh, obRef ? obRef.top : swHigh) + buf;
+      const slDist = Math.abs(entry - sl);
+      const validSl = slDist > 0.5;
+      const h1SwingTgt = isBuy
+        ? Math.max(h1Hi, entry + slDist * 1.5)
+        : Math.min(h1Lo, entry - slDist * 1.5);
+      const tp1 = isBuy ? entry + slDist * 1.5 : entry - slDist * 1.5;
+      const tp2 = h1SwingTgt;
+      const tp3 = isBuy ? entry + slDist * 2.5 : entry - slDist * 2.5;
+      const rr1 = validSl ? +(Math.abs(tp1 - entry) / slDist).toFixed(2) : 0;
+      const rr2 = validSl ? +(Math.abs(tp2 - entry) / slDist).toFixed(2) : 0;
+      const poiId = isBuy
+        ? (h1BullPoi ? `H1_${h1BullPoi.type}_${Math.round((h1BullPoi.bot ?? h1BullPoi.origBot ?? 0))}` : `M15_L_${Math.round(swLow)}`)
+        : (h1BearPoi ? `H1_${h1BearPoi.type}_${Math.round((h1BearPoi.top ?? h1BearPoi.origTop ?? 0))}` : `M15_H_${Math.round(swHigh)}`);
+      return { entry, sl, tp1, tp2, tp3, slDist: +slDist.toFixed(2), rr1, rr2, rrOk: validSl && rr2 >= 1.5, poiId };
+    };
+
+    const longPlan = buildPlan(true);
+    const shortPlan = buildPlan(false);
+
+    const evalSide = (isBuy) => {
+      const h4Ok = isBuy ? !h4StrongBear : !h4StrongBull;
+      const h1BosOk = isBuy ? h1BullBosClose : h1BearBosClose;
+      const h1ZoneOk = isBuy ? Boolean(h1BullPoi && h1Pos <= 0.60) : Boolean(h1BearPoi && h1Pos >= 0.40);
+      const m15SwOk = isBuy ? m15SweepSsl : m15SweepBsl;
+      const m15BrkOk = isBuy ? m15BullBreak : m15BearBreak;
+      const m15DispOk = isBuy ? m15Disp.bull : m15Disp.bear;
+      const m15RetOk = isBuy ? m15RetestBuy : m15RetestSell;
+      const plan = isBuy ? longPlan : shortPlan;
+
+      const checks = [
+        { key: 'h4', label: 'H4 Bias (không ngược mạnh)', ok: h4Ok, buyText: h4Dir.toUpperCase(), sellText: h4Dir.toUpperCase(), detail: h4Dir.toUpperCase() },
+        { key: 'h1bos', label: 'H1 BOS/CHoCH (close)', ok: h1BosOk, buyText: 'Tăng close', sellText: 'Giảm close', detail: h1BosOk ? 'Đã xác nhận' : 'Chưa rõ' },
+        { key: 'h1poi', label: 'H1 POI + Discount/Premium', ok: h1ZoneOk && !h1Sideway, buyText: 'OB/FVG Discount', sellText: 'OB/FVG Premium', detail: h1Sideway ? 'H1 đi ngang' : `Pos ${Math.round(h1Pos * 100)}%` },
+        { key: 'sw', label: 'M15 Sweep thanh khoản', ok: m15SwOk, buyText: 'Quét SSL', sellText: 'Quét BSL', detail: m15SwOk ? 'Đã quét' : 'Chưa quét' },
+        { key: 'mss', label: 'M15 MSS/BOS', ok: m15BrkOk, buyText: 'Bull break', sellText: 'Bear break', detail: m15BrkOk ? 'Đã phá' : 'Chưa phá' },
+        { key: 'disp', label: 'M15 Displacement', ok: m15DispOk, buyText: 'Lực tăng', sellText: 'Lực giảm', detail: m15DispOk ? 'Đạt' : 'Chưa đủ' },
+        { key: 'ret', label: 'M15 Retest OB/FVG (đóng)', ok: m15RetOk, buyText: 'Retest+', sellText: 'Retest-', detail: m15RetOk ? 'Xác nhận' : 'Chờ retest' },
+        { key: 'rr', label: 'RR dự kiến ≥ 1:1.5', ok: plan.rrOk, buyText: `1:${plan.rr2}`, sellText: `1:${plan.rr2}`, detail: `SL ${plan.slDist} · RR ${plan.rr2}` }
+      ];
+      const passed = checks.filter(c => c.ok).length;
+      const pct = Math.round((passed / checks.length) * 100);
+      const stateLbl = (!h4Ok || h1Sideway) ? 'invalidated'
+        : (h1BosOk && h1ZoneOk && m15BrkOk && m15RetOk && plan.rrOk ? 'entry'
+        : (h1BosOk && h1ZoneOk && (m15SwOk || m15BrkOk) ? 'confirmed'
+        : 'candidate'));
+      const grade = stateLbl === 'entry' && m15SwOk && m15DispOk ? 'A+'
+        : (stateLbl === 'entry' ? 'A' : (stateLbl === 'confirmed' ? 'B' : 'C'));
+      return { checks, pct, stateLbl, grade };
+    };
+
+    const longEval = evalSide(true);
+    const shortEval = evalSide(false);
+    const bestSide = shortEval.pct > longEval.pct ? 'short' : 'long';
+
+    return {
+      sym,
+      strategy: 'intraday_h1_m15',
+      title: 'Intraday H1/M15 (H4 Bias → H1 POI → M15 Entry)',
+      bestSide,
+      buyPct: longEval.pct,
+      sellPct: shortEval.pct,
+      buyGrade: longEval.grade,
+      sellGrade: shortEval.grade,
+      longState: longEval.stateLbl,
+      shortState: shortEval.stateLbl,
+      buyCriteria: longEval.checks,
+      sellCriteria: shortEval.checks,
+      longPlan,
+      shortPlan,
+      h4Dir,
+      h1Pos: +h1Pos.toFixed(2),
+      h1Sideway,
+      h1Atr: +h1Atr.toFixed(2),
+      m15Atr: +m15Atr.toFixed(2),
+      session,
+      riskHint: '0.25–0.5% vốn',
+      candleClosedAt,
+      usedClosedCandlesOnly: true
+    };
+  }
+
+  function buildIntradayH1M15Signals(sym = state.sym, opts = {}) {
+    const h4All = getClosedCandles(opts.h4 || state.candles[keyOf(sym, '4h')] || [], '4h', opts.nowTs || Date.now());
+    const h1All = getClosedCandles(opts.h1 || state.candles[keyOf(sym, '1h')] || [], '1h', opts.nowTs || Date.now());
+    const m15All = getClosedCandles(opts.m15 || state.candles[keyOf(sym, '15m')] || [], '15m', opts.nowTs || Date.now());
+    const maxPerDay = opts.maxPerDay || 3;
+    const dailyMaxLossR = opts.dailyMaxLossR ?? -2.0;
+    const costR = opts.costR ?? 0.05;
+    const signals = [];
+    const seenPoi = new Set();
+    const dayStats = {};
+
+    if (m15All.length < 60 || h1All.length < 30) {
+      return { strategy: 'intraday_h1_m15', signals, analytics: { total: 0, wins: 0, losses: 0, ambiguous: 0, wr: 0, profitFactor: 0, expectancyR: 0, netR: 0, maxDdR: 0, bySide: { long: 0, short: 0 }, bySession: {} } };
+    }
+
+    const startIdx = Math.max(40, m15All.length - (opts.lookbackBars || 450));
+    let activeUntilIdx = -1;
+
+    for (let i = startIdx; i < m15All.length - 1; i++) {
+      if (i <= activeUntilIdx) continue;
+      const curBar = m15All[i];
+      const closeTs = curBar.t + 900000;
+      const dayKey = new Date(closeTs + 7 * 3600000).toISOString().slice(0, 10);
+      if (!dayStats[dayKey]) dayStats[dayKey] = { count: 0, r: 0 };
+      if (dayStats[dayKey].count >= maxPerDay || dayStats[dayKey].r <= dailyMaxLossR) continue;
+
+      const h4Sub = h4All.filter(b => b.t + 14400000 <= closeTs);
+      const h1Sub = h1All.filter(b => b.t + 3600000 <= closeTs);
+      const m15Sub = m15All.slice(Math.max(0, i - 119), i + 1);
+      if (h1Sub.length < 25 || m15Sub.length < 25) continue;
+
+      const ev = evaluateIntradayH1M15(sym, { h4: h4Sub, h1: h1Sub, m15: m15Sub, nowTs: closeTs });
+      if (!ev) continue;
+      const side = ev.longState === 'entry' ? 'long' : (ev.shortState === 'entry' ? 'short' : null);
+      if (!side) continue;
+      const plan = side === 'long' ? ev.longPlan : ev.shortPlan;
+      const poiKey = `${dayKey}_${side}_${plan.poiId}`;
+      if (seenPoi.has(poiKey)) continue;
+      seenPoi.add(poiKey);
+
+      // Mô phỏng khớp lệnh thận trọng trên các nến kế tiếp (không look-ahead)
+      let outcome = 'open';
+      let exitBar = null;
+      let exitIdx = m15All.length - 1;
+      let ambiguous = false;
+      for (let j = i + 1; j < m15All.length; j++) {
+        const res = resolveBarOutcomeV87(side, m15All[j], plan.sl, plan.tp1, plan.tp2, plan.tp3);
+        if (res.outcome === 'AMBIGUOUS_BAR') {
+          outcome = 'loss';
+          ambiguous = true;
+          exitBar = m15All[j];
+          exitIdx = j;
+          break;
+        }
+        if (res.outcome === 'SL') {
+          outcome = 'loss';
+          exitBar = m15All[j];
+          exitIdx = j;
+          break;
+        }
+        if (res.outcome === 'TP1' || res.outcome === 'TP2' || res.outcome === 'TP3') {
+          outcome = 'win';
+          exitBar = m15All[j];
+          exitIdx = j;
+          break;
+        }
+        // Đóng cuối ngày cho Intraday sau ~32 nến M15 (8 giờ)
+        if (j - i >= 32) {
+          const rMtm = side === 'long' ? (m15All[j].c - plan.entry) / Math.max(1e-6, plan.slDist) : (plan.entry - m15All[j].c) / Math.max(1e-6, plan.slDist);
+          outcome = rMtm >= 0 ? 'win' : 'loss';
+          exitBar = m15All[j];
+          exitIdx = j;
+          signals.push({
+            id: `INTRADAY_H1M15_${closeTs}_${side}`,
+            strategy: 'intraday_h1_m15',
+            sym, tf: '15m', side, status: outcome,
+            entry: +plan.entry.toFixed(2), sl: +plan.sl.toFixed(2), tp1: +plan.tp1.toFixed(2), tp2: +plan.tp2.toFixed(2),
+            rr: plan.rr2, time: closeTs, closeTime: m15All[j].t + 900000,
+            session: ev.session, poiId: plan.poiId, ambiguous: false, closeReason: 'EOD_8H',
+            realized_R: +(rMtm - costR).toFixed(2),
+          });
+          dayStats[dayKey].count += 1;
+          dayStats[dayKey].r += (rMtm - costR);
+          activeUntilIdx = j;
+          outcome = 'recorded';
+          break;
+        }
+      }
+      if (outcome === 'recorded') continue;
+      if (outcome === 'win' || outcome === 'loss') {
+        const grossR = outcome === 'win' ? plan.rr1 : -1.0;
+        const netR = +(grossR - costR).toFixed(2);
+        signals.push({
+          id: `INTRADAY_H1M15_${closeTs}_${side}`,
+          strategy: 'intraday_h1_m15',
+          sym, tf: '15m', side, status: outcome,
+          entry: +plan.entry.toFixed(2), sl: +plan.sl.toFixed(2), tp1: +plan.tp1.toFixed(2), tp2: +plan.tp2.toFixed(2),
+          rr: plan.rr1, time: closeTs, closeTime: exitBar.t + 900000,
+          session: ev.session, poiId: plan.poiId, ambiguous, closeReason: ambiguous ? 'AMBIGUOUS_BAR_AS_SL' : (outcome === 'win' ? 'TP1' : 'SL'),
+          realized_R: netR,
+        });
+        dayStats[dayKey].count += 1;
+        dayStats[dayKey].r += netR;
+        activeUntilIdx = exitIdx;
+      } else {
+        signals.push({
+          id: `INTRADAY_H1M15_${closeTs}_${side}`,
+          strategy: 'intraday_h1_m15',
+          sym, tf: '15m', side, status: 'open',
+          entry: +plan.entry.toFixed(2), sl: +plan.sl.toFixed(2), tp1: +plan.tp1.toFixed(2), tp2: +plan.tp2.toFixed(2),
+          rr: plan.rr1, time: closeTs, closeTime: null,
+          session: ev.session, poiId: plan.poiId, ambiguous: false, closeReason: '',
+          realized_R: null,
+        });
+      }
+    }
+
+    const closed = signals.filter(s => s.status === 'win' || s.status === 'loss');
+    const wins = closed.filter(s => s.status === 'win');
+    const losses = closed.filter(s => s.status === 'loss');
+    const grossWin = wins.reduce((a, s) => a + Math.max(0, s.realized_R || 0), 0);
+    const grossLoss = Math.abs(losses.reduce((a, s) => a + Math.min(0, s.realized_R || 0), 0));
+    let eq = 0, peak = 0, maxDd = 0;
+    for (const s of closed) {
+      eq += (s.realized_R || 0);
+      if (eq > peak) peak = eq;
+      if (eq - peak < maxDd) maxDd = eq - peak;
+    }
+    const bySession = {};
+    for (const s of closed) {
+      if (!bySession[s.session]) bySession[s.session] = { n: 0, w: 0, r: 0 };
+      bySession[s.session].n++;
+      if (s.status === 'win') bySession[s.session].w++;
+      bySession[s.session].r = +(bySession[s.session].r + (s.realized_R || 0)).toFixed(2);
+    }
+    return {
+      strategy: 'intraday_h1_m15',
+      signals,
+      analytics: {
+        total: closed.length,
+        open: signals.filter(s => s.status === 'open').length,
+        wins: wins.length,
+        losses: losses.length,
+        ambiguous: closed.filter(s => s.ambiguous).length,
+        wr: closed.length ? +((wins.length / closed.length) * 100).toFixed(1) : 0,
+        profitFactor: grossLoss > 0 ? +(grossWin / grossLoss).toFixed(2) : (grossWin > 0 ? 99 : 0),
+        expectancyR: closed.length ? +(eq / closed.length).toFixed(2) : 0,
+        netR: +eq.toFixed(2),
+        maxDdR: +maxDd.toFixed(2),
+        bySide: {
+          long: closed.filter(s => s.side === 'long').length,
+          short: closed.filter(s => s.side === 'short').length,
+        },
+        bySession
+      }
+    };
+  }
+
   // Chọn khung nhỏ (LTF) để kiểm tra phản ứng giá với OB trước khi vào lệnh
   function getLtfKey(tf) {
     if (tf === '15m' || tf === '30m' || tf === '45m') return '5m';
@@ -5077,16 +5410,53 @@
   }
 
   function renderSmcEntryFilter() {
+    const isIntraday = state.activeSetupReport === 'intraday';
     const isH4 = state.activeSetupReport === 'h4';
-    const flt = isH4 ? evaluateSmcD1H4M15Setup(state.sym) : evaluateSmcEntryFilter(state.sym);
     const badge = $('#smcAccBadge');
     const sumBox = $('#smcFilterSummary');
     const mxBox = $('#smcMatrixBox');
     const stBox = $('#smcStepsBox');
     const titleEl = $('#smcFilterTitle');
-    if (!flt || !badge || !sumBox || !mxBox) return;
-    if (titleEl) titleEl.textContent = isH4 ? 'Báo cáo SMC H4 (D1 → H4 → M15)' : 'Báo cáo SMC H2 (H2 → M45 → M15)';
     $$('.setup-rep-btn').forEach(b => b.classList.toggle('active', b.dataset.srep === state.activeSetupReport));
+
+    if (isIntraday) {
+      const iv = evaluateIntradayH1M15(state.sym);
+      if (!iv || !badge || !sumBox || !mxBox) return;
+      if (titleEl) titleEl.textContent = 'Intraday H1/M15 (H4 Bias → H1 POI → M15)';
+      const viewSide = state.entryFilterSide === 'auto' ? iv.bestSide : state.entryFilterSide;
+      const isBuy = viewSide === 'long';
+      const accPct = isBuy ? iv.buyPct : iv.sellPct;
+      const plan = isBuy ? iv.longPlan : iv.shortPlan;
+      const stLbl = isBuy ? iv.longState : iv.shortState;
+      const bt = buildIntradayH1M15Signals(state.sym, { lookbackBars: 400 }).analytics;
+      badge.className = `acc-pill ${accPct >= 75 ? 'high' : (accPct >= 50 ? 'mid' : 'low')}`;
+      badge.textContent = `${isBuy ? 'BUY' : 'SELL'} ${accPct}đ`;
+      sumBox.innerHTML = `
+        <div class="acc-stats">
+          <span>Trạng thái: <b>${stLbl.toUpperCase()}</b></span>
+          <span>Phiên: <b>${iv.session}</b> · Risk: <b>${iv.riskHint}</b></span>
+        </div>
+        <div class="acc-stats" style="margin-top:4px;font-size:11px;color:var(--muted)">
+          <span>Entry: <b>${fmtP(plan.entry, state.sym)}</b></span>
+          <span>SL: <b>${fmtP(plan.sl, state.sym)}</b> · TP1: <b>${fmtP(plan.tp1, state.sym)}</b> (RR ${plan.rr1})</span>
+        </div>
+        <div class="acc-stats" style="margin-top:4px;font-size:11px">
+          <span>Backtest Intraday: <b>${bt.wr}%</b> (${bt.wins}W/${bt.losses}L)</span>
+          <span>NetR: <b>${bt.netR >= 0 ? '+' : ''}${bt.netR}R</b> · PF ${bt.profitFactor}</span>
+        </div>
+      `;
+      $$('.flt-side-btn').forEach(b => b.classList.toggle('active', b.dataset.fside === state.entryFilterSide));
+      const list = isBuy ? iv.buyCriteria : iv.sellCriteria;
+      mxBox.innerHTML = `<div class="smc-matrix">` + list.map(c =>
+        `<div class="mx-row ${c.ok ? 'ok' : 'no'}"><span>${c.label}</span><b>${c.ok ? '✓' : '✕'} ${c.detail}</b></div>`
+      ).join('') + `</div>`;
+      if (stBox) stBox.innerHTML = `<div style="font-size:11px;color:var(--muted);padding:4px 0">Tách độc lập với Swing H4/M15 · Chỉ dùng nến đã đóng H4/H1/M15 · MaxDD ${bt.maxDdR}R · Exp ${bt.expectancyR}R/lệnh.</div>`;
+      return;
+    }
+
+    const flt = isH4 ? evaluateSmcD1H4M15Setup(state.sym) : evaluateSmcEntryFilter(state.sym);
+    if (!flt || !badge || !sumBox || !mxBox) return;
+    if (titleEl) titleEl.textContent = isH4 ? 'Swing H4/M15 (D1 → H4 → M15)' : 'Báo cáo SMC H2 (H2 → M45 → M15)';
 
     const viewSide = state.entryFilterSide === 'auto' ? flt.bestSide : state.entryFilterSide;
     const isBuy = viewSide === 'long';
@@ -7848,7 +8218,7 @@
         <span>AvgR: <b class="${_v81.avgR >= 0 ? 'up' : 'down'}">${_v81.avgR >= 0 ? '+' : ''}${_v81.avgR}R</b> · DD: <b class="down">-${_v81.maxDrawdownR}R</b></span>
       </div>
       <div style="display:flex;flex-wrap:wrap;gap:6px;margin:0 0 5px;padding:4px 7px;border-radius:6px;background:var(--bg-2);border:1px dashed var(--border);font-size:9px;color:var(--text-2);line-height:1.35">
-        <span><b>Kiểm toán V8.9</b></span>
+        <span><b>Kiểm toán V9.0</b></span>
         <button type="button" id="btnExportAuditJson" style="margin-left:auto;font-size:8.8px;padding:1px 6px;border-radius:4px;border:1px solid var(--border);background:var(--bg-1);color:var(--text-1);cursor:pointer">Xuất JSON kiểm toán</button>
         <span>Gốc: <b>${_audit.totalRaw}</b> · Hợp lệ: <b class="up">${_audit.validCount}</b> · Trùng: <b>${_audit.duplicateCount}</b></span>
         <span>Lỗi TS: <b class="${(_audit.missingClosedAt + _audit.unexpectedClosedAt) > 0 ? 'down' : 'up'}">${_audit.missingClosedAt + _audit.unexpectedClosedAt}</b> · Cũ&gt;24h: <b>${_audit.staleCount}</b></span>
