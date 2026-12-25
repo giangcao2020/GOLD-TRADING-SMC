@@ -2610,7 +2610,7 @@
     let staleCount = 0;
     let duplicateCount = 0;
     let lossTraceCount = 0;
-    const isTerminal = (st) => st === 'win' || st === 'loss' || st === 'be' || st === 'expired' || st === 'cancelled';
+    const isTerminal = (st) => st === 'win' || st === 'loss' || st === 'be' || st === 'expired' || st === 'cancelled' || st === 'closed_early';
 
     for (let i = 0; i < list.length; i++) {
       const s = list[i];
@@ -2639,7 +2639,8 @@
         log.push({ ts, event, from: fromSt, to: toSt, price: price ?? null, source: dataSource, reason: reason || '' });
       };
       if (!hasStep('CREATED')) pushLog(createdAt, 'CREATED', null, 'pending', s.entry, s.waveId ? `Wave ${s.waveId} · ${s.duplicateStatus || 'independent_setup'}` : 'Tạo tín hiệu');
-      if (st !== 'pending' && !hasStep('ACTIVATED')) pushLog(eventAt, 'ACTIVATED', 'pending', 'open', s.entry, 'Kích hoạt / khớp lệnh');
+      const hasFillEvidence = st === 'open' || st === 'win' || st === 'loss' || st === 'be' || Number.isFinite(s.filled_at) || Number.isFinite(s.filledAt);
+      if (hasFillEvidence && !hasStep('ACTIVATED')) pushLog(Number.isFinite(s.filled_at) ? s.filled_at : eventAt, 'ACTIVATED', 'pending', 'open', s.entry, 'Đã xác nhận khớp lệnh');
       if ((s.hitTp1 || st === 'win') && s.tp1 != null && !hasStep('TP1_HIT')) pushLog(closedAt || updatedAt, 'TP1_HIT', 'open', 'open', s.tp1, 'Chạm TP1');
       if (s.hitTp2 && s.tp2 != null && !hasStep('TP2_HIT')) pushLog(closedAt || updatedAt, 'TP2_HIT', 'open', 'open', s.tp2, 'Chạm TP2');
       if (s.hitTp3 && s.tp3 != null && !hasStep('TP3_HIT')) pushLog(closedAt || updatedAt, 'TP3_HIT', 'open', 'open', s.tp3, 'Chạm TP3');
@@ -2649,7 +2650,7 @@
       log.sort((a, b) => (a.ts || 0) - (b.ts || 0));
 
       // V8.6: Xác minh SL trực tiếp bằng nến OHLC (không chỉ dựa vào metadata)
-      const barsForVerify = (typeof opts === 'object' && opts && Array.isArray(opts.ohlcBars)) ? opts.ohlcBars : [];
+      const barsForVerify = (typeof opts === 'object' && opts) ? (opts.ohlcBarsByTf?.[s.tf || '15m'] || (Array.isArray(opts.ohlcBars) ? opts.ohlcBars : [])) : [];
       let closeBarOhlc = null;
       let slVerifyStatus = 'NOT_CHECKED';
       let ambiguousFromOhlc = false;
@@ -2693,7 +2694,8 @@
       // V8.3: Bổ sung mốc pending_at / filled_at / expired_at & lifecycle_status
       const isCancelled = (st === 'expired' || st === 'cancelled');
       const pendingAt = Number.isFinite(s.pending_at) ? s.pending_at : (st === 'pending' || isCancelled ? createdAt : null);
-      const filledAt = (st === 'pending' || isCancelled) ? null : (Number.isFinite(s.filled_at) ? s.filled_at : eventAt);
+      const _hasFillEvidenceForTime = st === 'open' || st === 'win' || st === 'loss' || st === 'be' || Number.isFinite(s.filled_at) || Number.isFinite(s.filledAt);
+      const filledAt = _hasFillEvidenceForTime ? (Number.isFinite(s.filled_at) ? s.filled_at : (Number.isFinite(s.filledAt) ? s.filledAt : eventAt)) : null;
       const expiredAt = isCancelled ? (closedAt || updatedAt) : null;
       const lifecycleStatus = st === 'pending' ? 'PENDING'
         : (isCancelled ? 'EXPIRED/CANCELLED'
@@ -2831,7 +2833,7 @@
     const list = (signals || []).slice().sort((a, b) => (a.time || 0) - (b.time || 0));
     const maxPerDir = Number.isFinite(opts.maxPerDir) ? opts.maxPerDir : 3;
     const leaveMinPts = Number.isFinite(opts.leaveMinPts) ? opts.leaveMinPts : (sym === 'BTCUSDT' ? 350 : 6);
-    const isClosed = (st) => st === 'win' || st === 'loss' || st === 'be' || st === 'expired' || st === 'cancelled';
+    const isClosed = (st) => st === 'win' || st === 'loss' || st === 'be' || st === 'expired' || st === 'cancelled' || st === 'closed_early';
 
     // Track per-wave, per-direction state (counts reset automatically when waveId changes)
     const waveState = new Map();
@@ -2847,6 +2849,7 @@
     let sidewayMidBlockedCount = 0;
     let openConflictCount = 0;
     let invalidObBlockedCount = 0;
+    let noMssBlockedCount = 0;
 
     for (const s of list) {
       // V8.8 P1: Không fallback waveId thành W000 (tránh gom nhầm tín hiệu không liên quan)
@@ -2950,7 +2953,7 @@
         s.reentryStatus = 'no_mss_blocked';
         s.v84Allowed = false;
         s.v84Note = 'Chạm OB nhưng thiếu rejection + MSS';
-        dupSameTouchCount++;
+        noMssBlockedCount++;
         continue;
       }
 
@@ -10045,16 +10048,27 @@
     const makeOrderFromWave = (A, B, C, isLong, pattern, extTypeTxt, confIdx) => {
       const leg = Math.abs(B.price - A.price);
       if (leg <= 0) return null;
-      // V11.7: Logic vào lệnh mới cho Fibonacci:
-      // - Sóng tăng (BUY): kéo retracement từ A (LL) lên B (HH), vào lệnh tại 0.705, SL đặt sau A
-      // - Sóng giảm (SELL): khi có HH -> HL -> LH -> LL, kẻ từ B (LL) về A (HH), vào lệnh tại 0.705, SL đặt sau A
+      // V8.7: Bỏ Entry cố định 0.705. Chờ nến rejection đóng trong vùng 0.618–0.786.
       const refIdx = B.idx ?? C.idx;
       const aVal = atrArr[refIdx] || (B.price * 0.002);
       const buf = Math.max(aVal * 0.25, A.price * 0.0004);
       const z618 = B.price + (A.price - B.price) * 0.618;
-      const z705 = B.price + (A.price - B.price) * 0.705;
-      const ote = { z618, z705, lo: Math.min(z618, z705), hi: Math.max(z618, z705) };
-      const entry = +z705.toFixed(dec);
+      const z786 = B.price + (A.price - B.price) * 0.786;
+      const ote = { z618, z786, lo: Math.min(z618, z786), hi: Math.max(z618, z786) };
+      let rejectionIdx = -1;
+      for (let k = Math.max(0, confIdx); k < arr.length; k++) {
+        const b = arr[k];
+        if (!b || ![b.o,b.h,b.l,b.c].every(Number.isFinite)) continue;
+        if (!(b.l <= ote.hi && b.h >= ote.lo)) continue;
+        const range = Math.max(1e-9, b.h - b.l), body = Math.abs(b.c - b.o);
+        const lowerWick = Math.min(b.o,b.c) - b.l;
+        const upperWick = b.h - Math.max(b.o,b.c);
+        const bullReject = b.c > b.o && lowerWick >= Math.max(body * 1.2, range * 0.30) && b.c >= b.l + range * 0.60;
+        const bearReject = b.c < b.o && upperWick >= Math.max(body * 1.2, range * 0.30) && b.c <= b.h - range * 0.60;
+        if ((isLong && bullReject) || (!isLong && bearReject)) { rejectionIdx = k; break; }
+      }
+      if (rejectionIdx < 0) return null;
+      const entry = +arr[rejectionIdx].c.toFixed(dec);
       const sl = +(isLong ? (A.price - buf) : (A.price + buf)).toFixed(dec);
       const tp1 = +(isLong ? (entry + leg * 0.85) : (entry - leg * 0.85)).toFixed(dec);
       const tp2 = +(isLong ? (entry + leg * 1.272) : (entry - leg * 1.272)).toFixed(dec);
@@ -10066,48 +10080,19 @@
       if (slDist < aVal * 0.8) return null;
       if ((isLong && !(sl < entry && entry < tp1)) || (!isLong && !(sl > entry && entry > tp1))) return null;
 
-      // Kiểm tra giá đã vượt qua Entry trong khoảng (C.idx .. confIdx] trước khi đặt lệnh
-      let crossedEntryBeforeConf = false;
-      for (let k = Math.max(0, C.idx + 1); k <= confIdx && k < arr.length; k++) {
-        if (arr[k].l <= entry && arr[k].h >= entry) { crossedEntryBeforeConf = true; break; }
-      }
-
-      let filledIdx = -1;
-      let filledThenSlSameBar = false;
-      let cancelReason = '';
-      // V11.6 Audit: CHỈ quét khớp lệnh TỪ confIdx + 1 và CHỈ khớp khi giá THẬT SỰ chạm 0.705 (bỏ khớp ảo 0.618)
-      const scanStart = Math.min(arr.length, confIdx + 1);
-      const scanEnd = Math.min(arr.length, scanStart + maxScanBars);
-      for (let j = scanStart; j < scanEnd; j++) {
-        const b = arr[j];
-        const hitEntry = (b.l <= entry && b.h >= entry);
-        const hitSlBar = (isLong && b.l <= sl) || (!isLong && b.h >= sl);
-        const hitTp1Bar = (isLong && b.h >= tp1) || (!isLong && b.l <= tp1);
-        if (hitEntry) {
-          filledIdx = j;
-          if (hitSlBar) filledThenSlSameBar = true;
-          break;
-        }
-        if (hitSlBar) {
-          if (crossedEntryBeforeConf) {
-            filledIdx = j;
-            filledThenSlSameBar = true;
-            break;
-          }
-          cancelReason = `Phá SL ${sl} trước khi khớp`;
-          break;
-        }
-        if (hitTp1Bar) { cancelReason = `Chạm TP1 ${tp1} trước khi khớp`; break; }
-      }
-      const isExpired = (filledIdx < 0 && !cancelReason && (arr.length - scanStart) >= maxScanBars);
+      // Nến rejection đã đóng là nến xác nhận; đánh giá SL/TP từ nến kế tiếp.
+      const filledIdx = rejectionIdx;
+      const filledThenSlSameBar = false;
+      const cancelReason = '';
+      const isExpired = false;
       const suggestedLotScale = Math.min(1, +(20 / Math.max(1, slDist)).toFixed(2));
-      return { entry, sl, tp1, tp2, tp3, slDist, tp1Dist, ote, filledIdx, filledThenSlSameBar, cancelReason, isExpired, suggestedLotScale, extTypeTxt, pattern, isLong, A, B, C, confIdx };
+      return { entry, sl, tp1, tp2, tp3, slDist, tp1Dist, ote, filledIdx, rejectionIdx, rejectionTime: arr[rejectionIdx]?.t || null, filledThenSlSameBar, cancelReason, isExpired, suggestedLotScale, extTypeTxt, pattern, isLong, A, B, C, confIdx };
     };
 
     for (let cPos = 1; cPos < confirmedPivs.length; cPos++) {
       let side = null, pattern = '', A = null, B = null, C = null;
       const pCur = confirmedPivs[cPos];
-      // Sóng tăng (BUY): A = LL, B = HH -> kẻ từ A (LL) lên B (HH), Entry 0.705, SL sau A
+      // Sóng tăng (BUY): A = LL, B = HH -> kẻ từ A (LL) lên B (HH), nến rejection trong vùng Fib 0.618–0.786, SL sau A
       if (pCur.tag === 'HH' && cPos >= 1) {
         let aLL = null;
         for (let q = cPos - 1; q >= Math.max(0, cPos - 4); q--) {
@@ -10132,7 +10117,7 @@
         }
       }
       if (!A || !B || !C) continue;
-      const pick = { side, pattern, A, B, C, extType: side === 'long' ? `BUY · Fib 0.705 (${pattern})` : `SELL · Fib 0.705 (${pattern})` };
+      const pick = { side, pattern, A, B, C, extType: side === 'long' ? `BUY · Fib 0.618–0.786 Rejection (${pattern})` : `SELL · Fib 0.618–0.786 Rejection (${pattern})` };
       const cConf = C.idx + swingLen;
       if (cConf >= arr.length) continue;
       // Chặn BUY khi BOS/CHoCH gần nhất của timeframe là giảm; chặn SELL khi là tăng.
@@ -10172,7 +10157,7 @@
           entry: m.entry, sl: m.sl, tp1: m.tp1, tp2: m.tp2, tp3: m.tp3,
           closeTime: arr[Math.min(arr.length - 1, cConf + 1)]?.t || arr[cConf].t,
           closeReason: `Huỷ trước khi khớp: ${m.cancelReason}`,
-          entryTrigger: `${extTypeTxt} · Limit 0.705 (A↔B)`
+          entryTrigger: `${extTypeTxt} · Rejection Fib 0.618–0.786`
         });
         continue;
       }
@@ -10197,7 +10182,7 @@
       const grade = baseScore >= 88 ? 'A+' : (baseScore >= 80 ? 'A' : 'B');
       const wideSlNote = m.slDist > 60 ? ` · SL rộng (${m.slDist.toFixed(1)} giá, giảm vol x${m.suggestedLotScale})` : '';
       const pbTag = pullbackLabel ? ` · ${pullbackLabel}` : '';
-      const trigTxt = `${extTypeTxt}${pbTag} · Limit 0.705 (A↔B) · SL sau A (HH/LL)${wideSlNote}`;
+      const trigTxt = `${extTypeTxt}${pbTag} · Rejection Fib 0.618–0.786 · SL sau A (HH/LL)${wideSlNote}`;
 
       if (m.filledIdx < 0) {
         if (m.isExpired) {
@@ -10210,7 +10195,7 @@
             suggestedLotScale: m.suggestedLotScale, htfBias, isCounterTrend, pullbackLabel,
             grade, intradayScore: baseScore, entryTrigger: trigTxt,
             closeTime: arr[arr.length - 1]?.t || arr[cConf].t,
-            closeReason: `Hết hạn: không chạm Entry 0.705 trong ${maxScanBars} nến ${tfLbl}`,
+            closeReason: `Hết hạn: không chạm nến rejection trong vùng Fib 0.618–0.786 trong ${maxScanBars} nến ${tfLbl}`,
             hitTp1: false, hitTp2: false, hitTp3: false
           });
           continue;
@@ -10267,7 +10252,7 @@
             } else {
               const dPx = ox.side === 'long' ? (lastPxNow - ox.entry) : (ox.entry - lastPxNow);
               const sd = Math.abs(ox.entry - ox.sl);
-              ox.status = dPx >= 0 ? 'win' : 'loss'; ox.earlyCut = true; ox.closeTime = drawn.C.t;
+              ox.status = 'closed_early'; ox.earlyCut = true; ox.closeTime = drawn.C.t;
               ox.closePrice = +lastPxNow.toFixed(dec); ox.priceDelta = +dPx.toFixed(dec);
               ox.realizedR = sd > 0 ? +(dPx / sd - 0.05).toFixed(2) : null;
               ox.closeReason = `✂️ Cắt sớm: ngược chỉ báo Fib ${tfLbl} đang kẻ (${drawn.side === 'long' ? 'BUY' : 'SELL'})`;
@@ -10302,12 +10287,12 @@
               }
               syncA = { ...drawn.A, idx: aExtIdx, t: arr[aExtIdx]?.t || drawn.A.t, price: aExtPx };
             }
-            const dm = makeOrderFromWave(syncA, syncB, drawn.C, dLong, drawn.pattern, `${dLong ? 'BUY · Fib 0.705' : 'SELL · Fib 0.705'} (${drawn.pattern})`, dConf);
+            const dm = makeOrderFromWave(syncA, syncB, drawn.C, dLong, drawn.pattern, `${dLong ? 'BUY · Fib 0.618–0.786 Rejection' : 'SELL · Fib 0.618–0.786 Rejection'} (${drawn.pattern})`, dConf);
             if (dm && !dm.cancelReason && !dm.isExpired) {
               const rr = +(dm.tp1Dist / Math.max(1e-6, dm.slDist)).toFixed(2);
               const wideSlNote = dm.slDist > 60 ? ` · SL rộng (${dm.slDist.toFixed(1)} giá, giảm vol x${dm.suggestedLotScale})` : '';
               const dPbSeg = dPullbackLbl ? ` · ${dPullbackLbl}` : '';
-              const trigTxt = `${dm.extTypeTxt}${dPbSeg}${dEarlyTag} · Limit 0.705 (A↔B) · SL sau A (HH/LL)${wideSlNote}`;
+              const trigTxt = `${dm.extTypeTxt}${dPbSeg}${dEarlyTag} · Rejection Fib 0.618–0.786 · SL sau A (HH/LL)${wideSlNote}`;
               const dIct = dPullbackLbl ? `Fib Ext ${tfLbl} · ${dPullbackLbl}` : `Fib Ext ${tfLbl}`;
               const dSrc = dPullbackLbl ? `Fib ${tfLbl} (${dPullbackLbl})` : `Fib ${tfLbl}`;
               if (dm.filledIdx >= 0) {
@@ -10417,7 +10402,7 @@
         const cutPx = cutBar ? Number(cutBar.c) : Number(newer.entry);
         const delta = older.side === 'long' ? (cutPx - older.entry) : (older.entry - cutPx);
         const sd = Math.abs(older.entry - older.sl);
-        older.status = delta >= 0 ? 'win' : 'loss'; older.earlyCut = true; older.earlyCutById = newer.id;
+        older.status = 'closed_early'; older.earlyCut = true; older.earlyCutById = newer.id;
         older.closeTime = newer.time; older.closePrice = +cutPx.toFixed(dec); older.priceDelta = +delta.toFixed(dec);
         older.realizedR = sd > 0 ? +(delta / sd - 0.05).toFixed(2) : null;
         older.closeReason = `✂️ Cắt sớm: có setup mới ${nSideLbl} ngược chiều`;
@@ -10761,8 +10746,8 @@
     const _h1ForWave = state.candles[keyOf(state.shSym, '1h')] || [];
     // V8.5 P0 Fix: Tính Wave ID, Audit Trail và giới hạn Re-entry (3 BUY + 3 SELL) trên TOÀN BỘ lịch sử cur.list trước khi lọc ngày/tuần!
     const _waveRegAll = annotateSignalsWithWaveV8(cur.list, state.shSym, _h1ForWave);
-    const _m15ForAudit = state.candles[keyOf(state.shSym, '15m')] || [];
-    const _auditFull = applyAuditTrailV82(cur.list, state.shSym, Date.now(), { ohlcBars: _m15ForAudit });
+    const _ohlcByTfAudit = { '15m': state.candles[keyOf(state.shSym, '15m')] || [], '1h': state.candles[keyOf(state.shSym, '1h')] || [], '4h': state.candles[keyOf(state.shSym, '4h')] || [] };
+    const _auditFull = applyAuditTrailV82(cur.list, state.shSym, Date.now(), { ohlcBarsByTf: _ohlcByTfAudit });
     const _v84Full = applyReentryAndSidewayV84(cur.list, state.shSym);
     const _todayKey = utc7DayKey(Date.now());
     const _thisWkKey = utcWeekKey(Date.now());
