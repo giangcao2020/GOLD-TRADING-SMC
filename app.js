@@ -34,7 +34,6 @@
     { id: 'fibext_m15', name: 'Swing Fib Ext M15 (A→B→C & TP)', desc: '3 đường sóng A→B→C khung M15, line giá tại SWING và TP1/TP2/TP3', color: '#8b5cf6' },
     { id: 'fibext', name: 'Swing Fib Ext H1 (A→B→C & TP)', desc: '3 đường sóng A→B→C khung H1, line giá tại SWING và TP1/TP2/TP3', color: '#0d9488' },
     { id: 'fibext_h4', name: 'Swing Fib Ext H4 (A→B→C & TP)', desc: '3 đường sóng A→B→C khung H4, line giá tại SWING và TP1/TP2/TP3', color: '#d97706' },
-    { id: 'fibext_d1', name: 'Swing Fib Ext D1 (A→B→C & TP)', desc: '3 đường sóng A→B→C khung D1, line giá tại SWING và TP1/TP2/TP3', color: '#2563eb' },
     { id: 'fibmtf', name: 'Target TP1/TP2/TP3 (FVG · Fib 0.5 · OB)', desc: 'TP1: FVG gần nhất · TP2: Fib 0.5 · TP3: OB phía trên/dưới', color: '#10b981' },
     { id: 'liq', name: 'Thanh khoản (4 nhóm)', desc: 'EQH/EQL, PDH/PDL, Swing H/L, Asia H/L', color: '#f97316' },
     { id: 'chartpat', name: 'Mô hình giá (VĐV · Cốc · 2 Đỉnh/Đáy)', desc: 'Vai-Đầu-Vai, Cốc & Tay Cầm, 2/3 Đỉnh Đáy, Tam giác, Cái nêm', color: '#06b6d4' },
@@ -72,7 +71,7 @@
     scalePct: false,
     scaleLog: false,
     scaleAuto: true,
-    indicators: storage.get('t49_inds_v31', { swing: true, bos: true, sweep: true, fvg: true, ifvg: true, ob: true, iob: true, fibauto: false, fibext_m15: false, fibext: true, fibext_h4: false, fibext_d1: false, fibmtf: false, liq: true, chartpat: true, reversal: true, dailybias: true, ema50: true, vol: true, rsi: true, atr: true }),
+    indicators: storage.get('t49_inds_v31', { swing: true, bos: true, sweep: true, fvg: true, ifvg: true, ob: true, iob: true, fibauto: false, fibext_m15: false, fibext: true, fibext_h4: false, fibmtf: false, liq: true, chartpat: true, reversal: true, dailybias: true, ema50: true, vol: true, rsi: true, atr: true }),
     cfg: storage.get('t49_cfg_v25', { swingLen: 5, fibLen: 5, iobLen: 3 }),
     candles: {},      // key: `${sym}_${tf}` -> [{t,o,h,l,c,v}]
     rawCandles: {},   // unshifted PAXGUSDT candles to prevent offset drift
@@ -5357,7 +5356,6 @@
     if (state.indicators.fibext_m15) drawFibExtForTf('15m', 'M15', '#7c3aed', '#ec4899', '#f97316');
     if (state.indicators.fibext !== false) drawFibExtForTf('1h', 'H1', '#0d9488', '#e11d48', '#d97706');
     if (state.indicators.fibext_h4) drawFibExtForTf('4h', 'H4', '#0284c7', '#9333ea', '#f59e0b');
-    if (state.indicators.fibext_d1) drawFibExtForTf('1d', 'D1', '#2563eb', '#be123c', '#0891b2');
 
     // Auto BOS / CHoCH / MSS (Trend Continuation & Reversal)
     if (state.indicators.bos) {
@@ -6090,6 +6088,7 @@
     renderChart();
     renderWatchlist();
     renderSignalsPanel();
+    renderFibExtLiveCard();
     runAutoBots();
     renderPaperAllSummary();
     renderPaper();
@@ -6415,6 +6414,229 @@
     renderSignalsPanel();
   }
 
+
+  // ==================== FIB EXT LIVE (M15 · H1 · H4, NO D1, NO HARD LOCK) ====================
+  // Đọc trực tiếp từ detectH1FibExtension (cùng nguồn với chỉ báo Swing Fib Ext trên Canvas SMC)
+  if (state.indicators && state.indicators.fibext_d1 !== undefined) {
+    state.indicators.fibext_d1 = false;
+    delete state.indicators.fibext_d1;
+    storage.set('t49_inds_v31', state.indicators);
+  }
+  if (!state.fibExtLiveFilter) state.fibExtLiveFilter = 'valid'; // mặc định hiện các khung đang hiệu lực
+
+  function _fibExtProgressPct(ext, livePrice) {
+    if (!ext || !isFinite(livePrice)) return 0;
+    const isLong = ext.side === 'long';
+    const d = isLong ? (livePrice - ext.C.price) : (ext.C.price - livePrice);
+    if (d <= 0) return 0;
+    const marks = [
+      { v: 0, p: 0 },
+      { v: Math.abs(ext.ext085 - ext.C.price), p: 25 },
+      { v: Math.abs(ext.ext1272 - ext.C.price), p: 50 },
+      { v: Math.abs(ext.ext1886 - ext.C.price), p: 75 },
+      { v: Math.abs(ext.ext2618 - ext.C.price), p: 100 }
+    ];
+    for (let i = 1; i < marks.length; i++) {
+      if (d <= marks[i].v) {
+        const span = Math.max(1e-9, marks[i].v - marks[i - 1].v);
+        return Math.min(100, Math.max(0, marks[i - 1].p + ((d - marks[i - 1].v) / span) * (marks[i].p - marks[i - 1].p)));
+      }
+    }
+    return 100;
+  }
+
+  function _fibExtEvalFrame(tfCfg, livePrice) {
+    const arr = state.candles[keyOf(state.sym, tfCfg.tf)] || [];
+    const ext = (typeof detectH1FibExtension === 'function' && arr.length >= 20)
+      ? detectH1FibExtension(arr, state.cfg?.swingLen || 5, state.sym, tfCfg.tf)
+      : null;
+    const curPrice = isFinite(livePrice) && livePrice > 0
+      ? livePrice
+      : (arr.length ? arr[arr.length - 1].c : NaN);
+    if (!ext) {
+      return { ...tfCfg, ext: null, price: curPrice, status: 'expired', statusLbl: 'HẾT SÓNG', reason: 'Chưa đủ sóng A→B→C hợp lệ', pct: 0 };
+    }
+    const isLong = ext.side === 'long';
+    const slHit = isFinite(curPrice) && (isLong ? curPrice <= ext.sl : curPrice >= ext.sl);
+    const overExt = isFinite(curPrice) && (isLong ? curPrice >= ext.ext1886 : curPrice <= ext.ext1886);
+    const before085 = isFinite(curPrice) && (isLong ? curPrice < ext.ext085 : curPrice > ext.ext085);
+    const pct = _fibExtProgressPct(ext, curPrice);
+    if (slHit) {
+      return { ...tfCfg, ext, price: curPrice, status: 'expired', statusLbl: 'HẾT SÓNG', reason: `Giá đã chạm/phá SL ${fmtP(ext.sl)}`, pct: 0 };
+    }
+    if (overExt) {
+      return { ...tfCfg, ext, price: curPrice, status: 'overext', statusLbl: 'QUÁ EXT', reason: `Đã vượt 1.886 (${fmtP(ext.ext1886)}), hạn chế đuổi giá`, pct };
+    }
+    if (before085) {
+      const rr1 = Math.abs(ext.ext1272 - curPrice) / Math.max(1e-6, Math.abs(curPrice - ext.sl));
+      return { ...tfCfg, ext, price: curPrice, status: 'ready', statusLbl: 'VÀO ĐƯỢC', reason: `Trước 0.85 · R:R tới 1.272 ≈ 1:${rr1.toFixed(1)}`, pct };
+    }
+    return { ...tfCfg, ext, price: curPrice, status: 'wait', statusLbl: 'CHỜ / ĐANG CHẠY', reason: `Đang giữa 0.85–1.886, chờ hồi về gần C`, pct };
+  }
+
+  function renderFibExtLiveCard() {
+    const host = $('#fibExtLiveCard');
+    if (!host) return;
+    const tfs = [
+      { tf: '4h', label: 'H4', indKey: 'fibext_h4' },
+      { tf: '1h', label: 'H1', indKey: 'fibext' },
+      { tf: '15m', label: 'M15', indKey: 'fibext_m15' }
+    ];
+    const tickerPrice = state.ticker[state.sym]?.price;
+    const rows = tfs.map(c => _fibExtEvalFrame(c, tickerPrice));
+    const liveDisp = rows.find(r => isFinite(r.price))?.price;
+    const validRows = rows.filter(r => r.status !== 'expired');
+    const longs = validRows.filter(r => r.ext && r.ext.side === 'long').length;
+    const shorts = validRows.filter(r => r.ext && r.ext.side === 'short').length;
+    const overCnt = validRows.filter(r => r.status === 'overext').length;
+
+    let bannerCls = 'idle', bannerTag = 'ĐANG QUAN SÁT', bannerText = 'Chưa có khung nào có sóng Fib Ext còn hiệu lực.';
+    if (validRows.length === 3 && (longs === 3 || shorts === 3)) {
+      bannerCls = 'ok';
+      bannerTag = `ĐỒNG THUẬN 3/3 ${longs === 3 ? '▲ BUY' : '▼ SELL'}`;
+      bannerText = 'Tham khảo: 3 khung cùng pha — có thể cân nhắc khối lượng chuẩn (không khóa khung).';
+    } else if (validRows.length > 0 && overCnt === validRows.length) {
+      bannerCls = 'mix';
+      bannerTag = 'QUÁ BIÊN ĐỘ';
+      bannerText = 'Tham khảo: các khung hiệu lực đều đã vượt 1.886 — ưu tiên quan sát, tránh FOMO.';
+    } else if (longs > 0 && shorts > 0) {
+      bannerCls = 'warn';
+      bannerTag = `NGƯỢC PHA (${longs}▲ / ${shorts}▼)`;
+      bannerText = 'Tham khảo: khung đang trái chiều — cân nhắc giảm lot theo từng khung độc lập.';
+    } else if (validRows.length >= 2) {
+      bannerCls = 'ok';
+      bannerTag = `ĐỒNG THUẬN ${validRows.length}/3 ${longs > 0 ? '▲ BUY' : '▼ SELL'}`;
+      bannerText = 'Tham khảo: các khung hiệu lực đang cùng chiều — đánh giá độc lập từng khung.';
+    } else if (validRows.length === 1) {
+      const only = validRows[0];
+      bannerCls = 'warn';
+      bannerTag = `ĐỘC LẬP (${only.label})`;
+      bannerText = `Tham khảo: chỉ riêng ${only.label} còn sóng hiệu lực — quản lý lot vừa phải.`;
+    }
+
+    const filter = state.fibExtLiveFilter === 'all' ? 'all' : 'valid';
+    const shown = filter === 'all' ? rows : validRows;
+
+    const isSolo = (indKey) => {
+      const onM15 = !!state.indicators.fibext_m15;
+      const onH1 = state.indicators.fibext !== false;
+      const onH4 = !!state.indicators.fibext_h4;
+      const cnt = (onM15 ? 1 : 0) + (onH1 ? 1 : 0) + (onH4 ? 1 : 0);
+      if (cnt !== 1) return false;
+      if (indKey === 'fibext') return onH1;
+      return !!state.indicators[indKey];
+    };
+
+    const cardsHtml = shown.length ? shown.map(r => {
+      const ext = r.ext;
+      const dirCls = !ext ? 'none' : (ext.side === 'long' ? 'long' : 'short');
+      const dirTxt = !ext ? '—' : (ext.side === 'long' ? '▲ BUY' : '▼ SELL');
+      const patTxt = ext ? `${ext.A.label}→${ext.B.label}→${ext.C.label}` : 'Chưa có sóng';
+      const solo = isSolo(r.indKey);
+      const isOn = r.indKey === 'fibext' ? (state.indicators.fibext !== false) : !!state.indicators[r.indKey];
+      return `
+        <div class="fx-frame-card st-${r.status} ${solo ? 'is-solo' : ''}">
+          <div class="fx-fc-top">
+            <div class="fx-fc-left">
+              <span class="fx-tf-badge">${r.label}</span>
+              <span class="fx-dir-badge ${dirCls}">${dirTxt}</span>
+              <span class="fx-wave-pat">${patTxt}</span>
+            </div>
+            <div class="fx-fc-right">
+              <span class="fx-st-pill ${r.status}">${r.statusLbl}</span>
+              <button type="button" class="fx-eye-btn ${solo ? 'active' : ''}" data-fx-solo="${r.indKey}" data-fx-tf="${r.tf}" title="${solo ? 'Đang chỉ hiện ' + r.label + ' trên Canvas' : 'Chỉ hiện Swing Fib Ext ' + r.label + ' trên Canvas (tắt 2 khung kia)'}">${isOn ? '👁' : '🚫'}</button>
+            </div>
+          </div>
+          <div class="fx-track-wrap">
+            <div class="fx-track">
+              <span class="fx-tick" style="left:25%"></span>
+              <span class="fx-tick" style="left:50%"></span>
+              <span class="fx-tick" style="left:75%"></span>
+              <span class="fx-dot ${r.status}" style="left:${r.pct.toFixed(1)}%"></span>
+            </div>
+            <div class="fx-ticks-lbl"><span>C</span><span>0.85</span><span>1.272</span><span>1.886</span><span>2.618</span></div>
+          </div>
+          <div class="fx-fc-meta">
+            <span>${r.reason}</span>
+            ${ext ? `<span class="mono">C: <b>${fmtP(ext.C.price)}</b> · SL: <b style="color:#dc2626">${fmtP(ext.sl)}</b></span>` : ''}
+          </div>
+        </div>
+      `;
+    }).join('') : `<div style="font-size:10.5px;color:var(--text-3);text-align:center;padding:8px 0">Không có khung nào đang hiệu lực. Chuyển sang <b>Tất cả (3)</b> để xem đủ M15/H1/H4.</div>`;
+
+    const tblRows = rows.map(r => {
+      const ext = r.ext;
+      if (!ext) {
+        return `<tr><td><b>${r.label}</b></td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td></tr>`;
+      }
+      const dTxt = ext.side === 'long' ? '<span style="color:#047857;font-weight:800">▲</span>' : '<span style="color:#b91c1c;font-weight:800">▼</span>';
+      return `<tr>
+        <td><b>${r.label}</b></td>
+        <td>${dTxt}</td>
+        <td class="mono">${fmtP(ext.C.price)}</td>
+        <td class="mono fx-c-sl">${fmtP(ext.sl)}</td>
+        <td class="mono fx-c-tp">${fmtP(ext.ext085)}</td>
+        <td class="mono fx-c-tp">${fmtP(ext.ext1272)}</td>
+        <td class="mono fx-c-tp">${fmtP(ext.ext1886)}</td>
+      </tr>`;
+    }).join('');
+
+    host.innerHTML = `
+      <div class="fx-live-hd">
+        <div>
+          <div class="fx-live-title">📐 Fib Ext Trực Tiếp (M15 · H1 · H4)</div>
+          <div class="fx-live-sub">Nguồn: chỉ báo SMC · Không khóa khung · ${isFinite(liveDisp) ? `Giá: <b class="mono">${fmtP(liveDisp)}</b>` : 'Đang chờ giá'}</div>
+        </div>
+        <div class="fx-filter-pills">
+          <button type="button" class="fx-pill ${filter === 'valid' ? 'active' : ''}" data-fx-filter="valid">Hiệu lực (${validRows.length})</button>
+          <button type="button" class="fx-pill ${filter === 'all' ? 'active' : ''}" data-fx-filter="all">Tất cả (3)</button>
+        </div>
+      </div>
+      <div class="fx-live-banner ${bannerCls}">
+        <div>
+          <span class="fx-banner-tag">${bannerTag}</span>
+          <span class="fx-banner-note">${bannerText}</span>
+        </div>
+      </div>
+      <div class="fx-frame-list">${cardsHtml}</div>
+      <div class="fx-tbl-wrap">
+        <table class="fx-tbl">
+          <thead>
+            <tr><th>Khung</th><th>Hướng</th><th>C</th><th>SL</th><th>0.85</th><th>1.272</th><th>1.886</th></tr>
+          </thead>
+          <tbody>${tblRows}</tbody>
+        </table>
+      </div>
+    `;
+
+    host.querySelectorAll('[data-fx-filter]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        state.fibExtLiveFilter = btn.dataset.fxFilter;
+        renderFibExtLiveCard();
+      });
+    });
+    host.querySelectorAll('[data-fx-solo]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const target = btn.dataset.fxSolo;
+        const alreadySolo = isSolo(target);
+        if (alreadySolo) {
+          state.indicators[target] = false;
+        } else {
+          state.indicators.fibext_m15 = (target === 'fibext_m15');
+          state.indicators.fibext = (target === 'fibext');
+          state.indicators.fibext_h4 = (target === 'fibext_h4');
+        }
+        storage.set('t49_inds_v31', state.indicators);
+        if ($('#indCount')) $('#indCount').textContent = `(${Object.values(state.indicators).filter(Boolean).length})`;
+        renderChart();
+        renderFibExtLiveCard();
+        if (typeof toast === 'function') {
+          toast(alreadySolo ? `Đã tắt lớp Fib Ext ${btn.dataset.fxTf.toUpperCase()}` : `Chỉ hiện Swing Fib Ext ${btn.dataset.fxTf.toUpperCase()} trên Canvas`);
+        }
+      });
+    });
+  }
+
   function renderSignalsPanel() {
     const activeSigTf = state.sigTf || state.tf;
     const sigTfs = ['15m', '30m', '45m', '1h', '2h', '4h', '1d', '1w'];
@@ -6436,6 +6658,7 @@
       return `<button type="button" class="sig-tf-btn ${cls} ${t === activeSigTf ? 'active' : ''}" data-sigtf="${t}"><span class="stf-name">${TF_LBL[t]}</span><span class="stf-eval">${evTxt}</span></button>`;
     }).join('')}</div>`;
     const sig = evaluateSignal(state.sym, activeSigTf);
+    renderFibExtLiveCard();
     renderNoTradeReasonPanelV95(sig);
     if (!sig) {
       $('#activeSignalCard').innerHTML = `<div class="verdict-box">
@@ -13165,7 +13388,6 @@
       state.indicators.fibext_m15 = false;
       state.indicators.fibext = false;
       state.indicators.fibext_h4 = false;
-      state.indicators.fibext_d1 = false;
       state.indicators.chartpat = false;
       state.indicators.reversal = false;
       state.indicators.dailybias = false;
@@ -13308,7 +13530,7 @@
   if ($('#btnIndDefaultSmc')) {
     $('#btnIndDefaultSmc').addEventListener('click', () => {
       INDICATOR_DEFS.forEach(d => { state.indicators[d.id] = false; });
-      ['swing', 'bos', 'sweep', 'fvg', 'ifvg', 'ob', 'iob', 'fibauto', 'fibext_m15', 'fibext', 'fibext_h4', 'fibext_d1', 'liq', 'chartpat', 'reversal', 'dailybias', 'ema50', 'vol', 'rsi', 'atr'].forEach(k => { state.indicators[k] = true; });
+      ['swing', 'bos', 'sweep', 'fvg', 'ifvg', 'ob', 'iob', 'fibauto', 'fibext_m15', 'fibext', 'fibext_h4', 'liq', 'chartpat', 'reversal', 'dailybias', 'ema50', 'vol', 'rsi', 'atr'].forEach(k => { state.indicators[k] = true; });
       storage.set('t49_inds_v31', state.indicators);
       renderIndModal();
       refreshUI();

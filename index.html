@@ -8,6 +8,93 @@
 
 
 
+
+<style id="fibExtLiveStyles">
+  #fibExtLiveCard { padding: 10px 10px 9px; }
+  .fx-live-hd { display:flex; align-items:center; justify-content:space-between; gap:6px; margin-bottom:7px; flex-wrap:wrap; }
+  .fx-live-title { font-size:12px; font-weight:800; color:var(--text, #0f172a); display:flex; align-items:center; gap:5px; }
+  .fx-live-sub { font-size:9.5px; color:var(--text-3, #64748b); }
+  .fx-filter-pills { display:flex; gap:4px; }
+  .fx-pill {
+    border:1px solid var(--border, #e2e8f0); background:var(--bg-2, #f8fafc); color:var(--text-2, #475569);
+    font-size:9.5px; font-weight:700; padding:2px 7px; border-radius:999px; cursor:pointer; transition:.15s;
+  }
+  .fx-pill.active { background:var(--gold, #d97706); color:#fff; border-color:var(--gold, #d97706); }
+  .fx-live-banner {
+    border-radius:8px; padding:6px 8px; margin-bottom:8px; font-size:10.5px; line-height:1.35;
+    border:1px solid var(--border, #e2e8f0); background:var(--bg-2, #f8fafc);
+    display:flex; align-items:center; justify-content:space-between; gap:8px;
+  }
+  .fx-live-banner.ok { border-color:rgba(16,185,129,.45); background:rgba(16,185,129,.09); }
+  .fx-live-banner.warn { border-color:rgba(245,158,11,.45); background:rgba(245,158,11,.10); }
+  .fx-live-banner.mix { border-color:rgba(239,68,68,.40); background:rgba(239,68,68,.08); }
+  .fx-live-banner.idle { border-color:var(--border, #cbd5e1); background:var(--bg-2, #f8fafc); }
+  .fx-banner-tag { font-weight:800; font-size:10px; white-space:nowrap; }
+  .fx-banner-note { font-size:9px; color:var(--text-3, #64748b); display:block; margin-top:1px; }
+  .fx-frame-list { display:flex; flex-direction:column; gap:7px; margin-bottom:8px; }
+  .fx-frame-card {
+    border:1px solid var(--border, #e2e8f0); border-radius:9px; padding:7px 8px;
+    background:var(--bg, #ffffff); transition:border-color .15s, box-shadow .15s;
+  }
+  .fx-frame-card.is-solo { border-color:var(--gold, #d97706); box-shadow:0 0 0 1px rgba(217,119,6,.22); }
+  .fx-frame-card.st-ready { border-left:3px solid #10b981; }
+  .fx-frame-card.st-wait { border-left:3px solid #f59e0b; }
+  .fx-frame-card.st-overext { border-left:3px solid #ef4444; }
+  .fx-frame-card.st-expired { border-left:3px solid #94a3b8; opacity:.78; }
+  .fx-fc-top { display:flex; align-items:center; justify-content:space-between; gap:6px; margin-bottom:5px; }
+  .fx-fc-left { display:flex; align-items:center; gap:5px; min-width:0; }
+  .fx-tf-badge {
+    font-size:10px; font-weight:800; padding:1px 6px; border-radius:5px;
+    background:var(--bg-2, #f1f5f9); color:var(--text, #0f172a);
+  }
+  .fx-dir-badge { font-size:9.5px; font-weight:800; padding:1px 5px; border-radius:4px; }
+  .fx-dir-badge.long { color:#047857; background:rgba(16,185,129,.14); }
+  .fx-dir-badge.short { color:#b91c1c; background:rgba(239,68,68,.13); }
+  .fx-dir-badge.none { color:#64748b; background:rgba(148,163,184,.16); }
+  .fx-wave-pat { font-size:9px; color:var(--text-3, #64748b); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .fx-fc-right { display:flex; align-items:center; gap:5px; }
+  .fx-st-pill { font-size:9px; font-weight:800; padding:1.5px 6px; border-radius:999px; white-space:nowrap; }
+  .fx-st-pill.ready { color:#047857; background:rgba(16,185,129,.16); }
+  .fx-st-pill.wait { color:#b45309; background:rgba(245,158,11,.18); }
+  .fx-st-pill.overext { color:#b91c1c; background:rgba(239,68,68,.16); }
+  .fx-st-pill.expired { color:#475569; background:rgba(148,163,184,.2); }
+  .fx-eye-btn {
+    border:1px solid var(--border, #cbd5e1); background:var(--bg-2, #f8fafc); color:var(--text-2, #475569);
+    border-radius:6px; padding:1px 5px; font-size:11px; line-height:1.3; cursor:pointer;
+  }
+  .fx-eye-btn.active { background:rgba(217,119,6,.15); border-color:var(--gold, #d97706); color:var(--gold, #b45309); }
+  .fx-track-wrap { padding:3px 2px 1px; }
+  .fx-track {
+    position:relative; height:6px; border-radius:999px;
+    background:linear-gradient(90deg, rgba(16,185,129,.35) 0%, rgba(16,185,129,.45) 25%, rgba(245,158,11,.40) 50%, rgba(239,68,68,.38) 75%, rgba(220,38,38,.52) 100%);
+  }
+  .fx-tick {
+    position:absolute; top:-2px; width:1.5px; height:10px; background:rgba(15,23,42,.28); transform:translateX(-50%);
+  }
+  [data-theme="dark"] .fx-tick { background:rgba(255,255,255,.32); }
+  .fx-dot {
+    position:absolute; top:50%; width:10px; height:10px; border-radius:50%; transform:translate(-50%,-50%);
+    border:2px solid #fff; box-shadow:0 0 0 3px rgba(16,185,129,.28);
+  }
+  .fx-dot.ready { background:#10b981; box-shadow:0 0 0 3px rgba(16,185,129,.30), 0 0 8px #10b981; }
+  .fx-dot.wait { background:#f59e0b; box-shadow:0 0 0 3px rgba(245,158,11,.28), 0 0 8px #f59e0b; }
+  .fx-dot.overext { background:#ef4444; box-shadow:0 0 0 3px rgba(239,68,68,.28), 0 0 8px #ef4444; }
+  .fx-dot.expired { background:#94a3b8; box-shadow:none; }
+  .fx-ticks-lbl { display:flex; justify-content:space-between; font-size:8.5px; color:var(--text-3, #64748b); margin-top:3px; font-variant-numeric:tabular-nums; }
+  .fx-fc-meta { display:flex; justify-content:space-between; align-items:center; gap:6px; font-size:9.2px; color:var(--text-2, #475569); margin-top:4px; flex-wrap:wrap; }
+  .fx-tbl-wrap { overflow-x:auto; border:1px solid var(--border, #e2e8f0); border-radius:8px; }
+  .fx-tbl { width:100%; border-collapse:collapse; font-size:9.2px; font-variant-numeric:tabular-nums; }
+  .fx-tbl th {
+    text-align:right; padding:4px 5px; font-weight:700; color:var(--text-3, #64748b);
+    background:var(--bg-2, #f8fafc); border-bottom:1px solid var(--border, #e2e8f0); white-space:nowrap;
+  }
+  .fx-tbl th:first-child, .fx-tbl td:first-child { text-align:left; }
+  .fx-tbl th:nth-child(2), .fx-tbl td:nth-child(2) { text-align:center; }
+  .fx-tbl td { padding:4px 5px; text-align:right; border-bottom:1px solid var(--border, #f1f5f9); white-space:nowrap; }
+  .fx-tbl tr:last-child td { border-bottom:none; }
+  .fx-tbl .fx-c-sl { color:#dc2626; font-weight:600; }
+  .fx-tbl .fx-c-tp { color:#059669; font-weight:600; }
+</style>
 </head>
 <body>
 <div id="app" class="hide-draw-bar">
@@ -243,6 +330,7 @@
       <section class="side-pane active" id="pane-signals">
         <button class="btn-primary btn-scan-all" style="width:100%;margin-bottom:8px" data-scan-all>🔄 Quét toàn bộ dữ liệu</button>
         <div id="activeSignalCard"></div>
+        <div class="card" id="fibExtLiveCard" style="margin-bottom:8px"></div>
         <div class="card" id="noTradePanelCard">
           <div class="card-hd">
             <span>🛡️ Ma trận H4×H1 &amp; Giải thích NO TRADE</span>
@@ -669,6 +757,6 @@
 
 <div id="toast"></div>
 
-<script src="app.js?v=189"></script>
+<script src="app.js?v=190"></script>
 </body>
 </html>
