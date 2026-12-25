@@ -777,85 +777,61 @@
     '1d': 'D', '3d': 'D', '1w': 'W', '1M': 'M'
   };
 
-  // V12.7: Bộ gộp nến local (30m từ 15m, 2h từ 1h, 12h từ 4h) giảm request Twelve Data về 0 khi đổi khung phụ
-  function aggregateCandles(bars, factor) {
-    if (!Array.isArray(bars) || !factor || factor < 2 || bars.length < factor) return [];
-    const out = [];
-    for (let i = 0; i + factor - 1 < bars.length; i += factor) {
-      let h = bars[i].h, l = bars[i].l, v = 0;
-      for (let j = 0; j < factor; j++) {
-        const b = bars[i + j];
-        if (b.h > h) h = b.h;
-        if (b.l < l) l = b.l;
-        v += (b.v || 0);
-      }
-      const last = bars[i + factor - 1];
-      out.push({ t: bars[i].t, o: bars[i].o, h, l, c: last.c, v });
-    }
-    return out;
-  }
-
-  // V12.7: Cache Twelve Data + Giới hạn cứng 5 req/phút (sliding window lưu localStorage) + Cooldown 429/lỗi
+  // V12.6 API GUARD: cache + dedupe + shared cross-tab Twelve Data request limiter.
+  // Safety margin: at most 5 requests per rolling 60s window, spaced by 12.5s.
   const _TD_LS_KEY = 't49_td_cache_v59';
-  const _TD_REQ_LOG_KEY = 't49_td_req_log_v127';
-  const _TD_COOLDOWN_KEY = 't49_td_cd_v127';
-  const _TD_MAX_PER_MIN = 5;
-  const _TD_MIN_GAP_MS = 1800;
-  const _tdCache = (() => {
-    try { return storage.get(_TD_LS_KEY, {}) || {}; } catch { return {}; }
-  })();
+  const _TD_GUARD_KEY = 't49_td_quota_guard_v126';
+  const _TD_MAX_PER_MINUTE = 5;
+  const _TD_WINDOW_MS = 60000;
+  const _TD_MIN_GAP_MS = 12500;
+  const _tdCache = (() => { try { return storage.get(_TD_LS_KEY, {}) || {}; } catch { return {}; } })();
   const _tdInflight = {};
-  const _tdErrCooldown = {};
-  let _tdQueueChain = Promise.resolve();
-  let _tdLastReqAt = 0;
-
-  function _tdPruneReqLog() {
-    const now = Date.now();
-    let arr = [];
-    try { arr = storage.get(_TD_REQ_LOG_KEY, []) || []; } catch { arr = []; }
-    if (!Array.isArray(arr)) arr = [];
-    return arr.filter(ts => Number.isFinite(ts) && (now - ts) < 60000);
-  }
-  function _tdRecentReqCount() {
-    return _tdPruneReqLog().length;
-  }
-  function _tdRecordReq() {
-    const arr = _tdPruneReqLog();
-    arr.push(Date.now());
-    _tdLastReqAt = Date.now();
-    try { storage.set(_TD_REQ_LOG_KEY, arr.slice(-20)); } catch {}
-  }
-  function _tdGetCooldownUntil() {
-    try { return +(storage.get(_TD_COOLDOWN_KEY, 0) || 0); } catch { return 0; }
-  }
-  function _tdSetCooldownMs(ms) {
-    const until = Date.now() + ms;
-    try { storage.set(_TD_COOLDOWN_KEY, until); } catch {}
-    return until;
-  }
-  function _isXauWeekendNowUtc() {
-    const d = new Date();
-    const day = d.getUTCDay(); // 0=Sun, 5=Fri, 6=Sat
-    const hr = d.getUTCHours();
-    return day === 6 || (day === 5 && hr >= 22) || (day === 0 && hr < 22);
-  }
+  let _tdLocalQueue = Promise.resolve();
   function _tdTtlMs(tf) {
-    if (_isXauWeekendNowUtc()) {
-      // Cuối tuần thị trường vàng đóng cửa: giữ cache 4 giờ để không đốt credit vô ích
-      return 14400000;
+    if (tf === '1m' || tf === '3m' || tf === '5m') return 120000;
+    if (tf === '15m' || tf === '30m' || tf === '45m') return 180000;
+    if (tf === '1h' || tf === '2h') return 600000;
+    return 1800000;
+  }
+  function _tdReadGuard() {
+    try { const v = JSON.parse(localStorage.getItem(_TD_GUARD_KEY) || '{}'); return v && typeof v === 'object' ? v : {}; }
+    catch { return {}; }
+  }
+  function _tdWriteGuard(v) { try { localStorage.setItem(_TD_GUARD_KEY, JSON.stringify(v)); } catch {} }
+  async function _tdReserveRequestSlot() {
+    const task = async () => {
+      while (true) {
+        const now = Date.now(), guard = _tdReadGuard();
+        const slots = (Array.isArray(guard.slots) ? guard.slots : []).filter(t => Number.isFinite(t) && now - t < _TD_WINDOW_MS);
+        let waitMs = Math.max(0, (Number(guard.cooldownUntil) || 0) - now);
+        if (slots.length >= _TD_MAX_PER_MINUTE) waitMs = Math.max(waitMs, slots[0] + _TD_WINDOW_MS - now + 150);
+        if (slots.length && now - slots[slots.length - 1] < _TD_MIN_GAP_MS) waitMs = Math.max(waitMs, slots[slots.length - 1] + _TD_MIN_GAP_MS - now);
+        if (waitMs > 0) { await new Promise(resolve => setTimeout(resolve, Math.min(waitMs, 30000))); continue; }
+        slots.push(now);
+        _tdWriteGuard({ slots, cooldownUntil: Number(guard.cooldownUntil) || 0 });
+        return;
+      }
+    };
+    const pending = _tdLocalQueue.then(task, task);
+    _tdLocalQueue = pending.catch(() => {});
+    return pending;
+  }
+  async function _tdFetch(url, options = {}) {
+    await _tdReserveRequestSlot();
+    const res = await fetch(url, options);
+    if (res.status === 429) {
+      const guard = _tdReadGuard();
+      guard.cooldownUntil = Math.max(Number(guard.cooldownUntil) || 0, Date.now() + 60000);
+      _tdWriteGuard(guard);
+      throw new Error('Twelve Data HTTP 429 — tạm dừng request 60 giây và dùng cache');
     }
-    if (tf === '1m' || tf === '3m' || tf === '5m') return 300000;       // 5 phút
-    if (tf === '15m' || tf === '30m' || tf === '45m') return 900000;   // 15 phút (khớp nến M15)
-    if (tf === '1h' || tf === '2h') return 1800000;                    // 30 phút
-    return 7200000;                                                    // 2 giờ (4h / 1d / 1w)
+    return res;
   }
   function _saveTdCache() {
     try {
       const compact = {};
       for (const [iv, entry] of Object.entries(_tdCache)) {
-        if (entry && Array.isArray(entry.data) && entry.data.length >= 30) {
-          compact[iv] = { ts: entry.ts, data: entry.data.slice(-1000) };
-        }
+        if (entry && Array.isArray(entry.data) && entry.data.length >= 30) compact[iv] = { ts: entry.ts, data: entry.data.slice(-1000) };
       }
       storage.set(_TD_LS_KEY, compact);
     } catch {}
@@ -1243,61 +1219,18 @@
       return cached.data;
     }
     if (_tdInflight[interval]) return _tdInflight[interval];
-
-    const now = Date.now();
-    const cdUntil = _tdGetCooldownUntil();
-    if (cdUntil > now) {
-      const waitSec = Math.ceil((cdUntil - now) / 1000);
-      state.xauFeedLastErr = `Tạm nghỉ quota (${waitSec}s)`;
-      return (cached && cached.data?.length >= 30) ? cached.data : null;
-    }
-    if ((_tdErrCooldown[interval] || 0) > now) {
-      return (cached && cached.data?.length >= 30) ? cached.data : null;
-    }
-
     const outSize = Math.min(5000, Math.max(50, limit));
-    const runQueued = async () => {
-      // Kiểm tra lại cache & quota khi tới lượt trong hàng đợi tuần tự
-      const c2 = _tdCache[interval];
-      if (c2 && (Date.now() - c2.ts) < ttlMs && c2.data?.length >= 30) {
-        state.xauFeedLastErr = '';
-        return c2.data;
-      }
-      const cd2 = _tdGetCooldownUntil();
-      if (cd2 > Date.now()) {
-        state.xauFeedLastErr = `Tạm nghỉ quota (${Math.ceil((cd2 - Date.now()) / 1000)}s)`;
-        return (c2 && c2.data?.length >= 30) ? c2.data : null;
-      }
-      if (_tdRecentReqCount() >= _TD_MAX_PER_MIN) {
-        state.xauFeedLastErr = `Đang giữ nhịp ${_TD_MAX_PER_MIN} req/phút (dùng cache)`;
-        return (c2 && c2.data?.length >= 30) ? c2.data : null;
-      }
-      const gap = _TD_MIN_GAP_MS - (Date.now() - _tdLastReqAt);
-      if (gap > 0) await new Promise(r => setTimeout(r, gap));
-      if (_tdRecentReqCount() >= _TD_MAX_PER_MIN) {
-        state.xauFeedLastErr = `Đang giữ nhịp ${_TD_MAX_PER_MIN} req/phút (dùng cache)`;
-        return (c2 && c2.data?.length >= 30) ? c2.data : null;
-      }
-
-      _tdRecordReq();
+    _tdInflight[interval] = (async () => {
       const ctrl = new AbortController();
       const timer = setTimeout(() => ctrl.abort(), 9000);
       try {
         const url = `https://api.twelvedata.com/time_series?symbol=XAU/USD&interval=${encodeURIComponent(interval)}&outputsize=${outSize}&timezone=UTC&apikey=${encodeURIComponent(key)}`;
-        const res = await fetch(url, { signal: ctrl.signal });
+        const res = await _tdFetch(url, { signal: ctrl.signal });
         clearTimeout(timer);
-        if (res.status === 429) {
-          _tdSetCooldownMs(65000);
-          throw new Error('HTTP 429 — Chạm giới hạn phút Twelve Data');
-        }
         if (!res.ok) throw new Error('HTTP ' + res.status);
         const data = await res.json();
         if (!data || data.status === 'error' || !Array.isArray(data.values) || data.values.length < 30) {
-          const msg = String(data?.message || 'Dữ liệu Twelve Data không hợp lệ');
-          if (data?.code === 429 || /credit|rate limit|per minute|exceed/i.test(msg)) {
-            _tdSetCooldownMs(65000);
-          }
-          throw new Error(msg);
+          throw new Error(data?.message || 'Dữ liệu Twelve Data không hợp lệ');
         }
         const arr = data.values.slice().reverse().map(r => {
           const dt = String(r.datetime || '').replace(' ', 'T');
@@ -1307,15 +1240,14 @@
         if (arr.length >= 30) {
           _tdCache[interval] = { ts: Date.now(), data: arr };
           _saveTdCache();
-          delete _tdErrCooldown[interval];
           state.xauFeedLastErr = '';
           return arr;
         }
         throw new Error('Không đủ nến (< 30)');
       } catch (err) {
         clearTimeout(timer);
-        _tdErrCooldown[interval] = Date.now() + 30000;
         state.xauFeedLastErr = err?.message || 'Lỗi kết nối Twelve Data';
+        // Nếu còn cache Twelve Data cũ, giữ nguyên cache Twelve Data thay vì trộn PAXGUSDT
         if (cached && Array.isArray(cached.data) && cached.data.length >= 30) {
           return cached.data;
         }
@@ -1323,12 +1255,8 @@
       } finally {
         delete _tdInflight[interval];
       }
-    };
-
-    const p = _tdQueueChain.then(runQueued, runQueued);
-    _tdQueueChain = p.catch(() => {});
-    _tdInflight[interval] = p;
-    return p;
+    })();
+    return _tdInflight[interval];
   }
 
   async function testXauFeedConnection() {
@@ -1341,7 +1269,7 @@
     }
     msgEl.innerHTML = '⏳ Đang kiểm tra kết nối Twelve Data XAU/USD...';
     try {
-      const res = await fetch(`https://api.twelvedata.com/price?symbol=XAU/USD&apikey=${encodeURIComponent(key)}`);
+      const res = await _tdFetch(`https://api.twelvedata.com/price?symbol=XAU/USD&apikey=${encodeURIComponent(key)}`);
       const d = await res.json();
       if (d && d.price) {
         msgEl.innerHTML = `<span class="up">✓ Kết nối Twelve Data OK · <b>XAU/USD = ${(+d.price).toFixed(2)}</b> (bấm Lưu &amp; Tải lại để vẽ biểu đồ).</span>`;
@@ -1399,23 +1327,6 @@
       }
       return false;
     }
-    if (sym === 'PAXGUSDT' && (tf === '30m' || tf === '2h' || tf === '12h')) {
-      const baseMap = { '30m': ['15m', 2], '2h': ['1h', 2], '12h': ['4h', 3] };
-      const [baseTf, factor] = baseMap[tf];
-      const baseKey = keyOf(sym, baseTf);
-      if (!state.candles[baseKey] || state.candles[baseKey].length < factor * 30) {
-        await fetchKlines(sym, baseTf, Math.min(1000, Math.max(360, limit * factor)));
-      }
-      const syn = aggregateCandles(state.candles[baseKey] || [], factor);
-      const kSyn = keyOf(sym, tf);
-      if (syn.length) {
-        state.candles[kSyn] = syn;
-        state.candleSource[kSyn] = state.candleSource[baseKey] || 'twelvedata';
-        state.isLive[kSyn] = Boolean(state.isLive[baseKey]);
-        return true;
-      }
-      return false;
-    }
     const k = keyOf(sym, tf);
     // V8.1: XAUUSD dùng DUY NHẤT 1 nguồn Twelve Data (không dùng PAXGUSDT hay OANDA)
     if (sym === 'PAXGUSDT') {
@@ -1437,31 +1348,11 @@
         state.candleLastTimestamp[k] = extArr[extArr.length - 1]?.t || 0;
         state.feedStale[k] = false;
         if (tf === '15m') {
-          const syn30 = aggregateCandles(extArr, 2);
-          if (syn30.length) {
-            state.candles[keyOf(sym, '30m')] = syn30;
-            state.candleSource[keyOf(sym, '30m')] = provTag;
-            state.isLive[keyOf(sym, '30m')] = true;
-          }
           const syn45 = build45mFrom15m(extArr);
           if (syn45.length) {
             state.candles[keyOf(sym, '45m')] = syn45;
             state.candleSource[keyOf(sym, '45m')] = provTag;
             state.isLive[keyOf(sym, '45m')] = true;
-          }
-        } else if (tf === '1h') {
-          const syn2h = aggregateCandles(extArr, 2);
-          if (syn2h.length) {
-            state.candles[keyOf(sym, '2h')] = syn2h;
-            state.candleSource[keyOf(sym, '2h')] = provTag;
-            state.isLive[keyOf(sym, '2h')] = true;
-          }
-        } else if (tf === '4h') {
-          const syn12h = aggregateCandles(extArr, 3);
-          if (syn12h.length) {
-            state.candles[keyOf(sym, '12h')] = syn12h;
-            state.candleSource[keyOf(sym, '12h')] = provTag;
-            state.isLive[keyOf(sym, '12h')] = true;
           }
         }
         updateTickerFromCandles(sym, extArr);
@@ -1614,9 +1505,7 @@
     updateConnPill();
     // V4.9 Fast Load Giai đoạn 1: tải nhanh dữ liệu cốt lõi để hiện biểu đồ & tín hiệu ngay (<1s)
     const _isExtXau = (_symLoad === 'PAXGUSDT' && state.xauFeed && state.xauFeed.provider !== 'paxg' && (state.xauFeed.apiKey || '').trim());
-    const _synBaseMap = { '30m': '15m', '45m': '15m', '2h': '1h', '12h': '4h' };
-    const _baseActiveTf = (_isExtXau && _synBaseMap[state.tf]) ? _synBaseMap[state.tf] : (state.tf === '45m' ? '15m' : state.tf);
-    const _coreTfs = [...new Set([_baseActiveTf, '15m', '1h', '4h'])];
+    const _coreTfs = [...new Set([state.tf === '45m' ? '15m' : state.tf, '15m', '1h', '4h'])];
     await Promise.all(_coreTfs.map(tfReq => {
       const lim = tfReq === '15m' ? 1000 : (tfReq === '1h' ? 800 : 400);
       return fetchKlines(_symLoad, tfReq, lim);
@@ -14324,9 +14213,8 @@
       const _hl = getXauFeedHealth(state.tf || '15m');
       const _ageTxt = _hl.staleAgeSec != null ? ` · Tuổi cache: ${_hl.staleAgeSec}s` : '';
       const _stTag = _hl.stale && _hl.lastSuccessfulFetch ? ' [STALE]' : '';
-      const _reqTxt = ` · Quota: ${_tdRecentReqCount()}/${_TD_MAX_PER_MIN} req/phút`;
-      const errNote = state.xauFeedLastErr ? ` · ${state.xauFeedLastErr}` : '';
-      el.textContent = `Đang dùng: ${state.xauActiveSource || 'Twelve Data XAU/USD'}${_stTag}${_ageTxt}${_reqTxt}${errNote}`;
+      const errNote = state.xauFeedLastErr ? ` · Lỗi API: ${state.xauFeedLastErr}` : '';
+      el.textContent = `Đang dùng: ${state.xauActiveSource || 'Twelve Data XAU/USD'}${_stTag}${_ageTxt}${errNote}`;
     }
   }
 
@@ -14365,14 +14253,11 @@
     if (state.chartMode === 'canvas') renderChart();
     scanAllSignals();
   });
-  // V12.7: Auto check cache mỗi 60s và bỏ qua khi tab đang ẩn (giảm request Twelve Data khi chạy nền)
+  // Auto refresh every 30s
   clearInterval(state.refreshTimer);
   state.refreshTimer = setInterval(() => {
-    if (!state.replay.active && !document.hidden) loadAllForCurrent();
-  }, 60000);
-  document.addEventListener('visibilitychange', () => {
-    if (!document.hidden && !state.replay.active) loadAllForCurrent();
-  });
+    if (!state.replay.active) loadAllForCurrent();
+  }, 15000);
   
   function buildFibExtLiveTgText(sym = 'PAXGUSDT') {
     const tfs = [
