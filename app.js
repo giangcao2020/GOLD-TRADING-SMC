@@ -9959,6 +9959,28 @@
     const pivs = (typeof _getSmcCloseConfirmedPivotsM15 === 'function' ? _getSmcCloseConfirmedPivotsM15(arr, swingLen) : _getSmcTaggedPivots(arr, swingLen));
     if (pivs.length < 3) return [];
 
+    // V12.5 PATCH: hướng BUY/SELL phải đồng thuận với BOS/CHoCH mới nhất của chính timeframe.
+    // Giữ nguyên toàn bộ Swing State, Pivot, HH/HL/LH/LL và vị trí đánh dấu Swing.
+    // allEvents được dùng để kiểm tra cả tín hiệu lịch sử, không chỉ 14 event đang hiển thị.
+    const tfStructure = (typeof detectStructure === 'function')
+      ? detectStructure(arr, swingLen, { symbol: sym, timeframe: tfKey, level: 'MAJOR' })
+      : { allEvents: [], events: [] };
+    const tfStructureEvents = (tfStructure.allEvents || tfStructure.events || [])
+      .filter(e => e && (e.type === 'bos' || e.type === 'choch') && (e.dir === 'up' || e.dir === 'dn'));
+    const latestBosChochAt = (barIdx) => {
+      let latest = null;
+      for (const e of tfStructureEvents) {
+        if (e.breakIdx == null || e.breakIdx > barIdx) continue;
+        if (!latest || e.breakIdx > latest.breakIdx ||
+            (e.breakIdx === latest.breakIdx && (e.confirmedAt || 0) > (latest.confirmedAt || 0))) latest = e;
+      }
+      return latest;
+    };
+    const conflictsWithLatestBosChoch = (isLong, barIdx) => {
+      const ev = latestBosChochAt(barIdx);
+      return Boolean(ev && ev.dir !== (isLong ? 'up' : 'dn'));
+    };
+
     const confirmedPivs = pivs.filter(p => (p.idx + swingLen) < arr.length);
     const maxScanBars = tfKey === '15m' ? 32 : (tfKey === '1h' ? 24 : 18);
     const out = [];
@@ -10109,6 +10131,8 @@
       const pick = { side, pattern, A, B, C, extType: side === 'long' ? `BUY · Fib 0.705 (${pattern})` : `SELL · Fib 0.705 (${pattern})` };
       const cConf = C.idx + swingLen;
       if (cConf >= arr.length) continue;
+      // Chặn BUY khi BOS/CHoCH gần nhất của timeframe là giảm; chặn SELL khi là tăng.
+      if (conflictsWithLatestBosChoch(side === 'long', cConf)) continue;
       // V11.9: Mở toàn bộ cơ chế cho M15 — không khoá sóng holdUntilIdx, M15 đi theo toàn bộ sóng chỉ báo
       if (tfKey !== '15m' && holdUntilIdx >= 0 && lockSl != null) {
         let broken = false;
@@ -10195,7 +10219,10 @@
     // Đồng bộ 1-1 sóng đang kẻ trên biểu đồ cho khung này (BẮT BUỘC xét SL/TP/hết hạn)
     if (typeof detectH1FibExtension === 'function') {
       const drawn = detectH1FibExtension(arr, 5, sym, tfKey);
-      if (drawn && drawn.C) {
+      const drawnDirectionAllowed = Boolean(drawn && drawn.C && !conflictsWithLatestBosChoch(
+        drawn.side === 'long', Math.min(arr.length - 1, drawn.C.idx + swingLen)
+      ));
+      if (drawn && drawn.C && drawnDirectionAllowed) {
         for (const ox of out) {
           if (ox.side !== drawn.side && (ox.status === 'pending' || ox.status === 'open')) {
             const lastPxNow = Number(arr[arr.length - 1]?.c ?? drawn.C.price);
