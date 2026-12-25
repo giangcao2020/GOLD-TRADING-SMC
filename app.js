@@ -9425,8 +9425,8 @@
       };
     };
 
-    // V11.0 (M15): Pivot 5 nến — khóa & giữ Fibonacci khi tạo HH/LL mới cho tới khi đủ 2 đỉnh/đáy xác nhận sau HH/LL đó (giống H1/H4)
-    if (['15m', '1h', '4h', '1d'].includes(tfKey) && sym !== 'BTCUSDT') {
+    // V8.9: TOÀN BỘ SMC Fib Ext M15/H1/H4/D1 và mọi symbol ưu tiên swing hợp lệ gần nhất đã xác nhận; không khóa neo Fib xa cũ.
+    if (['15m', '1h', '4h', '1d'].includes(tfKey)) {
       const confirmedPivs = pivs.filter(p => (p.idx + L) < h1Arr.length);
       if (confirmedPivs.length < 3) return null;
       let heldObj = null;
@@ -9439,13 +9439,9 @@
         if (!cand) continue;
         const cConf = cand.C.idx + L;
         if (cConf >= h1Arr.length) continue;
-        if (heldObj && holdUntilIdx >= 0) {
-          let broken = false;
-          for (let h = Math.max(lockCIdx + 1, 0); h <= cConf; h++) {
-            if (lockSide === 'long' ? (h1Arr[h].c <= lockSl) : (h1Arr[h].c >= lockSl)) { broken = true; break; }
-          }
-          if (!broken && cConf <= holdUntilIdx) continue;
-        }
+        // V8.9: Dùng chung quy tắc nearest-swing cho mọi Fib Ext, kể cả BTC; không giữ neo Fib cũ quá lâu. Mỗi lần có bộ swing hợp lệ mới,
+        // ưu tiên bộ gần nhất đã xác nhận trước điểm đảo chiều; ứng viên mới nhất
+        // sẽ thay thế swing xa trước đó. Không chờ holdUntilIdx của sóng cũ.
         const obj = buildExtObj(cand);
         if (!obj) continue;
         heldObj = obj;
