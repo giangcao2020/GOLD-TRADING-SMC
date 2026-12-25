@@ -114,6 +114,7 @@
     shFilter: 'all',
     shTimeFilter: 'day',
     smcMinFitFilter: 0,
+    divTfFilter: 'all',
     revFilter: 'all',
     sigTf: null,
     ptAllSetup: 'intraday',
@@ -812,6 +813,7 @@
   // V8.8 P0: Data Integrity (stale detection) & Unified Closed Candle Engine
   // V10.5 Audit: Một hàm duy nhất kiểm tra giờ cấm 01:00–06:59 UTC+7 cho cả backfill và live
   function isDeadHourUtc7(tsMs) {
+    return false; // V196: Đã tắt hoàn toàn lọc giờ chết 01:00–06:59 UTC+7 cho toàn bộ phương pháp
     if (!Number.isFinite(tsMs)) return false;
     const hrUtc7 = new Date(tsMs + 7 * 3600 * 1000).getUTCHours();
     return hrUtc7 >= 1 && hrUtc7 < 7;
@@ -6972,7 +6974,7 @@
           if (i - lastEntryIdx < 6) continue;
           const c = arr[i], p = arr[i - 1];
           // V10.4: Chặn giờ chết 01:00–06:59 UTC+7 theo cấu hình đã chốt
-          if (isDeadHourUtc7(c.t)) continue;
+          // V196: Đã bỏ lọc giờ chết
           const atr = atrArr[i] || (c.c * 0.004);
           const e50 = ema50[i] || c.c;
           const e50Prev = ema50[i - 8] || e50;
@@ -7908,16 +7910,10 @@
 
 
   // V5.7: Khung 1H — Nến đảo chiều + Phân kỳ kép RSI(14) & MACD(12,26,9), SL dưới đáy/trên đỉnh, TP Fib >= 0.5 (>= $10 @ 0.005 lot)
-  function buildH1DivSignalsForSym(sym, limit = 100) {
+  // V195: Đa khung M15 · M30 · 1H · 4H Phân kỳ kép RSI+MACD (giữ hàm buildH1DivSignalsForSym tương thích ngược)
+  function buildMtfDivSignalsForSym(sym, limit = 100, tfFilter = 'all') {
     if (sym === 'PAXGUSDT' && !isXauSourceUnified()) return [];
-    const arr = state.candles[keyOf(sym, '1h')] || [];
     const h4Arr = state.candles[keyOf(sym, '4h')] || [];
-    if (arr.length < 65) return [];
-    const rsi = calcRSI(arr, 14);
-    const macdObj = calcMACD(arr, 12, 26, 9);
-    const atr = calcATR(arr, 14);
-    const out = [];
-    let lastIdx = -99;
     const getH4SimpleBiasAt = (targetT) => {
       if (h4Arr.length < 30) return 'flat';
       let idx = -1;
@@ -7935,73 +7931,111 @@
       }
       return 'flat';
     };
-    for (let i = 60; i < arr.length - 1; i++) {
-      if (i - lastIdx < 10) continue;
-      const div = detectRsiMacdDivAt(arr, rsi, macdObj, i);
-      if (!div) continue;
-      const c = arr[i];
-      // V10.4: Chặn giờ chết 01:00–06:59 UTC+7 và lọc không đánh ngược xu hướng H4 (EMA20/50)
-      if (isDeadHourUtc7(c.t)) continue;
-      const isLong = div.isLong;
-      const h4Bias = getH4SimpleBiasAt(c.t);
-      if ((isLong && h4Bias === 'dn') || (!isLong && h4Bias === 'up')) continue;
-      const entry = c.c;
-      const a = atr[i] || entry * 0.004;
-      const buf = Math.max(a * 0.15, entry * 0.0006);
-      const sl = isLong ? (div.swingExtreme - buf) : (div.swingExtreme + buf);
-      const slDist = Math.abs(entry - sl);
-      if (slDist <= entry * 0.0008) continue;
-      const fib = getFibRetracementTargets(sym, arr, i, isLong, entry, BOT_MIN_PROFIT_USD);
-      let status = 'open', closeTime = null, closePrice = null, closeReason = '';
-      let hitTp1 = false, hitTp2 = false, hitTp3 = false;
-      for (let j = i + 1; j < Math.min(arr.length, i + 180); j++) {
-        if (isLong) {
-          if (!hitTp1 && arr[j].l <= sl) { status = 'loss'; closePrice = sl; closeTime = arr[j].t; closeReason = 'Chạm SL'; break; }
-          if (!hitTp1 && arr[j].h >= fib.tp1) { status = 'win'; hitTp1 = true; closePrice = fib.tp1; closeTime = arr[j].t; closeReason = 'Chạm TP1 (Fib)'; }
-          if (hitTp1 && !hitTp2 && arr[j].h >= fib.tp2) hitTp2 = true;
-          if (hitTp2 && !hitTp3 && arr[j].h >= fib.tp3) { hitTp3 = true; break; }
-          if (hitTp1 && arr[j].l <= sl) break;
-        } else {
-          if (!hitTp1 && arr[j].h >= sl) { status = 'loss'; closePrice = sl; closeTime = arr[j].t; closeReason = 'Chạm SL'; break; }
-          if (!hitTp1 && arr[j].l <= fib.tp1) { status = 'win'; hitTp1 = true; closePrice = fib.tp1; closeTime = arr[j].t; closeReason = 'Chạm TP1 (Fib)'; }
-          if (hitTp1 && !hitTp2 && arr[j].l <= fib.tp2) hitTp2 = true;
-          if (hitTp2 && !hitTp3 && arr[j].l <= fib.tp3) { hitTp3 = true; break; }
-          if (hitTp1 && arr[j].h >= sl) break;
+
+    const tfDefs = [
+      { key: '15m', lbl: 'M15', maxBars: 180, checkDead: false, checkH4Bias: true },
+      { key: '30m', lbl: 'M30', maxBars: 180, checkDead: false, checkH4Bias: true },
+      { key: '1h',  lbl: '1H',  maxBars: 180, checkDead: false, checkH4Bias: true },
+      { key: '4h',  lbl: '4H',  maxBars: 120, checkDead: false, checkH4Bias: false }
+    ].filter(d => tfFilter === 'all' || d.key === tfFilter);
+
+    const out = [];
+    for (const td of tfDefs) {
+      const arr = state.candles[keyOf(sym, td.key)] || [];
+      if (arr.length < 65) continue;
+      const rsi = calcRSI(arr, 14);
+      const macdObj = calcMACD(arr, 12, 26, 9);
+      const atr = calcATR(arr, 14);
+      let lastIdx = -99;
+
+      for (let i = 60; i < arr.length - 1; i++) {
+        if (i - lastIdx < 10) continue;
+        const div = detectRsiMacdDivAt(arr, rsi, macdObj, i);
+        if (!div) continue;
+        const c = arr[i];
+        // V196: Đã bỏ lọc giờ chết
+        const isLong = div.isLong;
+        if (td.checkH4Bias) {
+          const h4Bias = getH4SimpleBiasAt(c.t);
+          if ((isLong && h4Bias === 'dn') || (!isLong && h4Bias === 'up')) continue;
         }
-        // V6.5 (Tối ưu Cân bằng): Đóng lệnh cuối tuần (00:00 UTC Thứ Hai) đồng bộ với H4/M15
-        if (utcWeekKey(arr[j].t) !== utcWeekKey(c.t)) {
-          const eowP = arr[j - 1] ? arr[j - 1].c : arr[j].o;
-          const eowD = isLong ? (eowP - entry) : (entry - eowP);
-          closePrice = eowP;
-          closeTime = arr[j - 1] ? arr[j - 1].t : arr[j].t;
-          status = (hitTp1 || eowD >= 0) ? 'win' : 'loss';
-          closeReason = 'Đóng cuối tuần (00:00 UTC)';
-          break;
+        const entry = c.c;
+        const a = atr[i] || entry * 0.004;
+        const buf = Math.max(a * 0.15, entry * 0.0006);
+        const sl = isLong ? (div.swingExtreme - buf) : (div.swingExtreme + buf);
+        const slDist = Math.abs(entry - sl);
+        if (slDist <= entry * 0.0008) continue;
+        const fib = getFibRetracementTargets(sym, arr, i, isLong, entry, BOT_MIN_PROFIT_USD);
+        let status = 'open', closeTime = null, closePrice = null, closeReason = '';
+        let hitTp1 = false, hitTp2 = false, hitTp3 = false;
+        for (let j = i + 1; j < Math.min(arr.length, i + td.maxBars); j++) {
+          if (isLong) {
+            if (!hitTp1 && arr[j].l <= sl) { status = 'loss'; closePrice = sl; closeTime = arr[j].t; closeReason = 'Chạm SL'; break; }
+            if (!hitTp1 && arr[j].h >= fib.tp1) { status = 'win'; hitTp1 = true; closePrice = fib.tp1; closeTime = arr[j].t; closeReason = 'Chạm TP1 (Fib)'; }
+            if (hitTp1 && !hitTp2 && arr[j].h >= fib.tp2) hitTp2 = true;
+            if (hitTp2 && !hitTp3 && arr[j].h >= fib.tp3) { hitTp3 = true; break; }
+            if (hitTp1 && arr[j].l <= sl) break;
+          } else {
+            if (!hitTp1 && arr[j].h >= sl) { status = 'loss'; closePrice = sl; closeTime = arr[j].t; closeReason = 'Chạm SL'; break; }
+            if (!hitTp1 && arr[j].l <= fib.tp1) { status = 'win'; hitTp1 = true; closePrice = fib.tp1; closeTime = arr[j].t; closeReason = 'Chạm TP1 (Fib)'; }
+            if (hitTp1 && !hitTp2 && arr[j].l <= fib.tp2) hitTp2 = true;
+            if (hitTp2 && !hitTp3 && arr[j].l <= fib.tp3) { hitTp3 = true; break; }
+            if (hitTp1 && arr[j].h >= sl) break;
+          }
+          if (utcWeekKey(arr[j].t) !== utcWeekKey(c.t)) {
+            const eowP = arr[j - 1] ? arr[j - 1].c : arr[j].o;
+            const eowD = isLong ? (eowP - entry) : (entry - eowP);
+            closePrice = eowP;
+            closeTime = arr[j - 1] ? arr[j - 1].t : arr[j].t;
+            status = (hitTp1 || eowD >= 0) ? 'win' : 'loss';
+            closeReason = 'Đóng cuối tuần (00:00 UTC)';
+            break;
+          }
         }
+        const priceDelta = closePrice != null ? (isLong ? closePrice - entry : entry - closePrice) : null;
+        const rr1 = Math.abs(fib.tp1 - entry) / Math.max(1e-6, slDist);
+        const tagLbl = `${td.lbl} PK kép`;
+        out.push({
+          id: `mtfdiv_${td.key}_${sym}_${c.t}`,
+          sym, tf: td.key, setup: 'h1_div', atrTf: td.key, divTf: td.key,
+          side: isLong ? 'long' : 'short',
+          entry, sl, tp1: fib.tp1, tp2: fib.tp2, tp3: fib.tp3,
+          hitTp1, hitTp2, hitTp3, beMoved: false, tpReachedPct: hitTp3 ? 100 : (hitTp2 ? 67 : (hitTp1 ? 33 : 0)),
+          tpLabel: fib.tpLabel,
+          entryTrigger: `${td.lbl} · ${div.tag}`,
+          ictTag: tagLbl,
+          srcSetupLbl: tagLbl,
+          rr: rr1, rr1, rr2: Math.abs(fib.tp2 - entry) / Math.max(1e-6, slDist), rr3: Math.abs(fib.tp3 - entry) / Math.max(1e-6, slDist),
+          status, session: getSessionNameUtc7(c.t), grade: 'A+',
+          time: c.t, closeTime, closePrice, closeReason, priceDelta, source: `mtfdiv_${td.key}`
+        });
+        lastIdx = i;
       }
-      const priceDelta = closePrice != null ? (isLong ? closePrice - entry : entry - closePrice) : null;
-      const rr1 = Math.abs(fib.tp1 - entry) / Math.max(1e-6, slDist);
-      out.push({
-        id: `h1div_${sym}_${c.t}`,
-        sym, tf: '1h', setup: 'h1_div', atrTf: '1h',
-        side: isLong ? 'long' : 'short',
-        entry, sl, tp1: fib.tp1, tp2: fib.tp2, tp3: fib.tp3,
-        hitTp1, hitTp2, hitTp3, beMoved: false, tpReachedPct: hitTp3 ? 100 : (hitTp2 ? 67 : (hitTp1 ? 33 : 0)),
-        tpLabel: fib.tpLabel,
-        entryTrigger: div.tag,
-        ictTag: '1H PK kép',
-        srcSetupLbl: '1H PK kép',
-        rr: rr1, rr1, rr2: Math.abs(fib.tp2 - entry) / Math.max(1e-6, slDist), rr3: Math.abs(fib.tp3 - entry) / Math.max(1e-6, slDist),
-        status, session: getSessionNameUtc7(c.t), grade: 'A+',
-        time: c.t, closeTime, closePrice, closeReason, priceDelta, source: 'h1div'
-      });
-      lastIdx = i;
     }
     out.sort((a, b) => (b.time || 0) - (a.time || 0));
     return out.slice(0, limit);
   }
 
-  // V9.4: Tín hiệu theo FVG H1 (non-repainting)
+  function buildH1DivSignalsForSym(sym, limit = 100) {
+    return buildMtfDivSignalsForSym(sym, limit, 'all');
+  }
+
+  function renderMtfDivFilterBarHtml(sym) {
+    const cur = state.divTfFilter || 'all';
+    const allDiv = buildMtfDivSignalsForSym(sym, 200, 'all');
+    const cnt = (tf) => tf === 'all' ? allDiv.length : allDiv.filter(x => x.tf === tf).length;
+    const pill = (val, label) => `<button type="button" class="div-tf-flt-btn${cur === val ? ' active' : ''}" data-divtf="${val}" style="font-size:8.9px;padding:2px 8px;border-radius:999px;border:1px solid ${cur === val ? 'var(--gold,#d97706)' : 'var(--border)'};background:${cur === val ? 'var(--gold,#d97706)' : 'var(--bg-1,#fff)'};color:${cur === val ? '#fff' : 'var(--text-2)'};cursor:pointer;font-weight:700">${label} (${cnt(val)})</button>`;
+    return `<div style="margin:5px 0 6px;padding:6px 8px;border:1px solid var(--border);border-radius:8px;background:var(--surface-2,rgba(148,163,184,0.08));display:flex;align-items:center;gap:5px;flex-wrap:wrap;font-size:9.3px">
+      <b style="margin-right:2px">Lọc khung PK kép:</b>
+      ${pill('all', 'Tất cả 4TF')}
+      ${pill('15m', 'M15')}
+      ${pill('30m', 'M30')}
+      ${pill('1h', '1H')}
+      ${pill('4h', '4H')}
+    </div>`;
+  }
+
+    // V9.4: Tín hiệu theo FVG H1 (non-repainting)
   // 1. Có CHoCH / BOS rõ trên H1 + bật từ OB tạo FVG 100% chưa bị lấp trước nến xác nhận.
   // 2. Râu nến quay về chạm/gần mép FVG (biên <= 0.25 × ATR(14) H1) rồi đóng nến xác nhận cùng chiều.
   // 3. Chặn kèo sát cản: tìm OB đối nghịch phía trước, chỉ nhận khi RR >= 1:1.5.
@@ -10530,7 +10564,7 @@
         if (!broken && cConf <= holdUntilIdx) continue;
       }
       if (usedCTs.has(C.t)) continue;
-      if (tfKey === '15m' && typeof isDeadHourUtc7 === 'function' && isDeadHourUtc7(C.t)) continue;
+      // V196: Đã bỏ lọc giờ chết
 
       const isLong = (side === 'long');
       const aVal = atrArr[C.idx] || (C.price * 0.002);
@@ -11079,7 +11113,7 @@
     const fvg = (typeof buildFvgH1SignalsForSym === 'function' ? buildFvgH1SignalsForSym(sym, 100) : []).filter(x => x.status !== 'expired');
     const smc = (typeof buildSmcSignalsForSym === 'function' ? buildSmcSignalsForSym(sym, 100) : []).filter(x => x.status !== 'expired');
     const h4Clean = h4.filter(x => !(String(x.entryTrigger || '').includes('OTE') || String(x.ictTag || '').includes('OTE') || String(x.entryTrigger || '').includes('OB mới + MSS')));
-    const labelOf = (x) => x.srcSetupLbl || (x.setup === 'h1_div' ? '1H PK kép' : (x.setup === 'fvg_h1' ? 'FVG H1' : (x.setup === 'smc' ? 'SMC' : 'H4/M15')));
+    const labelOf = (x) => x.srcSetupLbl || (x.setup === 'h1_div' ? `${(TF_LBL[x.tf] || '1H').toUpperCase()} PK kép` : (x.setup === 'fvg_h1' ? 'FVG H1' : (x.setup === 'smc' ? 'SMC' : 'H4/M15')));
     const pool = [...h4Clean, ...h1d, ...fvg, ...smc].map(x => ({
       ...x,
       srcSetupLbl: labelOf(x),
@@ -11256,7 +11290,7 @@
     badge.textContent = closed > 0 ? `${symMeta(state.shSym).label} ${wr}% WR` : '--% WR';
 
     const tpr = calcTpRates(all);
-    const atrUseLbl = state.shSetup === 'intraday' ? 'Intraday (Gom: H4/M15 + 1H PK kép + SMC)' : (state.shSetup === 'h1_div' ? '1H PK kép RSI+MACD · Fib ≥ 0.5' : (state.shSetup === 'fvg_h1' ? 'FVG H1 (CHoCH/BOS · OB→FVG 100% chưa lấp · biên ≤ 0.25 ATR14 · chặn OB đối nghịch RR ≥ 1:1.5)' : (state.shSetup === 'smc' ? 'SMC chuẩn PDF — KHÔNG CHẶN (hiển thị toàn bộ: Thông thường · Rủi ro 50% · Thận trọng · chấm điểm 0–100%)' : (state.shSetup === 'smc_m15' ? 'SMC M15 (TV: Swing 25 · MSS 3 Close) · đóng khi xong BSL/SSL' : (state.shSetup === 'fib_ext' ? 'Fib Ext M15 + H1 + H4 (Pivot 5 · Chờ nến rejection đóng trong vùng 0.618–0.786 · SL Fib 0.79 A→B · TP 0.85 / 1.272 / 1.886)' : 'H4/M15 · ATR H4 · H1 EMA14 + RSI 50')))));
+    const atrUseLbl = state.shSetup === 'intraday' ? 'Intraday (Gom: H4/M15 + M15·M30·1H·4H PK kép + SMC)' : (state.shSetup === 'h1_div' ? 'M15 · M30 · 1H · 4H PK kép RSI+MACD · Fib ≥ 0.5' : (state.shSetup === 'fvg_h1' ? 'FVG H1 (CHoCH/BOS · OB→FVG 100% chưa lấp · biên ≤ 0.25 ATR14 · chặn OB đối nghịch RR ≥ 1:1.5)' : (state.shSetup === 'smc' ? 'SMC chuẩn PDF — KHÔNG CHẶN (hiển thị toàn bộ: Thông thường · Rủi ro 50% · Thận trọng · chấm điểm 0–100%)' : (state.shSetup === 'smc_m15' ? 'SMC M15 (TV: Swing 25 · MSS 3 Close) · đóng khi xong BSL/SSL' : (state.shSetup === 'fib_ext' ? 'Fib Ext M15 + H1 + H4 (Pivot 5 · Chờ nến rejection đóng trong vùng 0.618–0.786 · SL Fib 0.79 A→B · TP 0.85 / 1.272 / 1.886)' : 'H4/M15 · ATR H4 · H1 EMA14 + RSI 50')))));
     const _dailyPnlClosed = all
       .filter(x => (x.status === 'win' || x.status === 'loss') && utc7DayKey(x.time || 0) === _todayKey)
       .reduce((acc, x) => {
@@ -11285,7 +11319,7 @@
         <div class="tp-rate-box"><span>TP Mục tiêu (0.005)</span><b class="gold">$${BOT_TP_USD[state.shSym] || 10}</b><small>${symMeta(state.shSym).label}</small></div>
         <div class="tp-rate-box"><span>Đạt TP2 / TP3</span><b style="color:#0ea5e9">${tpr.p2}% / ${tpr.p3}%</b><small>${tpr.t2}/${tpr.t3}</small></div>
       </div>
-      <div style="font-size:9.3px;color:var(--text-3);margin-bottom:4px">Vào lệnh: <b>${state.shSetup === 'intraday' ? 'M15 / 1H' : ((state.shSetup === 'h1_div' || state.shSetup === 'fvg_h1') ? '1H' : (state.shSetup === 'fib_ext' ? 'M15 / H1 / H4 (Rejection trong vùng Fib 0.618–0.786 theo khung xác nhận)' : 'M15'))}</b> · Biên độ SL/TP theo <b>${atrUseLbl}</b></div>
+      <div style="font-size:9.3px;color:var(--text-3);margin-bottom:4px">Vào lệnh: <b>${state.shSetup === 'intraday' ? 'M15 / 1H' : (state.shSetup === 'h1_div' ? 'M15 / M30 / 1H / 4H' : (state.shSetup === 'fvg_h1' ? '1H' : (state.shSetup === 'fib_ext' ? 'M15 / H1 / H4 (Rejection trong vùng Fib 0.618–0.786 theo khung xác nhận)' : 'M15')))}</b> · Biên độ SL/TP theo <b>${atrUseLbl}</b></div>
       <div style="display:flex;flex-wrap:wrap;gap:6px;margin:4px 0 5px;padding:5px 7px;border-radius:6px;background:var(--bg-2);border:1px solid var(--border);font-size:9.3px;line-height:1.35">
         <span><b>V8.1</b></span>
         <span>Setup WR: <b class="gold">${_v81.closedSetups > 0 ? _v81.setupWr + '% (' + _v81.setupWins + '/' + _v81.closedSetups + ')' : '—'}</b></span>
@@ -11304,7 +11338,14 @@
       <div class="acc-meter"><i style="width:${wr}%;background:${wr >= 55 ? 'var(--up)' : (wr >= 45 ? 'var(--gold)' : 'var(--down)')}"></i></div>
       ${state.shSetup === 'fvg_h1' ? renderFvgH1AuditPanelHtmlV96(state.shSym) : ''}
       ${state.shSetup === 'smc' ? renderSmcPdfStatusBarHtml(state.shSym) : ''}
+      ${state.shSetup === 'h1_div' ? renderMtfDivFilterBarHtml(state.shSym) : ''}
     `;
+    $$('.div-tf-flt-btn').forEach(b => {
+      b.onclick = () => {
+        state.divTfFilter = b.dataset.divtf || 'all';
+        renderSignalHistoryCard();
+      };
+    });
     $$('.smc-fit-flt-btn').forEach(b => {
       b.onclick = () => {
         state.smcMinFitFilter = Number(b.dataset.smcfit || 60);
@@ -11363,6 +11404,7 @@
     const flt = all
       .filter(x => state.shFilter === 'all' ? true : x.status === state.shFilter)
       .filter(x => (state.shSetup === 'smc' && x.smcFitScore != null) ? x.smcFitScore >= Number(state.smcMinFitFilter ?? 0) : true)
+      .filter(x => (state.shSetup === 'h1_div' && state.divTfFilter && state.divTfFilter !== 'all') ? x.tf === state.divTfFilter : true)
       .slice()
       .sort((a, b) => {
         const ra = _ordRank(a.status), rb = _ordRank(b.status);
@@ -12321,7 +12363,7 @@
       };
       addList(typeof buildFull6MonthTradesForSym === 'function' ? buildFull6MonthTradesForSym(sId) : [], 'H4/M15');
       addList(typeof buildIntradaySignalsForSym === 'function' ? buildIntradaySignalsForSym(sId, 200) : [], 'Intraday');
-      addList(typeof buildH1DivSignalsForSym === 'function' ? buildH1DivSignalsForSym(sId, 200) : [], '1H PK kép');
+      addList(typeof buildH1DivSignalsForSym === 'function' ? buildH1DivSignalsForSym(sId, 200) : [], 'M15·M30·1H·4H PK kép');
       addList(typeof buildFvgH1SignalsForSym === 'function' ? buildFvgH1SignalsForSym(sId, 200) : [], 'FVG H1');
       addList(typeof buildSmcSignalsForSym === 'function' ? buildSmcSignalsForSym(sId, 200) : [], 'SMC');
       addList(typeof buildRecentSignalHistoryForSym === 'function' ? buildRecentSignalHistoryForSym(sId, 200, 'h4') : [], 'H4/M15');
@@ -12761,7 +12803,7 @@
         <div style="font-size:9.3px;color:var(--text-3);margin-bottom:4px">Nhấn phương pháp để xem lịch sử lệnh &amp; tổng lợi nhuận theo giá:</div>
         <div style="display:flex;flex-wrap:wrap;gap:4px">
           <button type="button" class="btn-sec" data-bmh="intraday" style="height:22px;font-size:9.5px;padding:0 7px">Intraday</button>
-          <button type="button" class="btn-sec" data-bmh="h1_div" style="height:22px;font-size:9.5px;padding:0 7px">1H PK kép</button>
+          <button type="button" class="btn-sec" data-bmh="h1_div" style="height:22px;font-size:9.5px;padding:0 7px">M15·M30·1H·4H PK kép</button>
           <button type="button" class="btn-sec" data-bmh="smc" style="height:22px;font-size:9.5px;padding:0 7px">SMC</button>
         </div>
       </div>
