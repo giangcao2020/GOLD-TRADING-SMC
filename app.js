@@ -1,6 +1,5 @@
 (() => {
   'use strict';
-  // GOLD-TRADING-SMC V11.3 — signal accuracy fixes (simulation/backtest validation required)
 
   // ==================== CONFIG & STATE ====================
   const SYMBOLS = [
@@ -7069,9 +7068,22 @@
     const stillActive = list
       .filter(x => x.status === 'pending' || x.status === 'open')
       .sort((a, b) => (b.time || 0) - (a.time || 0)); // Mới nhất trước
-    // V11.3: Do not expire an opposite-side signal solely because it is newer
-    // within 90 minutes. Opposite setups can coexist until structural invalidation
-    // (confirmed CHoCH / explicit invalidation) is available to the caller.
+    // Rule 1 (V4.3): Trong cùng khung giờ (<= 90 phút) không tồn tại cả BUY & SELL -> giữ setup MỚI NHẤT, còn lại chuyển Huỷ
+    for (let i = 0; i < stillActive.length; i++) {
+      const a = stillActive[i];
+      if (a.status !== 'pending' && a.status !== 'open') continue;
+      for (let j = i + 1; j < stillActive.length; j++) {
+        const b = stillActive[j];
+        if (b.status !== 'pending' && b.status !== 'open') continue;
+        if (a.sym !== b.sym) continue;
+        const dt = Math.abs((a.time || 0) - (b.time || 0));
+        if (dt <= 90 * 60 * 1000 && a.side !== b.side) {
+          b.status = 'expired';
+          b.cancelReason = 'Cùng khung giờ ngược hướng (giữ lệnh mới nhất)';
+          changed = true;
+        }
+      }
+    }
     // Rule 2: Nếu H1 và M15 cùng hướng (trong 4h) -> ưu tiên M15, H1 chuyển sang Huỷ ('Mục tiêu xa')
     const act2 = list.filter(x => x.status === 'pending' || x.status === 'open');
     for (const m15 of act2) {
@@ -7087,8 +7099,21 @@
         }
       }
     }
-    // V11.3: M5 opposite to M15 is a conflict marker, not an automatic cancellation.
-    // Keep both records until an explicit structure-based invalidation is confirmed.
+    // Rule 3 (V4.3): Nếu M5 và M15 ngược hướng (trong 4h) -> ưu tiên M15, M5 chuyển sang Huỷ
+    const act3 = list.filter(x => x.status === 'pending' || x.status === 'open');
+    for (const m15 of act3) {
+      if (m15.tf !== '15m') continue;
+      for (const m5 of act3) {
+        if (m5.tf !== '5m') continue;
+        if (m5.sym !== m15.sym || m5.side === m15.side) continue;
+        const dt = Math.abs((m15.time || 0) - (m5.time || 0));
+        if (dt <= 4 * 3600 * 1000 && (m5.status === 'pending' || m5.status === 'open')) {
+          m5.status = 'expired';
+          m5.cancelReason = 'Ngược hướng M15 (ưu tiên M15)';
+          changed = true;
+        }
+      }
+    }
     return { list, changed };
   }
 
@@ -8388,15 +8413,8 @@
           entryType = 'standard';
           entryTypeLbl = 'Thông thường';
           entry = isLong ? obTop : obBot;
-          // V11.3: OB touch is not automatically an Entry fill. Require the candle range
-          // to cross the exact limit price; a candle merely inside the OB is insufficient.
-          fillIdx = -1;
-          for (let j = touchIdx; j <= maxWaitIdx; j++) {
-            const b = m15[j];
-            if (b.l <= entry && b.h >= entry) { fillIdx = j; break; }
-          }
-          confirmIdx = fillIdx >= 0 ? fillIdx : touchIdx;
-          if (fillIdx < 0 && m15.length - 1 - bosIdx > 24) continue;
+          fillIdx = touchIdx;
+          confirmIdx = touchIdx;
         }
       } else {
         // Not filled yet -> if recent, show as pending limit at OB (50% if strong confluence, else near edge)
@@ -9311,7 +9329,10 @@
       const ext1886 = isLong ? (C.price + leg * 1.886) : (C.price - leg * 1.886);
       const ext2618 = isLong ? (C.price + leg * 2.618) : (C.price - leg * 2.618);
       // V6.8: Đặt SL sau điểm A (LH/HL đầu tiên) ± 0.25 ATR1H để tránh quét râu quanh C
-      const sl = isLong ? (Math.min(C.price, A.price) - buf) : (Math.max(C.price, A.price) + buf);
+      const _fib79 = B.price + (A.price - B.price) * 0.79;
+      const sl = tfKey === '15m'
+        ? (isLong ? Math.min(_fib79, C.price - buf) : Math.max(_fib79, C.price + buf))
+        : (isLong ? (Math.min(C.price, A.price) - buf) : (Math.max(C.price, A.price) + buf));
       return {
         side, pattern, isStrict,
         A: { ...A, label: A.tag || (A.kind === 'H' ? 'SH' : 'SL') },
@@ -9852,14 +9873,10 @@
           }
         }
       }
-      let sl = null;
-      let slSource = 'Sau điểm A';
-      if (bestFvg) {
-        sl = +(isLong ? (bestFvg.bot - buf) : (bestFvg.top + buf)).toFixed(dec);
-        slSource = 'Sau FVG A→B (sau C)';
-      } else {
-        sl = +(isLong ? (Math.min(C.price, A.price) - buf) : (Math.max(C.price, A.price) + buf)).toFixed(dec);
-      }
+      // V11.3: SL đặt ở Fib Retracement 0.79 khi kéo từ A về B (phía trên C cho SELL / dưới C cho BUY)
+      const fib79 = B.price + (A.price - B.price) * 0.79;
+      const sl = +(isLong ? Math.min(fib79, C.price - buf, entry - buf) : Math.max(fib79, C.price + buf, entry + buf)).toFixed(dec);
+      const slSource = 'Fib Ret 0.79 (A→B)';
 
       const slDist = Math.abs(entry - sl);
       const tp1Dist = Math.abs(tp1 - entry);
@@ -9954,28 +9971,127 @@
         closePrice, closeTime, closeReason, priceDelta,
       });
     }
-    // V11.3: A newer Fib setup is not, by itself, a reason to close an existing trade.
-    // Same-direction setups never cancel/cut one another. Opposite pending setups are
-    // cancelled only when the newer setup carries an explicit confirmed reversal marker.
-    // Open trades remain governed by their own SL/TP; structural early-cut needs a
-    // dedicated invalidation event and is deliberately not inferred from setup recency.
+    // V11.2: Đảm bảo 100% sóng M15 đang kẻ trên biểu đồ (detectH1FibExtension) LUÔN có lệnh đúng chiều (SELL/BUY) trong danh sách!
+    if (typeof detectH1FibExtension === 'function') {
+      const drawn = detectH1FibExtension(m15, 5, sym, '15m');
+      if (drawn && drawn.C) {
+        // V11.3: Chặn/đóng mọi lệnh pending hoặc open ngược chiều với chỉ báo đang kẻ trên biểu đồ
+        for (const ox of out) {
+          if (ox.side !== drawn.side && (ox.status === 'pending' || ox.status === 'open')) {
+            const oLong = ox.side === 'long';
+            const lastPxNow = Number(m15[m15.length - 1]?.c ?? drawn.C.price);
+            if (ox.status === 'pending') {
+              ox.status = 'cancelled';
+              ox.earlyCut = true;
+              ox.closeTime = drawn.C.t;
+              ox.closePrice = +lastPxNow.toFixed(dec);
+              ox.closeReason = `✂️ Huỷ: ngược chỉ báo Fib đang kẻ (${drawn.side === 'long' ? 'BUY' : 'SELL'})`;
+            } else {
+              const dPx = oLong ? (lastPxNow - ox.entry) : (ox.entry - lastPxNow);
+              ox.status = dPx >= 0 ? 'win' : 'loss';
+              ox.earlyCut = true;
+              ox.closeTime = drawn.C.t;
+              ox.closePrice = +lastPxNow.toFixed(dec);
+              ox.priceDelta = +dPx.toFixed(dec);
+              ox.closeReason = `✂️ Cắt sớm: ngược chỉ báo Fib đang kẻ (${drawn.side === 'long' ? 'BUY' : 'SELL'})`;
+            }
+          }
+        }
+      }
+      if (drawn && drawn.C && !out.some(x => x.signalTime === drawn.C.t && x.side === drawn.side)) {
+        const dLong = drawn.side === 'long';
+        const dLeg = Math.abs(drawn.B.price - drawn.A.price);
+        const dAtr = atr15[drawn.C.idx] || (drawn.C.price * 0.002);
+        const dBuf = Math.max(dAtr * 0.25, drawn.C.price * 0.0004);
+        let dEntry = +drawn.C.price.toFixed(dec);
+        let dHasOb = false;
+        for (let k = Math.min(m15.length - 1, drawn.C.idx + 1); k >= Math.max(0, drawn.C.idx - 2); k--) {
+          const b = m15[k];
+          const isOb = dLong ? (b.c < b.o) : (b.c > b.o);
+          if (isOb && (dLong ? b.o <= drawn.C.price + dAtr * 0.1 : b.o >= drawn.C.price - dAtr * 0.1)) {
+            dEntry = +b.o.toFixed(dec);
+            dHasOb = true;
+            break;
+          }
+        }
+        const dTp1 = +(dLong ? (drawn.C.price + dLeg * 0.85) : (drawn.C.price - dLeg * 0.85)).toFixed(dec);
+        const dTp2 = +(dLong ? (drawn.C.price + dLeg * 1.272) : (drawn.C.price - dLeg * 1.272)).toFixed(dec);
+        const dTp3 = +(dLong ? (drawn.C.price + dLeg * 1.886) : (drawn.C.price - dLeg * 1.886)).toFixed(dec);
+        let dFvg = null;
+        for (let k = Math.max(2, Math.min(drawn.A.idx, drawn.B.idx) + 2); k <= Math.min(m15.length - 1, Math.max(drawn.A.idx, drawn.B.idx)); k++) {
+          const b0 = m15[k - 2], b2 = m15[k];
+          if (!b0 || !b2) continue;
+          if (dLong && b2.l > b0.h && b0.h < Math.min(drawn.C.price, dEntry)) {
+            if (!dFvg || b0.h > dFvg.bot) dFvg = { bot: b0.h, top: b2.l };
+          } else if (!dLong && b2.h < b0.l && b0.l > Math.max(drawn.C.price, dEntry)) {
+            if (!dFvg || b0.l < dFvg.top) dFvg = { bot: b2.h, top: b0.l };
+          }
+        }
+        const dFib79 = drawn.B.price + (drawn.A.price - drawn.B.price) * 0.79;
+        const dSl = +(dLong ? Math.min(dFib79, drawn.C.price - dBuf, dEntry - dBuf) : Math.max(dFib79, drawn.C.price + dBuf, dEntry + dBuf)).toFixed(dec);
+        const dConf = Math.min(m15.length - 1, drawn.C.idx + 5);
+        let dFilledIdx = -1;
+        for (let j = dConf; j < m15.length; j++) {
+          if (dLong ? (m15[j].l <= dEntry) : (m15[j].h >= dEntry)) { dFilledIdx = j; break; }
+        }
+        const dRisk = Math.abs(dEntry - dSl);
+        const dRr = dRisk > 0 ? +(Math.abs(dTp1 - dEntry) / dRisk).toFixed(2) : 1.0;
+        if (dLong ? (dSl < dEntry && dEntry < dTp1) : (dSl > dEntry && dEntry > dTp1)) {
+          out.push({
+            id: `fibm15_${sym}_${drawn.C.t}`,
+            sym, tf: '15m', setup: 'fib_ext_m15', atrTf: '15m',
+            side: drawn.side, pattern: drawn.pattern,
+            status: dFilledIdx >= 0 ? 'open' : 'pending',
+            time: m15[dFilledIdx >= 0 ? dFilledIdx : dConf].t,
+            signalTime: drawn.C.t,
+            entry: dEntry, sl: dSl, tp1: dTp1, tp2: dTp2, tp3: dTp3, rr: dRr,
+            grade: (dHasOb && dFvg) ? 'A+' : 'A',
+            intradayScore: (dHasOb && dFvg) ? 90 : 84,
+            ictTag: dHasOb ? 'Fib M15 (OB)' : 'Fib Ext M15',
+            srcSetupLbl: 'Fib M15',
+            entryTrigger: `${dLong ? 'BUY · Bullish Ext' : 'SELL · Bearish Ext'} (${drawn.pattern}) · ${dHasOb ? 'Limit OB (giá mở) @ C' : 'Limit biên C'} · SL: Fib Ret 0.79 (A→B)`,
+            tpLabel: 'Ext 0.85 / 1.272 / 1.886',
+            hitTp1: false, hitTp2: false, hitTp3: false,
+            syncedFromChart: true
+          });
+        }
+      }
+    }
+
+    // V11.1: Khi có setup Fib Ext M15 mới hơn phía sau (vd: mới tạo LL chuyển sang SELL),
+    // huỷ lệnh chờ cũ và đóng/cắt sớm lệnh đang mở cũ kèm thông báo rõ ràng
     out.sort((a, b) => (a.time || 0) - (b.time || 0));
+    const barByTs = new Map(m15.map(b => [b.t, b]));
     for (let i = 0; i < out.length; i++) {
       const older = out[i];
-      if (older.status !== 'pending') continue;
+      if (older.status !== 'pending' && older.status !== 'open') continue;
       for (let j = i + 1; j < out.length; j++) {
         const newer = out[j];
-        if ((newer.time || 0) <= (older.time || 0) || newer.side === older.side) continue;
-        const evidence = `${newer.entryTrigger || ''} ${newer.pattern || ''} ${newer.closeReason || ''}`;
-        const confirmedReversal = newer.confirmedReversal === true || /CHoCH|MSS/i.test(evidence);
-        if (!confirmedReversal) continue;
-        older.status = 'cancelled';
-        older.earlyCut = true;
-        older.earlyCutById = newer.id;
-        older.closeTime = newer.time;
-        older.closePrice = newer.entry;
-        older.closeReason = `Huỷ lệnh chờ: setup ngược chiều có xác nhận đảo chiều`;
-        break;
+        if ((newer.time || 0) <= (older.time || 0)) continue;
+        const nSideLbl = newer.side === 'long' ? 'BUY' : 'SELL';
+        const oLong = older.side === 'long';
+        if (older.status === 'pending') {
+          older.status = 'cancelled';
+          older.earlyCut = true;
+          older.earlyCutById = newer.id;
+          older.closeTime = newer.time;
+          older.closePrice = newer.entry;
+          older.closeReason = `✂️ Huỷ lệnh chờ: có setup mới ${nSideLbl} phía sau`;
+          break;
+        }
+        if (older.status === 'open') {
+          const cutBar = barByTs.get(newer.time);
+          const cutPx = cutBar ? Number(cutBar.c) : Number(newer.entry);
+          const delta = oLong ? (cutPx - older.entry) : (older.entry - cutPx);
+          older.status = delta >= 0 ? 'win' : 'loss';
+          older.earlyCut = true;
+          older.earlyCutById = newer.id;
+          older.closeTime = newer.time;
+          older.closePrice = +cutPx.toFixed(dec);
+          older.priceDelta = +delta.toFixed(dec);
+          older.closeReason = `✂️ Cắt sớm: có setup mới ${nSideLbl} phía sau`;
+          break;
+        }
       }
     }
     return out.sort((a, b) => (b.time || 0) - (a.time || 0)).slice(0, limit);
@@ -10384,7 +10500,7 @@
         <span>AvgR: <b class="${_v81.avgR >= 0 ? 'up' : 'down'}">${_v81.avgR >= 0 ? '+' : ''}${_v81.avgR}R</b> · DD: <b class="down">-${_v81.maxDrawdownR}R</b></span>
       </div>
       <div style="display:flex;flex-wrap:wrap;gap:6px;margin:0 0 5px;padding:4px 7px;border-radius:6px;background:var(--bg-2);border:1px dashed var(--border);font-size:9px;color:var(--text-2);line-height:1.35">
-        <span><b>Kiểm toán V11.1</b></span>
+        <span><b>Kiểm toán V11.3</b></span>
         <button type="button" id="btnExportAuditJson" style="margin-left:auto;font-size:8.8px;padding:1px 6px;border-radius:4px;border:1px solid var(--border);background:var(--bg-1);color:var(--text-1);cursor:pointer">Xuất JSON kiểm toán</button>
         <span>Gốc: <b>${_audit.totalRaw}</b> · Hợp lệ: <b class="up">${_audit.validCount}</b> · Trùng: <b>${_audit.duplicateCount}</b></span>
         <span>Lỗi TS: <b class="${(_audit.missingClosedAt + _audit.unexpectedClosedAt) > 0 ? 'down' : 'up'}">${_audit.missingClosedAt + _audit.unexpectedClosedAt}</b> · Cũ&gt;24h: <b>${_audit.staleCount}</b></span>
