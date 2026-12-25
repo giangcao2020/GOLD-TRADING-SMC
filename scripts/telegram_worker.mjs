@@ -712,15 +712,18 @@ function _detectPivotsTw(arr, len = 5, atrMult = 1.0) {
   const L = Math.max(2, Math.min(20, (len || 5) | 0));
   const atrArr = _calcAtrTw(arr, 14);
   const raw = [];
+  const _bHi = (b) => Math.max(Number(b.o), Number(b.c));
+  const _bLo = (b) => Math.min(Number(b.o), Number(b.c));
   for (let i = L; i < arr.length - L; i++) {
+    const cH = _bHi(arr[i]), cL = _bLo(arr[i]);
     let isH = true, isL = true;
     for (let j = i - L; j <= i + L; j++) {
       if (j === i) continue;
-      if (arr[j].h >= arr[i].h) isH = false;
-      if (arr[j].l <= arr[i].l) isL = false;
+      if (_bHi(arr[j]) >= cH) isH = false;
+      if (_bLo(arr[j]) <= cL) isL = false;
     }
-    if (isH) raw.push({ idx: i, price: arr[i].h, kind: 'H', t: arr[i].t });
-    if (isL) raw.push({ idx: i, price: arr[i].l, kind: 'L', t: arr[i].t });
+    if (isH) raw.push({ idx: i, price: arr[i].h, bodyPrice: cH, kind: 'H', t: arr[i].t });
+    if (isL) raw.push({ idx: i, price: arr[i].l, bodyPrice: cL, kind: 'L', t: arr[i].t });
   }
   raw.sort((a, b) => a.idx - b.idx);
 
