@@ -86,7 +86,8 @@
   "tp3Sent": {},
   "pendingMsgIds": {
     "xaufib_XAUUSD_1798016400000": 180,
-    "fibm15_XAUUSD_1798124400000": 324
+    "fibm15_XAUUSD_1798124400000": 324,
+    "xaufib_XAUUSD_1798156800000": 387
   },
   "activatedSent": {
     "xaufib_XAUUSD_1798016400000": 1798046576910
@@ -101,5 +102,5 @@
     "fibm15_XAUUSD_1798124400000": 1798144678744
   },
   "slSent": {},
-  "lastReportAt": 1798174379210
+  "lastReportAt": 1798175295177
 }
