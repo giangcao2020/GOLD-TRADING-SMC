@@ -1351,12 +1351,21 @@ function analyzeXauFibExtM15(symLabel, m15, h1 = [], dec = 2) {
 
     let filledIdx = -1;
     let cancelReason = '';
-    const scanEnd = Math.min(m15.length, confIdx + 32);
-    for (let j = confIdx; j < scanEnd; j++) {
+    let filledThenSlSameBar = false;
+    const scanStart = Math.min(m15.length, confIdx + 1);
+    const scanEnd = Math.min(m15.length, scanStart + 32);
+    for (let j = scanStart; j < scanEnd; j++) {
       const b = m15[j];
-      if ((isLong && b.l <= sl) || (!isLong && b.h >= sl)) { cancelReason = `Phá SL ${sl} trước khi khớp`; break; }
-      if ((isLong && b.h >= tp1) || (!isLong && b.l <= tp1)) { cancelReason = `Chạm TP1 ${tp1} trước khi khớp`; break; }
-      if (b.l <= oteHi && b.h >= oteLo) { filledIdx = j; break; }
+      const hitEntry = (b.l <= oteHi && b.h >= oteLo);
+      const hitSlBar = (isLong && b.l <= sl) || (!isLong && b.h >= sl);
+      const hitTp1Bar = (isLong && b.h >= tp1) || (!isLong && b.l <= tp1);
+      if (hitEntry) {
+        filledIdx = j;
+        if (hitSlBar) filledThenSlSameBar = true;
+        break;
+      }
+      if (hitSlBar) { cancelReason = `Phá SL ${sl} trước khi khớp`; break; }
+      if (hitTp1Bar) { cancelReason = `Chạm TP1 ${tp1} trước khi khớp`; break; }
     }
     const id = `fibm15_${symLabel}_${C.t}`;
     usedCTs.add(C.t);
@@ -1380,25 +1389,33 @@ function analyzeXauFibExtM15(symLabel, m15, h1 = [], dec = 2) {
       }
       continue;
     }
-    let status = 'open', hitTp1 = false, hitTp2 = false, hitTp3 = false;
+    let status = 'open', hitTp1 = false, hitTp2 = false, hitTp3 = false, slHitAfterTp1 = false;
     let closePrice = null, closeTime = null, closeReason = '';
-    for (let j = filledIdx + 1; j < m15.length; j++) {
-      const b = m15[j];
-      if (!hitTp1 && ((isLong && b.l <= sl) || (!isLong && b.h >= sl))) {
-        status = 'loss'; closePrice = sl; closeTime = b.t; closeReason = 'Chạm SL'; break;
-      }
-      if (isLong ? b.h >= tp1 : b.l <= tp1) hitTp1 = true;
-      if (isLong ? b.h >= tp2 : b.l <= tp2) hitTp2 = true;
-      if (isLong ? b.h >= tp3 : b.l <= tp3) hitTp3 = true;
-      if (hitTp1 && status === 'open') {
-        status = 'win'; closePrice = tp1; closeTime = b.t; closeReason = 'Chạm TP1 (Ext 0.85)';
+    if (filledThenSlSameBar) {
+      status = 'loss'; closePrice = sl; closeTime = m15[filledIdx].t; closeReason = 'AMBIGUOUS_BAR (chạm Entry rồi SL cùng nến)';
+    } else {
+      for (let j = filledIdx + 1; j < m15.length; j++) {
+        const b = m15[j];
+        const hitSlBar = (isLong && b.l <= sl) || (!isLong && b.h >= sl);
+        if (!hitTp1 && hitSlBar) {
+          status = 'loss'; closePrice = sl; closeTime = b.t; closeReason = 'Chạm SL'; break;
+        }
+        if (hitTp1 && hitSlBar) slHitAfterTp1 = true;
+        if (isLong ? b.h >= tp1 : b.l <= tp1) hitTp1 = true;
+        if (isLong ? b.h >= tp2 : b.l <= tp2) hitTp2 = true;
+        if (isLong ? b.h >= tp3 : b.l <= tp3) hitTp3 = true;
+        if (hitTp1 && status === 'open') {
+          status = 'win'; closePrice = tp1; closeTime = b.t; closeReason = 'Chạm TP1 (Ext 0.85)';
+        }
       }
     }
+    const slDist = Math.abs(entry - sl);
     const priceDelta = closePrice != null ? +((isLong ? closePrice - entry : entry - closePrice)).toFixed(dec) : null;
+    const realizedR = status === 'loss' ? -1.05 : (status === 'win' && slDist > 0 ? +(Math.abs(tp1 - entry) / slDist - 0.05).toFixed(2) : null);
     out.push({
       id, sym: symLabel, setupTag: hasOb ? 'Fib Ext M15 (OB)' : 'Fib Ext M15', side, status,
       time: m15[filledIdx].t, entry, sl, tp1, tp2, tp3,
-      hitTp1, hitTp2, hitTp3, closePrice, closeTime, closeReason, priceDelta
+      hitTp1, hitTp2, hitTp3, slHitAfterTp1, closePrice, closeTime, closeReason, priceDelta, realizedR
     });
   }
   // V11.1: Huỷ lệnh chờ / cắt sớm lệnh mở cũ khi có setup Fib Ext M15 mới hơn phía sau
@@ -1410,6 +1427,7 @@ function analyzeXauFibExtM15(symLabel, m15, h1 = [], dec = 2) {
     for (let j = i + 1; j < out.length; j++) {
       const newer = out[j];
       if ((newer.time || 0) <= (older.time || 0)) continue;
+      if (newer.side === older.side) continue;
       const nSideLbl = newer.side === 'long' ? 'BUY' : 'SELL';
       if (older.status === 'pending') {
         older.status = 'cancelled';
