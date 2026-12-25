@@ -1274,10 +1274,26 @@ function analyzeXauFibExtM15(symLabel, m15, h1 = [], dec = 2) {
   const out = [];
   const usedCTs = new Set();
   let holdUntilIdx = -1, lockCIdx = -1, lockSl = null, lockSide = null;
-  for (let cPos = 2; cPos < confirmedPivs.length; cPos++) {
-    const pick = _pick3Tw(confirmedPivs, cPos);
-    if (!pick) continue;
-    const { side, A, B, C } = pick;
+  for (let cPos = 1; cPos < confirmedPivs.length; cPos++) {
+    let side = null, A = null, B = null, C = null;
+    const pCur = confirmedPivs[cPos];
+    if (pCur.tag === 'HH' && cPos >= 1) {
+      let aLL = null;
+      for (let q = cPos - 1; q >= Math.max(0, cPos - 4); q--) {
+        if (confirmedPivs[q].tag === 'LL' && confirmedPivs[q].price < pCur.price) { aLL = confirmedPivs[q]; break; }
+      }
+      if (aLL) { side = 'long'; A = aLL; B = pCur; C = pCur; }
+    }
+    if (!A && pCur.tag === 'LL' && cPos >= 3) {
+      let lhIdx = -1, hlIdx = -1, hhIdx = -1;
+      for (let q = cPos - 1; q >= Math.max(0, cPos - 6); q--) {
+        if (lhIdx < 0 && confirmedPivs[q].tag === 'LH') { lhIdx = q; continue; }
+        if (lhIdx >= 0 && hlIdx < 0 && confirmedPivs[q].tag === 'HL') { hlIdx = q; continue; }
+        if (hlIdx >= 0 && confirmedPivs[q].tag === 'HH') { hhIdx = q; break; }
+      }
+      if (hhIdx >= 0 && confirmedPivs[hhIdx].price > pCur.price) { side = 'short'; A = confirmedPivs[hhIdx]; B = pCur; C = pCur; }
+    }
+    if (!A || !B || !C) continue;
     const cConf = C.idx + swingLen;
     if (cConf >= m15.length) continue;
     if (holdUntilIdx >= 0 && lockSl != null) {
@@ -1316,35 +1332,17 @@ function analyzeXauFibExtM15(symLabel, m15, h1 = [], dec = 2) {
     const buf = Math.max(aVal * 0.25, C.price * 0.0004);
     // Entry Limit tại biên điểm C (nếu quanh C có OB thì lấy giá mở cửa OB)
     // V11.4: Lệnh chờ Limit tại 0.705 (đo sóng B->C), cho phép khớp trong vùng 0.618-0.705
-    const bcLeg = C.price - B.price;
-    const z618 = B.price + bcLeg * 0.618;
-    const z705 = B.price + bcLeg * 0.705;
+    // V11.7: BUY kéo A(LL)->B(HH), SELL (HH->HL->LH->LL) kéo B(LL)->A(HH), Entry 0.705, SL sau A
+    const abLeg = A.price - B.price;
+    const z618 = B.price + abLeg * 0.618;
+    const z705 = B.price + abLeg * 0.705;
     const oteLo = Math.min(z618, z705), oteHi = Math.max(z618, z705);
     const entry = +z705.toFixed(dec);
     const hasOb = false;
-
-    // TP1 / TP2 / TP3: Ext 0.85 / 1.272 / 1.886
-    const tp1 = +(isLong ? (C.price + leg * 0.85) : (C.price - leg * 0.85)).toFixed(dec);
-    const tp2 = +(isLong ? (C.price + leg * 1.272) : (C.price - leg * 1.272)).toFixed(dec);
-    const tp3 = +(isLong ? (C.price + leg * 1.886) : (C.price - leg * 1.886)).toFixed(dec);
-
-    // SL: đặt sau FVG của sóng A->B nằm sau sóng C (fallback: sau A/C)
-    const abLo = Math.max(2, Math.min(A.idx, B.idx) + 2);
-    const abHi = Math.min(m15.length - 1, Math.max(A.idx, B.idx));
-    let bestFvg = null;
-    for (let k = abLo; k <= abHi; k++) {
-      const b0 = m15[k - 2], b2 = m15[k];
-      if (!b0 || !b2) continue;
-      if (isLong && b2.l > b0.h && b0.h < Math.min(C.price, entry)) {
-        if (!bestFvg || b0.h > bestFvg.bot) bestFvg = { bot: b0.h, top: b2.l };
-      } else if (!isLong && b2.h < b0.l && b0.l > Math.max(C.price, entry)) {
-        if (!bestFvg || b0.l < bestFvg.top) bestFvg = { bot: b2.h, top: b0.l };
-      }
-    }
-    // V11.3: SL đặt ở Fib Retracement 0.79 khi kéo từ A về B
-    const fib79 = B.price + (A.price - B.price) * 0.79;
-    const sl = +(isLong ? Math.min(fib79, C.price - buf, entry - buf) : Math.max(fib79, C.price + buf, entry + buf)).toFixed(dec);
-    if (Math.abs(B.price - C.price) / leg >= 0.78) continue;
+    const tp1 = +(isLong ? (entry + leg * 0.85) : (entry - leg * 0.85)).toFixed(dec);
+    const tp2 = +(isLong ? (entry + leg * 1.272) : (entry - leg * 1.272)).toFixed(dec);
+    const tp3 = +(isLong ? (entry + leg * 1.886) : (entry - leg * 1.886)).toFixed(dec);
+    const sl = +(isLong ? (A.price - buf) : (A.price + buf)).toFixed(dec);
     if (Math.abs(entry - sl) < aVal * 0.8) continue;
     if ((isLong && !(sl < entry && entry < tp1)) || (!isLong && !(sl > entry && entry > tp1))) continue;
 
