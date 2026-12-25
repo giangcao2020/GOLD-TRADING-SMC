@@ -1580,6 +1580,125 @@ function _detectLatestChochTw(arr, swingLen = 5) {
   return null;
 }
 
+
+// =========================================================================
+// V12.6 WORKER SYNC: Canonical Dedup + Fib Ext Live (M15 · H1 · H4)
+// =========================================================================
+function _canonicalIdTw(s) {
+  const setupId = String(s.setupTag || s.setup || 'unknown').toLowerCase().replace(/\s+/g, '_');
+  const side = s.side === 'short' ? 'short' : 'long';
+  const entryBucket = Math.round((Number(s.entry) || 0) * 100);
+  const tBucket = Math.floor((Number(s.time) || 0) / 900000);
+  return s.id ? `XAUUSD::${setupId}::${s.id}` : `XAUUSD::${setupId}::${side}::${tBucket}::${entryBucket}`;
+}
+
+function dedupCanonicalTw(list) {
+  const rank = { win: 5, loss: 5, open: 4, pending: 3, cancelled: 2, expired: 1 };
+  const map = new Map();
+  let duplicates = 0;
+  for (const s of (Array.isArray(list) ? list : [])) {
+    if (!s) continue;
+    const key = _canonicalIdTw(s);
+    const prev = map.get(key);
+    if (prev) {
+      duplicates++;
+      if ((rank[s.status] || 0) > (rank[prev.status] || 0)) {
+        map.set(key, { ...s, canonicalTradeId: key });
+      }
+      continue;
+    }
+    map.set(key, { ...s, canonicalTradeId: key });
+  }
+  return {
+    list: Array.from(map.values()).sort((a, b) => (b.time || 0) - (a.time || 0)),
+    duplicates
+  };
+}
+
+function _evalFibExtLiveFrameTw(bars, tfLabel, curPrice, dec = 2) {
+  if (!Array.isArray(bars) || bars.length < 30) {
+    return { label: tfLabel, ext: null, status: 'expired', statusLbl: 'HẾT SÓNG' };
+  }
+  const pivs = _detectPivotsTw(bars, 5, 1.0);
+  if (!pivs || pivs.length < 3) {
+    return { label: tfLabel, ext: null, status: 'expired', statusLbl: 'HẾT SÓNG' };
+  }
+  const last = pivs.length - 1;
+  const pick = _pick3Tw(pivs, last);
+  if (!pick) {
+    return { label: tfLabel, ext: null, status: 'expired', statusLbl: 'HẾT SÓNG' };
+  }
+  const { A, B, C } = pick;
+  const isLong = B.price > A.price && C.price > A.price && C.price < B.price;
+  const isShort = B.price < A.price && C.price < A.price && C.price > B.price;
+  if (!isLong && !isShort) {
+    return { label: tfLabel, ext: null, status: 'expired', statusLbl: 'HẾT SÓNG' };
+  }
+  const wave = Math.abs(B.price - A.price);
+  if (wave <= 0) return { label: tfLabel, ext: null, status: 'expired', statusLbl: 'HẾT SÓNG' };
+  const dir = isLong ? 1 : -1;
+  const sl = +(isLong ? A.price : A.price).toFixed(dec);
+  const ext085 = +(C.price + dir * wave * 0.85).toFixed(dec);
+  const ext1272 = +(C.price + dir * wave * 1.272).toFixed(dec);
+  const ext1886 = +(C.price + dir * wave * 1.886).toFixed(dec);
+  const ext = {
+    side: isLong ? 'long' : 'short',
+    A: { price: +A.price.toFixed(dec), label: isLong ? 'L' : 'H' },
+    B: { price: +B.price.toFixed(dec), label: isLong ? 'H' : 'L' },
+    C: { price: +C.price.toFixed(dec), label: isLong ? 'HL' : 'LH' },
+    sl, ext085, ext1272, ext1886
+  };
+  const px = Number.isFinite(curPrice) ? curPrice : bars[bars.length - 1]?.c;
+  const slHit = Number.isFinite(px) && (isLong ? px <= sl : px >= sl);
+  const overExt = Number.isFinite(px) && (isLong ? px >= ext1886 : px <= ext1886);
+  const before085 = Number.isFinite(px) && (isLong ? px < ext085 : px > ext085);
+  if (slHit) return { label: tfLabel, ext, status: 'expired', statusLbl: 'HẾT SÓNG' };
+  if (overExt) return { label: tfLabel, ext, status: 'overext', statusLbl: 'QUÁ EXT' };
+  if (before085) return { label: tfLabel, ext, status: 'ready', statusLbl: 'VÀO ĐƯỢC' };
+  return { label: tfLabel, ext, status: 'wait', statusLbl: 'CHỜ / ĐANG CHẠY' };
+}
+
+function buildFibExtLiveWorkerText(m15, h1, h4, curPrice, dec = 2) {
+  const rows = [
+    _evalFibExtLiveFrameTw(h4, 'H4', curPrice, dec),
+    _evalFibExtLiveFrameTw(h1, 'H1', curPrice, dec),
+    _evalFibExtLiveFrameTw(m15, 'M15', curPrice, dec),
+  ];
+  const validRows = rows.filter(r => r.status !== 'expired');
+  const longs = validRows.filter(r => r.ext && r.ext.side === 'long').length;
+  const shorts = validRows.filter(r => r.ext && r.ext.side === 'short').length;
+  const overCnt = validRows.filter(r => r.status === 'overext').length;
+
+  let banner = 'ĐANG QUAN SÁT — Chưa có khung nào còn sóng Fib Ext hiệu lực.';
+  if (validRows.length === 3 && (longs === 3 || shorts === 3)) {
+    banner = `ĐỒNG THUẬN 3/3 ${longs === 3 ? '▲ BUY' : '▼ SELL'}`;
+  } else if (validRows.length > 0 && overCnt === validRows.length) {
+    banner = 'QUÁ BIÊN ĐỘ — Đã vượt 1.886, ưu tiên quan sát.';
+  } else if (longs > 0 && shorts > 0) {
+    banner = `NGƯỢC PHA (${longs}▲ / ${shorts}▼)`;
+  } else if (validRows.length >= 2) {
+    banner = `ĐỒNG THUẬN ${validRows.length}/3 ${longs > 0 ? '▲ BUY' : '▼ SELL'}`;
+  } else if (validRows.length === 1) {
+    banner = `ĐỘC LẬP (${validRows[0].label})`;
+  }
+
+  const lines = [
+    `<b>📐 Fib Ext Trực Tiếp (M15 · H1 · H4)</b>`,
+    `Giá: <code>${Number.isFinite(curPrice) ? Number(curPrice).toFixed(dec) : '—'}</code> · <b>${banner}</b>`
+  ];
+  for (const r of rows) {
+    if (!r.ext) {
+      lines.push(`• <b>${r.label}</b>: — (${r.statusLbl})`);
+      continue;
+    }
+    const d = r.ext.side === 'long' ? '🟢 BUY' : '🔴 SELL';
+    const pat = `${r.ext.A.label}→${r.ext.B.label}→${r.ext.C.label}`;
+    lines.push(`• <b>${r.label}</b> [${r.statusLbl}] ${d} (${pat})`);
+    lines.push(`  C:<code>${r.ext.C.price}</code> SL:<code>${r.ext.sl}</code> | 0.85:<code>${r.ext.ext085}</code> · 1.272:<code>${r.ext.ext1272}</code> · 1.886:<code>${r.ext.ext1886}</code>`);
+  }
+  return lines.join('\n');
+}
+
 async function main() {
   const st = loadState();
   const now = Date.now();
@@ -1602,7 +1721,8 @@ async function main() {
   });
   const fibXau = gold.h1 ? analyzeXauFibExt('XAUUSD', gold.m15, gold.h1, 2, gold.h4 || []) : [];
   const fibM15Xau = gold.m15 ? analyzeXauFibExtM15('XAUUSD', gold.m15, gold.h1 || [], 2) : [];
-  const allSignals = [...h4Clean, ...h1d, ...fibXau, ...fibM15Xau].sort((a, b) => (b.time || 0) - (a.time || 0));
+  const _dedupResTw = dedupCanonicalTw([...h4Clean, ...h1d, ...fibXau, ...fibM15Xau]);
+  const allSignals = _dedupResTw.list;
 
   const sideLbl = (s) => s === 'long' ? '🟢 BUY' : '🔴 SELL';
   const tagLbl = (t) => t === 'H4/M15' ? '🔴 <b>H4/M15</b>' : `<b>${t}</b>`;
@@ -1839,20 +1959,33 @@ async function main() {
   const dueReport = (now - (st.lastReportAt || 0)) >= (REPORT_INTERVAL_MS - 60 * 1000);
 
   if (isManual || hasNewClosed || dueReport) {
-    const wins = closedToday.filter(s => s.status === 'win').length;
-    const losses = closedToday.filter(s => s.status === 'loss').length;
-    const totalClosed = wins + losses;
-    const totalToday = totalClosed + allSignals.filter(s => s.status === 'open' && vnDayKey(s.time) === todayKey).length;
-    const wr = totalClosed ? Math.round((wins / totalClosed) * 100) : 0;
-
-    const sumLines = [
-      `<b>📊 TỔNG KẾT XAUUSD · ${fmtVn(now)}</b> <i>(Twelve Data)</i>`,
-      `Giá hiện tại: <code>${lastPx != null ? lastPx.toFixed(2) : '—'}</code>`,
-      _buildStructuralSwingWorkerLine(gold.h1, gold.h4, lastPx),
-      `Tổng lệnh trong ngày: <b>${totalToday}</b> (Đã đóng: ${totalClosed} · Đang mở: ${allSignals.filter(s => s.status === 'open').length})`,
-      `Win/Loss: <b>${wins}W / ${losses}L (${wr}%)</b>`
-    ].filter(Boolean);
-    const mid = await sendTelegram(sumLines.join('\n'));
+    const openNow = allSignals.filter(s => s.status === 'open');
+    const pendingNow = allSignals.filter(s => s.status === 'pending');
+    let reportText = '';
+    if (!openNow.length && !pendingNow.length && !hasNewClosed) {
+      // V12.6: Khi không có lệnh -> chỉ gửi 📐 Fib Ext Trực Tiếp (M15 · H1 · H4)
+      reportText = [
+        buildFibExtLiveWorkerText(gold.m15, gold.h1, gold.h4, lastPx, 2),
+        `<i>🕒 ${fmtVn(now)} UTC+7 · XAUUSD V12.6</i>`
+      ].join('\n');
+    } else {
+      const wins = closedToday.filter(s => s.status === 'win').length;
+      const losses = closedToday.filter(s => s.status === 'loss').length;
+      const totalClosed = wins + losses;
+      const totalToday = totalClosed + openNow.filter(s => vnDayKey(s.time) === todayKey).length;
+      const wr = totalClosed ? Math.round((wins / totalClosed) * 100) : 0;
+      const sumLines = [
+        `<b>📊 TỔNG KẾT XAUUSD V12.6 · ${fmtVn(now)}</b> <i>(Twelve Data)</i>`,
+        `Giá hiện tại: <code>${lastPx != null ? lastPx.toFixed(2) : '—'}</code>`,
+        _buildStructuralSwingWorkerLine(gold.h1, gold.h4, lastPx),
+        `Tổng lệnh trong ngày: <b>${totalToday}</b> (Đã đóng: ${totalClosed} · Đang mở: ${openNow.length} · Chờ: ${pendingNow.length})`,
+        `Win/Loss: <b>${wins}W / ${losses}L (${wr}%)</b>`,
+        '',
+        buildFibExtLiveWorkerText(gold.m15, gold.h1, gold.h4, lastPx, 2)
+      ].filter(Boolean);
+      reportText = sumLines.join('\n');
+    }
+    const mid = await sendTelegram(reportText);
     if (mid) {
       for (const c of closedToday) st.closedSent[c.id] = now;
       st.lastReportAt = now;
