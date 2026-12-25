@@ -1,0 +1,2208 @@
+<!DOCTYPE html>
+<html lang="vi" data-theme="light">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+<title>XAUPRO — Phân Tích &amp; Nhật Ký 18 Mô Hình Giá (XAU &amp; BTC)</title>
+<style>
+  :root {
+    --bg: #f6f7f9;
+    --card: #ffffff;
+    --card-2: #f9fafb;
+    --border: #e5e7eb;
+    --text: #111827;
+    --text-2: #4b5563;
+    --text-3: #6b7280;
+    --gold: #b48a1e;
+    --gold-dark: #8c6912;
+    --gold-soft: #fef6df;
+    --green: #059669;
+    --green-soft: #ecfdf5;
+    --red: #dc2626;
+    --red-soft: #fef2f2;
+    --amber: #d97706;
+    --amber-soft: #fffbeb;
+    --blue: #2563eb;
+    --blue-soft: #eff6ff;
+    --purple: #7c3aed;
+    --purple-soft: #f5f3ff;
+    --radius: 10px;
+    --shadow: 0 1px 3px rgba(15, 23, 42, 0.06), 0 1px 2px rgba(15, 23, 42, 0.04);
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body {
+    margin: 0; padding: 0;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    background: var(--bg); color: var(--text); font-size: 13.5px; line-height: 1.45;
+  }
+  button, select, input, textarea { font-family: inherit; }
+
+  /* TOPBAR */
+  .topbar {
+    position: sticky; top: 0; z-index: 40;
+    background: #fff; border-bottom: 1px solid var(--border);
+    padding: 8px 12px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+    box-shadow: 0 1px 4px rgba(0,0,0,0.03);
+  }
+  .brand { display: flex; align-items: center; gap: 7px; font-weight: 800; font-size: 14px; letter-spacing: -0.02em; }
+  .brand-badge {
+    width: 28px; height: 28px; border-radius: 7px;
+    background: linear-gradient(135deg, #d4a62a, #9c720d); color: #fff;
+    display: flex; align-items: center; justify-content: center; font-size: 11px; font-weight: 900;
+  }
+  .ver-pill {
+    font-size: 10px; font-weight: 700; color: var(--gold-dark);
+    background: var(--gold-soft); padding: 2px 6px; border-radius: 4px; border: 1px solid #f0dca0;
+  }
+  .spacer { flex: 1; }
+  .tb-btn {
+    border: 1px solid var(--border); background: #fff; color: var(--text);
+    padding: 5px 10px; border-radius: 7px; font-size: 12px; font-weight: 600;
+    cursor: pointer; display: inline-flex; align-items: center; gap: 5px;
+    transition: all .15s; text-decoration: none;
+  }
+  .tb-btn:hover { background: var(--card-2); }
+  .tb-btn.primary { background: var(--gold); color: #fff; border-color: var(--gold); }
+  .tb-btn.primary:hover { background: var(--gold-dark); }
+  .tb-btn.active { background: var(--gold-soft); color: var(--gold-dark); border-color: #e5c66b; }
+  .tb-btn:disabled { opacity: 0.55; cursor: not-allowed; }
+
+  /* MAIN LAYOUT */
+  .wrap { max-width: 1320px; margin: 0 auto; padding: 12px; }
+
+  /* FILTER STRIP */
+  .filter-bar {
+    background: var(--card); border: 1px solid var(--border); border-radius: var(--radius);
+    padding: 10px 12px; display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
+    box-shadow: var(--shadow); margin-bottom: 12px;
+  }
+  .seg { display: inline-flex; background: #f1f5f9; border-radius: 8px; padding: 2px; gap: 2px; flex-wrap: wrap; }
+  .seg button {
+    border: none; background: transparent; color: var(--text-2);
+    padding: 5px 10px; border-radius: 6px; font-size: 12px; font-weight: 600; cursor: pointer;
+    transition: all .15s; white-space: nowrap;
+  }
+  .seg button.active { background: #fff; color: var(--text); box-shadow: 0 1px 2px rgba(0,0,0,0.08); }
+  .status-line {
+    font-size: 11.5px; color: var(--text-3); display: flex; align-items: center; gap: 6px; margin-left: auto;
+  }
+  .dot-live { width: 8px; height: 8px; border-radius: 50%; background: var(--green); display: inline-block; }
+  .dot-live.busy { background: var(--amber); animation: pulse 1s infinite; }
+  .dot-live.err { background: var(--red); }
+  @keyframes pulse { 0%,100%{opacity:1} 50%{opacity:.35} }
+
+  /* SUB TABS */
+  .tabs {
+    display: flex; gap: 6px; margin-bottom: 12px; border-bottom: 1px solid var(--border);
+    padding-bottom: 8px; overflow-x: auto;
+  }
+  .tab-btn {
+    border: 1px solid var(--border); background: var(--card); color: var(--text-2);
+    padding: 7px 14px; border-radius: 8px; font-size: 12.5px; font-weight: 700;
+    cursor: pointer; white-space: nowrap; display: inline-flex; align-items: center; gap: 6px;
+  }
+  .tab-btn.active {
+    background: #0f172a; color: #fff; border-color: #0f172a;
+  }
+  .tab-count {
+    font-size: 10.5px; font-weight: 700; padding: 1px 6px; border-radius: 10px;
+    background: rgba(15,23,42,0.08); color: inherit;
+  }
+  .tab-btn.active .tab-count { background: rgba(255,255,255,0.2); }
+
+  /* KPI ROW */
+  .kpi-row {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+    gap: 10px; margin-bottom: 12px;
+  }
+  .kpi {
+    background: var(--card); border: 1px solid var(--border); border-radius: var(--radius);
+    padding: 10px 12px; box-shadow: var(--shadow); border-top: 3px solid #cbd5e1;
+  }
+  .kpi.gold { border-top-color: var(--gold); }
+  .kpi.green { border-top-color: var(--green); }
+  .kpi.red { border-top-color: var(--red); }
+  .kpi.blue { border-top-color: var(--blue); }
+  .kpi-lbl { font-size: 10.5px; text-transform: uppercase; letter-spacing: .04em; color: var(--text-3); font-weight: 700; }
+  .kpi-val { font-size: 20px; font-weight: 800; margin-top: 2px; letter-spacing: -0.02em; }
+  .kpi-sub { font-size: 11px; color: var(--text-3); margin-top: 1px; }
+
+  /* LIVE GRID */
+  .live-grid {
+    display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); gap: 12px; align-items: start;
+  }
+  @media (max-width: 960px) { .live-grid { grid-template-columns: 1fr; } }
+
+  .card {
+    background: var(--card); border: 1px solid var(--border); border-radius: var(--radius);
+    box-shadow: var(--shadow); overflow: hidden;
+  }
+  .card-hd {
+    padding: 10px 12px; border-bottom: 1px solid var(--border);
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    background: var(--card-2);
+  }
+  .card-title { font-weight: 700; font-size: 13px; display: flex; align-items: center; gap: 6px; }
+  .card-bd { padding: 12px; }
+
+
+  @media (min-width: 961px) {
+    .chart-sticky { position: sticky; top: 62px; }
+  }
+  .bias-card { cursor: pointer; transition: transform .12s, box-shadow .12s; }
+  .bias-card:hover { box-shadow: 0 4px 12px rgba(15,23,42,0.09); transform: translateY(-1px); }
+  #previewModal .modal { max-width: 820px; }
+  #previewCanvas { display: block; width: 100%; height: 340px; }
+
+  /* CANVAS */
+  .chart-wrap {
+    background: #0f172a; border-radius: 8px; overflow: hidden; position: relative;
+    border: 1px solid #1e293b;
+  }
+  #patternCanvas { display: block; width: 100%; height: 340px; }
+  .chart-meta {
+    display: flex; flex-wrap: wrap; gap: 8px 14px; font-size: 11.5px;
+    color: var(--text-2); padding: 8px 2px 0 2px;
+  }
+  .chart-meta b { color: var(--text); }
+
+  /* PATTERN CARDS */
+  .pat-list { display: flex; flex-direction: column; gap: 8px; max-height: 520px; overflow-y: auto; padding-right: 2px; }
+  .pat-item {
+    border: 1px solid var(--border); border-radius: 9px; padding: 10px 11px;
+    background: #fff; cursor: pointer; transition: all .14s;
+  }
+  .pat-item:hover { border-color: #cbd5e1; background: #fcfcfd; }
+  .pat-item.selected { border-color: var(--gold); background: var(--gold-soft); box-shadow: 0 0 0 1px var(--gold); }
+  .pat-top { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-bottom: 4px; }
+  .pat-name { font-weight: 800; font-size: 13px; color: var(--text); }
+  .pat-en { font-size: 11px; color: var(--text-3); font-weight: 500; }
+  .pill {
+    display: inline-flex; align-items: center; gap: 3px;
+    font-size: 10.5px; font-weight: 700; padding: 1.5px 6.5px; border-radius: 5px;
+    white-space: nowrap;
+  }
+  .pill.xau { background: var(--gold-soft); color: var(--gold-dark); border: 1px solid #f0dca0; }
+  .pill.btc { background: #fff7ed; color: #c2410c; border: 1px solid #fed7aa; }
+  .pill.tf { background: #f1f5f9; color: #334155; }
+  .pill.bull { background: var(--green-soft); color: var(--green); }
+  .pill.bear { background: var(--red-soft); color: var(--red); }
+  .pill.wait { background: var(--amber-soft); color: var(--amber); }
+  .pill.rev { background: var(--purple-soft); color: var(--purple); }
+  .pill.cont { background: var(--blue-soft); color: var(--blue); }
+  .pill.tri { background: #f1f5f9; color: #475569; }
+  .pill.done { background: #0f172a; color: #fff; }
+  .pill.form { background: #fef9c3; color: #854d0e; }
+  .pat-meta { font-size: 11.5px; color: var(--text-2); margin-top: 3px; display: flex; flex-wrap: wrap; gap: 4px 12px; }
+  .pat-note {
+    font-size: 11.5px; color: var(--text); background: rgba(15,23,42,0.03);
+    border-left: 3px solid var(--gold); padding: 5px 8px; border-radius: 0 5px 5px 0; margin-top: 6px;
+  }
+  .pat-levels {
+    display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-top: 7px;
+  }
+  .lvl-box {
+    background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 6px; padding: 4px 6px;
+    font-size: 10.5px;
+  }
+  .lvl-box span { display: block; color: var(--text-3); font-size: 9.5px; font-weight: 600; text-transform: uppercase; }
+  .lvl-box b { font-size: 11.5px; font-variant-numeric: tabular-nums; }
+
+  /* TABLE */
+  .tbl-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+  table { width: 100%; border-collapse: collapse; font-size: 12px; min-width: 900px; }
+  th {
+    text-align: left; padding: 9px 10px; background: #0f172a; color: #fff;
+    font-size: 11px; font-weight: 700; letter-spacing: .02em; white-space: nowrap;
+    position: sticky; top: 0;
+  }
+  td { padding: 8px 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
+  tr:hover td { background: #f8fafc; }
+  .num { font-variant-numeric: tabular-nums; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11.5px; white-space: nowrap; }
+  .empty-state { text-align: center; padding: 36px 16px; color: var(--text-3); }
+
+  /* CHEAT SHEET GRID */
+  .ref-sec-title {
+    font-size: 12px; font-weight: 800; letter-spacing: .06em; text-transform: uppercase;
+    color: var(--green); margin: 14px 0 8px 0; display: flex; align-items: center; gap: 6px;
+  }
+  .ref-sec-title.rev { color: var(--purple); }
+  .ref-sec-title.tri { color: var(--blue); }
+  .ref-grid {
+    display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 10px;
+  }
+  .ref-card {
+    background: #0f172a; color: #e2e8f0; border-radius: 10px; padding: 12px;
+    border: 1px solid #1e293b; display: flex; flex-direction: column; gap: 6px;
+  }
+  .ref-hd { display: flex; justify-content: space-between; align-items: flex-start; gap: 6px; }
+  .ref-name { font-weight: 800; font-size: 12.5px; color: #fff; }
+  .ref-en { font-size: 10px; color: #94a3b8; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; }
+  .ref-svg { width: 100%; height: 68px; background: #0b1220; border-radius: 6px; padding: 4px; }
+  .ref-bullets { margin: 0; padding-left: 15px; font-size: 11px; color: #cbd5e1; line-height: 1.42; }
+  .ref-bullets li { margin-bottom: 2px; }
+  .ref-foot { font-size: 10.5px; padding-top: 4px; border-top: 1px solid #1e293b; color: #94a3b8; }
+
+  /* MODAL */
+  .modal-bg {
+    position: fixed; inset: 0; background: rgba(15,23,42,0.5); z-index: 90;
+    display: none; align-items: center; justify-content: center; padding: 14px;
+  }
+  .modal-bg.open { display: flex; }
+  .modal {
+    background: #fff; border-radius: 12px; max-width: 500px; width: 100%;
+    box-shadow: 0 20px 45px rgba(0,0,0,0.2); overflow: hidden;
+  }
+  .modal-hd {
+    padding: 12px 14px; border-bottom: 1px solid var(--border);
+    display: flex; justify-content: space-between; align-items: center; font-weight: 800;
+  }
+  .modal-bd { padding: 14px; display: flex; flex-direction: column; gap: 10px; }
+  .field label { display: block; font-size: 11.5px; font-weight: 700; color: var(--text-2); margin-bottom: 3px; }
+  .field input, .field select, .field textarea {
+    width: 100%; border: 1px solid var(--border); border-radius: 7px; padding: 7px 9px;
+    font-size: 12.5px; background: #fff; color: var(--text);
+  }
+  .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .modal-ft { padding: 10px 14px; border-top: 1px solid var(--border); display: flex; justify-content: flex-end; gap: 8px; background: var(--card-2); }
+  .hidden { display: none !important; }
+  .toast {
+    position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%);
+    background: #0f172a; color: #fff; padding: 8px 14px; border-radius: 8px;
+    font-size: 12px; font-weight: 600; z-index: 120; opacity: 0; pointer-events: none;
+    transition: opacity .2s; box-shadow: 0 8px 20px rgba(0,0,0,0.2);
+  }
+  .toast.show { opacity: 1; }
+  .search-in {
+    border: 1px solid var(--border); border-radius: 7px; padding: 5px 9px; font-size: 12px; min-width: 170px;
+  }
+  .note-footer {
+    text-align: center; font-size: 11px; color: var(--text-3); margin: 16px 0 6px 0;
+  }
+  .warn-banner {
+    background: var(--amber-soft); border: 1px solid #fde68a; color: #92400e;
+    border-radius: 8px; padding: 8px 11px; font-size: 11.5px; margin-bottom: 10px;
+    display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+  }
+
+  /* PRIMARY BIAS BANNER */
+  .bias-grid {
+    display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 12px;
+  }
+  @media (max-width: 780px) { .bias-grid { grid-template-columns: 1fr; } }
+  .bias-card {
+    background: var(--card); border: 1px solid var(--border); border-radius: var(--radius);
+    padding: 10px 12px; box-shadow: var(--shadow); border-left: 4px solid var(--amber);
+    display: flex; flex-direction: column; gap: 4px;
+  }
+  .bias-card.bull { border-left-color: var(--green); }
+  .bias-card.bear { border-left-color: var(--red); }
+  .bias-hd { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+  .bias-sym { font-weight: 800; font-size: 13px; display: flex; align-items: center; gap: 6px; }
+  .bias-main { font-size: 12.5px; font-weight: 700; color: var(--text); }
+  .bias-sub { font-size: 11px; color: var(--text-2); display: flex; flex-wrap: wrap; gap: 4px 10px; }
+  .score-badge {
+    display: inline-flex; align-items: center; gap: 3px;
+    font-size: 10.5px; font-weight: 800; padding: 1.5px 6px; border-radius: 5px;
+    background: #0f172a; color: #facc15;
+  }
+  .score-badge.high { background: #064e3b; color: #6ee7b7; }
+  .score-badge.mid { background: #1e293b; color: #fcd34d; }
+  .score-badge.low { background: #e2e8f0; color: #475569; }
+  .pill.invalidated { background: #fee2e2; color: #991b1b; border: 1px solid #fca5a5; text-decoration: line-through; }
+  .pat-item.invalidated { opacity: 0.72; border-style: dashed; border-color: #fca5a5; }
+  .bias-escalate { font-size: 11px; color: #9a3412; background: #ffedd5; border: 1px solid #fed7aa; border-radius: 6px; padding: 4px 7px; margin-top: 3px; }
+  .pill.primary-star { background: #fef08a; color: #854d0e; border: 1px solid #facc15; }
+  .pill.htf-ok { background: #dcfce7; color: #166534; }
+  .pill.htf-bad { background: #fee2e2; color: #991b1b; }
+  .pill.win { background: var(--green-soft); color: var(--green); border: 1px solid #a7f3d0; }
+  .pill.loss { background: var(--red-soft); color: var(--red); border: 1px solid #fecaca; }
+  .pill.open { background: var(--blue-soft); color: var(--blue); border: 1px solid #bfdbfe; }
+  .pill.pending { background: var(--amber-soft); color: var(--amber); border: 1px solid #fde68a; }
+  .pat-actions { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-top: 6px; flex-wrap: wrap; }
+  .mini-btn {
+    border: 1px solid var(--border); background: #fff; color: var(--text);
+    padding: 3px 8px; border-radius: 6px; font-size: 11px; font-weight: 700; cursor: pointer;
+  }
+  .mini-btn:hover { background: var(--gold-soft); border-color: var(--gold); }
+  .mini-btn.added { background: var(--green-soft); color: var(--green); border-color: #a7f3d0; }
+  .bot-kpi-row {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+    gap: 8px; margin-bottom: 10px;
+  }
+  .bot-kpi {
+    background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 8px 10px;
+  }
+  .bot-kpi span { font-size: 10px; font-weight: 700; color: var(--text-3); text-transform: uppercase; display: block; }
+  .bot-kpi b { font-size: 16px; font-weight: 800; color: var(--text); }
+
+</style>
+</head>
+<body>
+
+<header class="topbar">
+  <div class="brand">
+    <div class="brand-badge">XP</div>
+    <span>PATTERN LOG</span>
+    <span class="ver-pill">V2.3 · M15–1M &amp; Xem nhanh</span>
+  </div>
+  <div class="spacer"></div>
+  <a href="index.html" class="tb-btn" title="Quay về trang biểu đồ SMC chính">← Biểu đồ SMC</a>
+  <button class="tb-btn" id="btnApiCfg">⚙ API</button>
+  <button class="tb-btn primary" id="btnRefresh">🔄 Quét Live</button>
+</header>
+
+<main class="wrap">
+  <div id="warnBox" class="warn-banner hidden"></div>
+
+  <!-- FILTER BAR -->
+  <div class="filter-bar">
+    <div class="seg" id="symSeg">
+      <button data-sym="ALL" class="active">Tất cả cặp</button>
+      <button data-sym="XAUUSD">🥇 XAUUSD</button>
+      <button data-sym="BTCUSDT">₿ BTCUSDT</button>
+    </div>
+    <div class="seg" id="tfSeg">
+      <button data-tf="ALL" class="active">Tất cả khung</button>
+      <button data-tf="15m">M15</button>
+      <button data-tf="1h">H1</button>
+      <button data-tf="4h">H4</button>
+      <button data-tf="1d">D1</button>
+      <button data-tf="1w">W1</button>
+      <button data-tf="1M">1M</button>
+    </div>
+    <div class="seg" id="catSeg">
+      <button data-cat="ALL" class="active">Tất cả nhóm</button>
+      <button data-cat="REVERSAL">Đảo chiều</button>
+      <button data-cat="CONTINUATION">Tiếp diễn</button>
+      <button data-cat="TRIANGLE">Tam giác</button>
+    </div>
+    <div class="status-line">
+      <span class="dot-live" id="statusDot"></span>
+      <span id="statusText">Đang khởi tạo...</span>
+    </div>
+  </div>
+
+  <!-- PRIMARY BIAS BANNER -->
+  <div class="bias-grid" id="primaryBiasBanner">
+    <div class="bias-card"><div class="bias-hd"><span class="bias-sym">🥇 XAUUSD</span><span class="pill wait">Đang quét...</span></div></div>
+    <div class="bias-card"><div class="bias-hd"><span class="bias-sym">₿ BTCUSDT</span><span class="pill wait">Đang quét...</span></div></div>
+  </div>
+
+  <!-- SUB TABS -->
+  <div class="tabs">
+    <button class="tab-btn active" data-view="live">📡 Quét Mô Hình Live <span class="tab-count" id="cntLive">0</span></button>
+    <button class="tab-btn" data-view="bot">🤖 Lệnh Bot Thử <span class="tab-count" id="cntBot">0</span></button>
+    <button class="tab-btn" data-view="journal">📓 Nhật Ký Hoàn Thành <span class="tab-count" id="cntJournal">0</span></button>
+    <button class="tab-btn" data-view="ref">📚 18 Mô Hình Chuẩn <span class="tab-count">18</span></button>
+  </div>
+
+  <!-- KPI ROW -->
+  <div class="kpi-row">
+    <div class="kpi gold">
+      <div class="kpi-lbl">Mô hình phát hiện</div>
+      <div class="kpi-val" id="kpiTotal">0</div>
+      <div class="kpi-sub">Theo bộ lọc cặp/khung</div>
+    </div>
+    <div class="kpi blue">
+      <div class="kpi-lbl">Đã hoàn thành / Breakout</div>
+      <div class="kpi-val" id="kpiDone">0</div>
+      <div class="kpi-sub">Tự động ghi vào nhật ký</div>
+    </div>
+    <div class="kpi green">
+      <div class="kpi-lbl">Xu hướng Tăng (Bullish)</div>
+      <div class="kpi-val" id="kpiBull">0</div>
+      <div class="kpi-sub">Ưu tiên canh mua / retest</div>
+    </div>
+    <div class="kpi red">
+      <div class="kpi-lbl">Xu hướng Giảm (Bearish)</div>
+      <div class="kpi-val" id="kpiBear">0</div>
+      <div class="kpi-sub">Ưu tiên canh bán / retest</div>
+    </div>
+  </div>
+
+  <!-- VIEW 1: LIVE SCAN -->
+  <section id="viewLive">
+    <div class="live-grid">
+      <div class="card chart-sticky">
+        <div class="card-hd">
+          <div class="card-title" id="chartTitle">Biểu đồ mô hình giá</div>
+          <span class="pill tf" id="chartBadge">—</span>
+        </div>
+        <div class="card-bd">
+          <div class="chart-wrap">
+            <canvas id="patternCanvas" width="760" height="340"></canvas>
+          </div>
+          <div class="chart-meta" id="chartMeta">Chọn một mô hình bên cạnh để xem đường vẽ neckline, xu hướng và mục tiêu giá.</div>
+          <div id="chartCallout" class="pat-note hidden"></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-hd">
+          <div class="card-title">Danh sách mô hình quét được</div>
+          <div style="display:flex;gap:5px;flex-wrap:wrap;align-items:center">
+            <div class="seg" id="stateFilterSeg" style="padding:1px">
+              <button data-st="ALL" class="active" style="padding:3px 7px;font-size:11px">Tất cả</button>
+              <button data-st="DONE" style="padding:3px 7px;font-size:11px">Hoàn thành</button>
+              <button data-st="FORMING" style="padding:3px 7px;font-size:11px">Đang tạo</button>
+            </div>
+            <select id="sortModeSel" style="border:1px solid var(--border);border-radius:6px;padding:3px 6px;font-size:11px;font-weight:600">
+              <option value="time" selected>Sắp xếp: Mới nhất</option>
+              <option value="score">Sắp xếp: Điểm cao</option>
+            </select>
+          </div>
+        </div>
+        <div class="card-bd">
+          <div class="pat-list" id="patList"></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- VIEW 1.5: BOT PAPER ORDERS -->
+  <section id="viewBot" class="hidden">
+    <div class="card">
+      <div class="card-hd" style="flex-wrap:wrap">
+        <div class="card-title">Danh sách lệnh Bot thử (tự động từ mô hình ≥ 55 điểm &amp; có thể thêm tay)</div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
+          <button class="tb-btn primary" id="btnSyncBot" style="padding:4px 9px;font-size:11.5px">⚡ Đồng bộ mô hình ≥55đ</button>
+          <button class="tb-btn" id="btnExportBotCsv" style="padding:4px 9px;font-size:11.5px">⬇ CSV Bot</button>
+          <button class="tb-btn" id="btnExportBotJson" style="padding:4px 9px;font-size:11.5px">{ } JSON</button>
+          <button class="tb-btn" id="btnClearBot" style="padding:4px 9px;font-size:11.5px;color:var(--red)">🗑 Xóa</button>
+        </div>
+      </div>
+      <div class="card-bd">
+        <div class="bot-kpi-row" id="botKpiRow"></div>
+        <div class="tbl-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Thời gian</th>
+                <th>Cặp / Khung</th>
+                <th>Mô hình &amp; Điểm</th>
+                <th>Lệnh</th>
+                <th>Entry</th>
+                <th>SL / TP</th>
+                <th>R:R</th>
+                <th>Trạng thái</th>
+                <th>Kết quả (R)</th>
+                <th style="width:38px"></th>
+              </tr>
+            </thead>
+            <tbody id="botOrdersBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- VIEW 2: JOURNAL -->
+  <section id="viewJournal" class="hidden">
+    <div class="card">
+      <div class="card-hd" style="flex-wrap:wrap">
+        <div class="card-title">Nhật ký hoàn thành mô hình giá (lưu tự động trên trình duyệt)</div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
+          <input type="text" class="search-in" id="journalSearch" placeholder="Tìm mô hình, cặp, ghi chú..." />
+          <button class="tb-btn" id="btnAddManual">+ Ghi tay</button>
+          <button class="tb-btn" id="btnExportCsv">⬇ Xuất CSV</button>
+          <button class="tb-btn" id="btnClearJournal" style="color:var(--red)">🗑 Xóa tất cả</button>
+        </div>
+      </div>
+      <div class="tbl-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Thời gian hoàn thành (UTC+7)</th>
+              <th>Cặp</th>
+              <th>Khung</th>
+              <th>Loại mô hình</th>
+              <th>Xu hướng tiếp theo</th>
+              <th>Mốc kích hoạt</th>
+              <th>Mục tiêu / Vô hiệu</th>
+              <th>Gợi ý theo dõi</th>
+              <th>Trạng thái</th>
+              <th style="width:40px"></th>
+            </tr>
+          </thead>
+          <tbody id="journalBody"></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- VIEW 3: REFERENCE 18 PATTERNS -->
+  <section id="viewRef" class="hidden">
+    <div id="refContainer"></div>
+  </section>
+
+  <div class="note-footer">
+    Dữ liệu XAU/USD từ Twelve Data (lọc bỏ cuối tuần, lễ 25/12 &amp; 01/01 UTC/UTC+7, nến chết phẳng) · BTC/USDT từ Binance Public Vision · SWING xác định theo <b>thân nến (Open/Close)</b>, râu nến dùng cho mốc breakout/mục tiêu · Bộ 18 mô hình tham chiếu từ Pipster Chart Patterns Cheat Sheet.
+  </div>
+</main>
+
+<!-- MODAL: API CONFIG -->
+<div class="modal-bg" id="apiModal">
+  <div class="modal">
+    <div class="modal-hd">
+      <span>Cài đặt nguồn dữ liệu</span>
+      <button class="tb-btn" data-close="apiModal">✕</button>
+    </div>
+    <div class="modal-bd">
+      <div class="field">
+        <label>Twelve Data API Key (XAU/USD)</label>
+        <input type="text" id="tdKeyInput" placeholder="Nhập API key Twelve Data..." />
+      </div>
+      <div style="font-size:11.5px;color:var(--text-2);line-height:1.45">
+        • <b>XAU/USD:</b> dùng Twelve Data (gói miễn phí 8 request/phút — trang tự xếp hàng chậm và lưu cache 5 phút trong <code>localStorage</code>).<br>
+        • <b>BTC/USDT:</b> lấy trực tiếp từ Binance Public API (24/7, không cần API key).<br>
+        • Khi không có mạng hoặc hết hạn mức API, trang vẫn giữ nguyên dữ liệu cache và toàn bộ nhật ký đã ghi.
+      </div>
+    </div>
+    <div class="modal-ft">
+      <button class="tb-btn" data-close="apiModal">Đóng</button>
+      <button class="tb-btn primary" id="btnSaveApi">Lưu &amp; Quét lại</button>
+    </div>
+  </div>
+</div>
+
+<!-- MODAL: MANUAL JOURNAL ENTRY -->
+<div class="modal-bg" id="manualModal">
+  <div class="modal">
+    <div class="modal-hd">
+      <span>Ghi nhật ký mô hình thủ công</span>
+      <button class="tb-btn" data-close="manualModal">✕</button>
+    </div>
+    <div class="modal-bd">
+      <div class="grid-2">
+        <div class="field">
+          <label>Cặp tiền</label>
+          <select id="mSym"><option value="XAUUSD">XAUUSD</option><option value="BTCUSDT">BTCUSDT</option></select>
+        </div>
+        <div class="field">
+          <label>Khung thời gian</label>
+          <select id="mTf"><option value="15m">M15</option><option value="1h" selected>H1</option><option value="4h">H4</option><option value="1d">D1</option><option value="1w">W1</option><option value="1M">1M</option></select>
+        </div>
+      </div>
+      <div class="field">
+        <label>Loại mô hình</label>
+        <select id="mPat"></select>
+      </div>
+      <div class="grid-2">
+        <div class="field">
+          <label>Mốc breakout / Neckline</label>
+          <input type="number" step="any" id="mBreak" placeholder="VD: 3648.50" />
+        </div>
+        <div class="field">
+          <label>Mục tiêu tham khảo</label>
+          <input type="number" step="any" id="mTarget" placeholder="VD: 3675.00" />
+        </div>
+      </div>
+      <div class="grid-2">
+        <div class="field">
+          <label>Mức vô hiệu hóa (SL)</label>
+          <input type="number" step="any" id="mInvalid" placeholder="VD: 3632.00" />
+        </div>
+        <div class="field">
+          <label>Xu hướng tiếp theo</label>
+          <select id="mDir"><option value="bull">TĂNG ↑</option><option value="bear">GIẢM ↓</option><option value="wait">CHỜ BREAKOUT ↔</option></select>
+        </div>
+      </div>
+      <div class="field">
+        <label>Gợi ý theo dõi / Ghi chú</label>
+        <textarea id="mNote" rows="2" placeholder="VD: Chờ đóng nến H1 trên neckline và retest..."></textarea>
+      </div>
+    </div>
+    <div class="modal-ft">
+      <button class="tb-btn" data-close="manualModal">Hủy</button>
+      <button class="tb-btn primary" id="btnSaveManual">Lưu vào nhật ký</button>
+    </div>
+  </div>
+</div>
+
+<!-- MODAL: QUICK CHART PREVIEW -->
+<div class="modal-bg" id="previewModal">
+  <div class="modal">
+    <div class="modal-hd">
+      <span id="pvTitle">Xem nhanh mô hình</span>
+      <div style="display:flex;gap:6px;align-items:center">
+        <span class="pill tf" id="pvBadge">—</span>
+        <button class="tb-btn" data-close="previewModal">✕</button>
+      </div>
+    </div>
+    <div class="modal-bd">
+      <div class="chart-wrap">
+        <canvas id="previewCanvas" width="760" height="340"></canvas>
+      </div>
+      <div class="chart-meta" id="pvMeta"></div>
+      <div class="pat-note" id="pvNote"></div>
+    </div>
+    <div class="modal-ft">
+      <button class="tb-btn" data-close="previewModal">Đóng</button>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+(() => {
+  'use strict';
+
+  const DEFAULT_TD_KEY = 'c42cb28a207a4b259629ad65e57c7a19';
+  const LS_TD_KEY = 't49_pattern_td_key';
+  const LS_CACHE = 't49_patterns_candles_v1';
+  const LS_JOURNAL = 't49_pattern_journal_v1';
+  const LS_BOT = 't49_pattern_bot_orders_v1';
+  const CACHE_TTL_MS = 5 * 60 * 1000;
+  const TF_LIST = ['15m', '1h', '4h', '1d', '1w', '1M'];
+  const TF_LBL = { '15m': 'M15', '1h': 'H1', '4h': 'H4', '1d': 'D1', '1w': 'W1', '1M': '1M' };
+  const TF_MS = { '15m': 900000, '1h': 3600000, '4h': 14400000, '1d': 86400000, '1w': 604800000, '1M': 2592000000 };
+  const TD_IV = { '15m': '15min', '1h': '1h', '4h': '4h', '1d': '1day', '1w': '1week', '1M': '1month' };
+
+  // 18 Essential Chart Patterns (from pipster-chart-patterns.pdf)
+  const PATTERN_DEFS = [
+    // REVERSAL (8)
+    { id: 'double_bottom', cat: 'REVERSAL', vi: 'Hai đáy', en: 'Double Bottom', dir: 'bull',
+      svg: '<polyline points="10,16 32,54 55,28 78,54 102,16" fill="none" stroke="#10b981" stroke-width="2.5"/><line x1="22" y1="28" x2="96" y2="28" stroke="#10b981" stroke-width="1.2" stroke-dasharray="3 3"/>',
+      bullets: ['Hai đáy riêng biệt ở cùng vùng giá gần bằng nhau', 'Một đỉnh (neckline) nằm giữa hai đáy', 'Khối lượng thường tăng mạnh ở đáy thứ hai'],
+      bias: 'Đảo chiều TĂNG — chờ đóng nến phá lên neckline.' },
+    { id: 'double_top', cat: 'REVERSAL', vi: 'Hai đỉnh', en: 'Double Top', dir: 'bear',
+      svg: '<polyline points="10,54 32,16 55,42 78,16 102,54" fill="none" stroke="#ef4444" stroke-width="2.5"/><line x1="22" y1="42" x2="96" y2="42" stroke="#ef4444" stroke-width="1.2" stroke-dasharray="3 3"/>',
+      bullets: ['Hai đỉnh rõ rệt xấp xỉ cùng mức kháng cự', 'Một đáy (neckline) nằm giữa hai đỉnh', 'Khối lượng thường yếu dần ở đỉnh thứ hai'],
+      bias: 'Đảo chiều GIẢM — chờ đóng nến phá xuống neckline.' },
+    { id: 'head_shoulders', cat: 'REVERSAL', vi: 'Vai – Đầu – Vai', en: 'Head and Shoulders', dir: 'bear',
+      svg: '<polyline points="8,52 24,26 38,44 55,10 72,44 86,26 104,56" fill="none" stroke="#ef4444" stroke-width="2.5"/><line x1="18" y1="44" x2="96" y2="44" stroke="#ef4444" stroke-width="1.2" stroke-dasharray="3 3"/>',
+      bullets: ['Ba đỉnh với đỉnh giữa (đầu) cao nhất', 'Hai vai thấp hơn và xấp xỉ ngang nhau', 'Đường viền cổ (neckline) nối hai đáy giữa'],
+      bias: 'Đảo chiều GIẢM — xác nhận khi đóng nến dưới neckline.' },
+    { id: 'inv_head_shoulders', cat: 'REVERSAL', vi: 'Vai – Đầu – Vai ngược', en: 'Inverse Head and Shoulders', dir: 'bull',
+      svg: '<polyline points="8,18 24,44 38,26 55,58 72,26 86,44 104,12" fill="none" stroke="#10b981" stroke-width="2.5"/><line x1="18" y1="26" x2="96" y2="26" stroke="#10b981" stroke-width="1.2" stroke-dasharray="3 3"/>',
+      bullets: ['Ba đáy với đáy giữa (đầu) sâu nhất', 'Hai vai nông hơn và gần tương đương nhau', 'Neckline nối các đỉnh hồi giữa các đáy'],
+      bias: 'Đảo chiều TĂNG — xác nhận khi đóng nến trên neckline.' },
+    { id: 'triple_top', cat: 'REVERSAL', vi: 'Ba đỉnh', en: 'Triple Top', dir: 'bear',
+      svg: '<polyline points="8,54 22,18 36,44 54,18 68,44 84,18 104,56" fill="none" stroke="#ef4444" stroke-width="2.5"/><line x1="14" y1="18" x2="98" y2="18" stroke="#10b981" stroke-width="1.2" stroke-dasharray="3 3"/>',
+      bullets: ['Ba đỉnh thất bại tại cùng vùng kháng cự', 'Hai đáy giữa tạo vùng hỗ trợ/neckline', 'Bên mua cạn lực sau 3 lần thử phá đỉnh'],
+      bias: 'Đảo chiều GIẢM — theo dõi cú phá vùng hỗ trợ.' },
+    { id: 'triple_bottom', cat: 'REVERSAL', vi: 'Ba đáy', en: 'Triple Bottom', dir: 'bull',
+      svg: '<polyline points="8,16 22,52 36,26 54,52 68,26 84,52 104,14" fill="none" stroke="#10b981" stroke-width="2.5"/><line x1="14" y1="26" x2="98" y2="26" stroke="#10b981" stroke-width="1.2" stroke-dasharray="3 3"/>',
+      bullets: ['Ba đáy giữ vững tại cùng vùng hỗ trợ', 'Hai đỉnh hồi giữa tạo kháng cự/neckline', 'Bên bán suy yếu rõ sau lần chạm thứ 3'],
+      bias: 'Đảo chiều TĂNG — theo dõi cú phá vùng kháng cự.' },
+    { id: 'rounding_bottom', cat: 'REVERSAL', vi: 'Đáy tròn (Chữ U)', en: 'Rounding Bottom', dir: 'bull',
+      svg: '<path d="M12,18 Q56,66 100,18" fill="none" stroke="#10b981" stroke-width="2.6"/><line x1="12" y1="18" x2="100" y2="18" stroke="#64748b" stroke-width="1.2" stroke-dasharray="3 3"/>',
+      bullets: ['Đường giá cong mượt hình chữ U', 'Chuyển tiếp chậm từ giảm sang tích lũy rồi phục hồi', 'Thường hình thành qua nhiều nến (40+ nến)'],
+      bias: 'Đảo chiều TĂNG trung hạn khi bứt phá mép trên.' },
+    { id: 'island_reversal', cat: 'REVERSAL', vi: 'Đảo chiều hòn đảo', en: 'Island Reversal', dir: 'wait',
+      svg: '<line x1="10" y1="18" x2="36" y2="42" stroke="#ef4444" stroke-width="2.5"/><rect x="44" y="47" width="24" height="6" rx="1" fill="#f59e0b"/><line x1="74" y1="42" x2="102" y2="18" stroke="#10b981" stroke-width="2.5"/>',
+      bullets: ['Tạo gap theo hướng cũ rồi tích lũy hẹp', 'Tạo gap ngược lại cô lập cụm nến ở giữa', 'Tín hiệu đảo chiều tâm lý rất mạnh'],
+      bias: 'Đảo chiều mạnh theo hướng gap thoát ra.' },
+    // CONTINUATION (7)
+    { id: 'bull_flag', cat: 'CONTINUATION', vi: 'Cờ tăng', en: 'Bull Flag', dir: 'bull',
+      svg: '<polyline points="10,54 36,16 74,28 102,10" fill="none" stroke="#10b981" stroke-width="2.5"/><line x1="36" y1="16" x2="74" y2="28" stroke="#94a3b8" stroke-width="1.2" stroke-dasharray="3 2"/><line x1="36" y1="26" x2="74" y2="38" stroke="#94a3b8" stroke-width="1.2" stroke-dasharray="3 2"/>',
+      bullets: ['Nhịp tăng dốc mạnh tạo cán cờ (flagpole)', 'Vùng tích lũy dốc xuống hẹp tạo lá cờ', 'Chỉ hồi lại một phần nhỏ của cán cờ'],
+      bias: 'TIẾP DIỄN TĂNG khi đóng nến vượt cạnh trên cờ.' },
+    { id: 'bear_flag', cat: 'CONTINUATION', vi: 'Cờ giảm', en: 'Bear Flag', dir: 'bear',
+      svg: '<polyline points="10,16 36,52 74,40 102,58" fill="none" stroke="#ef4444" stroke-width="2.5"/><line x1="36" y1="52" x2="74" y2="40" stroke="#94a3b8" stroke-width="1.2" stroke-dasharray="3 2"/><line x1="36" y1="42" x2="74" y2="30" stroke="#94a3b8" stroke-width="1.2" stroke-dasharray="3 2"/>',
+      bullets: ['Nhịp giảm mạnh dốc tạo cán cờ', 'Vùng hồi dốc lên hẹp tạo lá cờ', 'Chỉ hồi kỹ thuật nhẹ trước khi giảm tiếp'],
+      bias: 'TIẾP DIỄN GIẢM khi đóng nến gãy cạnh dưới cờ.' },
+    { id: 'pennant', cat: 'CONTINUATION', vi: 'Cờ đuôi nheo', en: 'Pennant', dir: 'wait',
+      svg: '<polyline points="10,54 34,16 56,30 74,24 102,12" fill="none" stroke="#10b981" stroke-width="2.5"/><line x1="34" y1="16" x2="78" y2="24" stroke="#94a3b8" stroke-width="1.2"/><line x1="34" y1="36" x2="78" y2="24" stroke="#94a3b8" stroke-width="1.2"/>',
+      bullets: ['Xuất hiện ngay sau một cú xung lực mạnh', 'Hai đường trendline hội tụ thành tam giác nhỏ', 'Biên độ dao động co hẹp dần trước breakout'],
+      bias: 'TIẾP DIỄN theo hướng xung lực trước đó.' },
+    { id: 'cup_handle', cat: 'CONTINUATION', vi: 'Cốc và tay cầm', en: 'Cup and Handle', dir: 'bull',
+      svg: '<path d="M12,24 Q42,60 72,24 Q82,36 92,24 L104,12" fill="none" stroke="#10b981" stroke-width="2.5"/><line x1="12" y1="24" x2="94" y2="24" stroke="#64748b" stroke-width="1.2" stroke-dasharray="3 3"/>',
+      bullets: ['Phần cốc cong chữ U hồi lại 15–35% sóng trước', 'Nhịp điều chỉnh nhẹ sau miệng cốc tạo tay cầm', 'Xác nhận khi bứt phá kháng cự miệng cốc'],
+      bias: 'TIẾP DIỄN TĂNG — mục tiêu bằng độ sâu cốc.' },
+    { id: 'rectangle', cat: 'CONTINUATION', vi: 'Hộp chữ nhật', en: 'Rectangle', dir: 'wait',
+      svg: '<line x1="18" y1="22" x2="86" y2="22" stroke="#10b981" stroke-width="1.4" stroke-dasharray="3 3"/><line x1="18" y1="48" x2="86" y2="48" stroke="#10b981" stroke-width="1.4" stroke-dasharray="3 3"/><polyline points="12,56 26,22 40,48 54,22 68,48 82,22 100,12" fill="none" stroke="#f59e0b" stroke-width="2.2"/>',
+      bullets: ['Hỗ trợ và kháng cự ngang tạo biên đi ngang', 'Giá bật qua lại ít nhất 3 lần giữa 2 biên', 'Hai bên mua bán giằng co cân bằng'],
+      bias: 'CHỜ BREAKOUT — đánh theo hướng đóng nến thoát hộp.' },
+    { id: 'rising_wedge', cat: 'CONTINUATION', vi: 'Nêm tăng', en: 'Rising Wedge', dir: 'bear',
+      svg: '<line x1="16" y1="22" x2="82" y2="30" stroke="#ef4444" stroke-width="1.4"/><line x1="16" y1="50" x2="82" y2="32" stroke="#ef4444" stroke-width="1.4"/><polyline points="16,46 32,26 48,40 62,28 74,34 100,56" fill="none" stroke="#ef4444" stroke-width="2.2"/>',
+      bullets: ['Cả hai đường xu hướng dốc lên nhưng hội tụ', 'Đỉnh cao hơn, đáy cao hơn nhưng biên hẹp dần', 'Lực tăng yếu dần, dễ gãy cạnh dưới'],
+      bias: 'CẢNH BÁO GIẢM — chờ gãy cạnh dưới để xác nhận.' },
+    { id: 'falling_wedge', cat: 'CONTINUATION', vi: 'Nêm giảm', en: 'Falling Wedge', dir: 'bull',
+      svg: '<line x1="16" y1="18" x2="82" y2="38" stroke="#10b981" stroke-width="1.4"/><line x1="16" y1="42" x2="82" y2="44" stroke="#10b981" stroke-width="1.4"/><polyline points="16,22 32,42 48,29 62,42 74,36 100,14" fill="none" stroke="#10b981" stroke-width="2.2"/>',
+      bullets: ['Cả hai đường xu hướng dốc xuống nhưng hội tụ', 'Đáy thấp hơn, đỉnh thấp hơn nhưng lực bán giảm', 'Cạnh dưới dốc thoải hơn cạnh trên'],
+      bias: 'ƯU TIÊN TĂNG — xác nhận khi phá lên cạnh trên.' },
+    // TRIANGLE (3)
+    { id: 'ascending_triangle', cat: 'TRIANGLE', vi: 'Tam giác tăng', en: 'Ascending Triangle', dir: 'bull',
+      svg: '<line x1="14" y1="24" x2="88" y2="24" stroke="#10b981" stroke-width="1.5" stroke-dasharray="3 3"/><line x1="14" y1="54" x2="88" y2="24" stroke="#10b981" stroke-width="1.5"/><polyline points="16,52 30,24 44,42 58,24 72,31 102,12" fill="none" stroke="#10b981" stroke-width="2.2"/>',
+      bullets: ['Kháng cự ngang phẳng ở phía trên', 'Hỗ trợ dốc lên nối các đáy cao dần (HL)', 'Thường chạm kháng cự 3–4 lần trước khi phá'],
+      bias: 'ƯU TIÊN TĂNG — chờ đóng nến vượt kháng cự phẳng.' },
+    { id: 'descending_triangle', cat: 'TRIANGLE', vi: 'Tam giác giảm', en: 'Descending Triangle', dir: 'bear',
+      svg: '<line x1="14" y1="44" x2="88" y2="44" stroke="#ef4444" stroke-width="1.5" stroke-dasharray="3 3"/><line x1="14" y1="14" x2="88" y2="44" stroke="#ef4444" stroke-width="1.5"/><polyline points="16,18 30,44 44,27 58,44 72,36 102,58" fill="none" stroke="#ef4444" stroke-width="2.2"/>',
+      bullets: ['Hỗ trợ ngang phẳng ở phía dưới', 'Kháng cự dốc xuống nối các đỉnh thấp dần (LH)', 'Áp lực bán ép dần vào vùng hỗ trợ'],
+      bias: 'ƯU TIÊN GIẢM — chờ đóng nến thủng hỗ trợ phẳng.' },
+    { id: 'symmetrical_triangle', cat: 'TRIANGLE', vi: 'Tam giác cân', en: 'Symmetrical Triangle', dir: 'wait',
+      svg: '<line x1="16" y1="16" x2="84" y2="34" stroke="#10b981" stroke-width="1.4"/><line x1="16" y1="52" x2="84" y2="34" stroke="#10b981" stroke-width="1.4"/><polyline points="18,48 32,20 46,44 60,26 72,36 102,14" fill="none" stroke="#f59e0b" stroke-width="2.2"/>',
+      bullets: ['Hai cạnh hội tụ với góc gần tương đương nhau', 'Chuỗi đỉnh thấp dần và đáy cao dần', 'Biên độ & thanh khoản co hẹp chờ bứt phá'],
+      bias: 'CHỜ BREAKOUT — đi theo hướng nến đóng cửa thoát mô hình.' },
+  ];
+  const PAT_MAP = Object.fromEntries(PATTERN_DEFS.map(p => [p.id, p]));
+  const CAT_LBL = { REVERSAL: 'Đảo chiều', CONTINUATION: 'Tiếp diễn', TRIANGLE: 'Tam giác' };
+  const CAT_CLS = { REVERSAL: 'rev', CONTINUATION: 'cont', TRIANGLE: 'tri' };
+
+  const state = {
+    symFilter: 'ALL',
+    tfFilter: 'ALL',
+    catFilter: 'ALL',
+    stFilter: 'ALL',
+    view: 'live',
+    candles: {},      // key `${sym}_${tf}` -> array
+    detected: [],     // all detected pattern objects
+    selectedId: null,
+    sortMode: 'time',
+    journal: loadJournal(),
+    botOrders: loadBotOrders(),
+    busy: false,
+  };
+
+  function getTdKey() {
+    return (localStorage.getItem(LS_TD_KEY) || DEFAULT_TD_KEY).trim();
+  }
+  function fmtNum(v, sym) {
+    if (!Number.isFinite(v)) return '—';
+    const d = sym === 'BTCUSDT' ? (v >= 1000 ? 1 : 2) : 2;
+    return v.toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d });
+  }
+  function fmtTimeVN(ms) {
+    if (!Number.isFinite(ms)) return '—';
+    const d = new Date(ms + 7 * 3600000);
+    const p = n => String(n).padStart(2, '0');
+    return `${p(d.getUTCDate())}/${p(d.getUTCMonth()+1)}/${d.getUTCFullYear()} ${p(d.getUTCHours())}:${p(d.getUTCMinutes())}`;
+  }
+  function showToast(msg) {
+    const el = document.getElementById('toast');
+    el.textContent = msg; el.classList.add('show');
+    clearTimeout(el._t); el._t = setTimeout(() => el.classList.remove('show'), 2400);
+  }
+  function setStatus(msg, mode = 'ok') {
+    document.getElementById('statusText').textContent = msg;
+    const dot = document.getElementById('statusDot');
+    dot.className = 'dot-live' + (mode === 'busy' ? ' busy' : mode === 'err' ? ' err' : '');
+  }
+  function setWarn(msg) {
+    const box = document.getElementById('warnBox');
+    if (!msg) { box.classList.add('hidden'); box.innerHTML = ''; return; }
+    box.classList.remove('hidden');
+    box.innerHTML = `<span>${msg}</span>`;
+  }
+
+  // Holiday & flat candle filter for XAU/USD (UTC + UTC+7)
+  function isXauBadBar(b) {
+    if (!b || !Number.isFinite(b.t)) return true;
+    const dU = new Date(b.t);
+    const dow = dU.getUTCDay(), hr = dU.getUTCHours();
+    if (dow === 6 || (dow === 5 && hr >= 22) || (dow === 0 && hr < 22)) return true;
+    if ((dU.getUTCMonth() + 1 === 12 && dU.getUTCDate() === 25) || (dU.getUTCMonth() + 1 === 1 && dU.getUTCDate() === 1)) return true;
+    const dV = new Date(b.t + 7 * 3600000);
+    if ((dV.getUTCMonth() + 1 === 12 && dV.getUTCDate() === 25) || (dV.getUTCMonth() + 1 === 1 && dV.getUTCDate() === 1)) return true;
+    const rng = b.h - b.l, body = Math.abs(b.c - b.o);
+    if (rng <= 0.00001 || (rng <= b.c * 0.00035 && body <= b.c * 0.00015)) return true;
+    return false;
+  }
+
+  function loadCache() {
+    try { return JSON.parse(localStorage.getItem(LS_CACHE) || '{}') || {}; } catch { return {}; }
+  }
+  function saveCache(obj) {
+    try { localStorage.setItem(LS_CACHE, JSON.stringify(obj)); } catch {}
+  }
+  function loadJournal() {
+    try { return JSON.parse(localStorage.getItem(LS_JOURNAL) || '[]') || []; } catch { return []; }
+  }
+  function saveJournal() {
+    try { localStorage.setItem(LS_JOURNAL, JSON.stringify(state.journal)); } catch {}
+  }
+  function loadBotOrders() {
+    try { return JSON.parse(localStorage.getItem(LS_BOT) || '[]') || []; } catch { return []; }
+  }
+  function saveBotOrders() {
+    try { localStorage.setItem(LS_BOT, JSON.stringify(state.botOrders)); } catch {}
+  }
+
+  // ---------- SCORING ENGINE (0-100) ----------
+  const TF_WEIGHT = { '1M': 42, '1w': 38, '1d': 35, '4h': 28, '1h': 20, '15m': 12 };
+  const TF_RANK = { '1M': 6, '1w': 5, '1d': 4, '4h': 3, '1h': 2, '15m': 1 };
+  const PAT_STRENGTH = {
+    head_shoulders: 20, inv_head_shoulders: 20, triple_top: 20, triple_bottom: 20, rounding_bottom: 20, island_reversal: 20,
+    double_bottom: 16, double_top: 16, cup_handle: 16, ascending_triangle: 16, descending_triangle: 16,
+    bull_flag: 13, bear_flag: 13, pennant: 13, rising_wedge: 13, falling_wedge: 13,
+    rectangle: 10, symmetrical_triangle: 10,
+  };
+
+  function scoreAndRankPatterns(allPat) {
+    // 0. Check if each directional pattern has been INVALIDATED (closed candle broke SL/invalidation)
+    for (const p of allPat) {
+      p.invalidated = false;
+      p.invalidatedTs = null;
+      p.invalidatedReason = '';
+      p.escalatedFrom = null;
+      if ((p.dir === 'bull' || p.dir === 'bear') && Number.isFinite(p.invalid)) {
+        const bars = state.candles[`${p.sym}_${p.tf}`] || [];
+        const checkFrom = Math.max(0, (p.endIdx || 0) + 1);
+        for (let k = checkFrom; k < bars.length; k++) {
+          const b = bars[k];
+          const broken = p.dir === 'bull' ? (b.c < p.invalid) : (b.c > p.invalid);
+          if (broken) {
+            p.invalidated = true;
+            p.invalidatedTs = b.t;
+            p.invalidatedReason = `Đóng nến ${TF_LBL[p.tf]} phá ${fmtNum(p.invalid, p.sym)} lúc ${fmtTimeVN(b.t)}`;
+            break;
+          }
+        }
+      }
+    }
+
+    // 1. Pre-compute HTF dominant direction per symbol+tf
+    const now = Date.now();
+    for (const p of allPat) {
+      const wTf = TF_WEIGHT[p.tf] || 12;
+      const wSt = p.breakoutHit ? 25 : (p.completed ? 20 : 10);
+      const wStr = PAT_STRENGTH[p.patId] || 12;
+      // R:R score
+      let rr = 0;
+      if (Number.isFinite(p.breakLevel) && Number.isFinite(p.target) && Number.isFinite(p.invalid)) {
+        const risk = Math.abs(p.breakLevel - p.invalid);
+        const rew = Math.abs(p.target - p.breakLevel);
+        if (risk > 0) rr = +(rew / risk).toFixed(2);
+      }
+      p.rr = rr;
+      const ageHrs = Math.max(0, (now - (p.completionTs || now)) / 3600000);
+      const wFresh = ageHrs <= 24 ? 4 : (ageHrs <= 72 ? 2 : 0);
+      const wRR = rr >= 1.5 ? 4 : (rr >= 1.0 ? 2 : 0);
+      p.baseScore = wTf + wSt + wStr + wFresh + wRR;
+      p.isPrimary = false;
+      p.htfAlign = 'neutral';
+    }
+
+    // 2. Compare each pattern against highest-baseScore VALID directional pattern on a strictly HIGHER timeframe
+    for (const p of allPat) {
+      if (p.invalidated) { p.score = Math.max(0, Math.min(40, p.baseScore - 35)); continue; }
+      if (p.dir === 'wait') { p.score = Math.min(100, p.baseScore); continue; }
+      const htfCands = allPat
+        .filter(x => !x.invalidated && x.sym === p.sym && TF_RANK[x.tf] > TF_RANK[p.tf] && x.dir !== 'wait')
+        .sort((a, b) => b.baseScore - a.baseScore);
+      let adj = 4; // neutral (no HTF conflict)
+      if (htfCands.length) {
+        if (htfCands[0].dir === p.dir) { adj = 12; p.htfAlign = 'ok'; }
+        else { adj = -6; p.htfAlign = 'bad'; }
+      }
+      p.score = Math.max(0, Math.min(100, p.baseScore + adj));
+    }
+
+    // 3. Mark primary (★ CHÍNH) strictly by MOST RECENT COMPLETED (NOT by score!).
+    // If a pattern was invalidated, escalate to the MOST RECENT COMPLETED valid pattern on a HIGHER timeframe.
+    for (const sym of ['XAUUSD', 'BTCUSDT']) {
+      const allSym = allPat.filter(x => x.sym === sym);
+      const byNewest = (a, b) => ((b.completionTs || 0) - (a.completionTs || 0)) || (TF_RANK[b.tf] - TF_RANK[a.tf]);
+      const validDone = allSym.filter(x => !x.invalidated && x.completed).sort(byNewest);
+      const validAny = allSym.filter(x => !x.invalidated).sort(byNewest);
+      const brokenSym = allSym.filter(x => x.invalidated).sort((a, b) => ((b.invalidatedTs || b.completionTs || 0) - (a.invalidatedTs || a.completionTs || 0)));
+      const topBroken = brokenSym[0] || null;
+      let chosen = null;
+      if (topBroken) {
+        const htfDone = validDone.filter(x => TF_RANK[x.tf] > TF_RANK[topBroken.tf]).sort(byNewest);
+        const htfAny = validAny.filter(x => TF_RANK[x.tf] > TF_RANK[topBroken.tf]).sort(byNewest);
+        chosen = htfDone.find(x => x.dir !== 'wait') || htfDone[0] || htfAny.find(x => x.dir !== 'wait') || htfAny[0] || validDone[0] || validAny[0];
+        if (chosen) {
+          chosen.escalatedFrom = {
+            nameVi: topBroken.nameVi,
+            tf: topBroken.tf,
+            invalidatedTs: topBroken.invalidatedTs,
+            reason: topBroken.invalidatedReason
+          };
+        }
+      } else {
+        chosen = validDone.find(x => x.dir !== 'wait') || validDone[0] || validAny.find(x => x.dir !== 'wait') || validAny[0];
+      }
+      if (chosen) chosen.isPrimary = true;
+    }
+    return allPat;
+  }
+
+  function evalBotOrderOutcome(ord) {
+    const bars = state.candles[`${ord.sym}_${ord.tf}`] || [];
+    if (!bars.length || !Number.isFinite(ord.entry) || !Number.isFinite(ord.sl) || !Number.isFinite(ord.tp)) return ord;
+    const isLong = ord.side === 'BUY';
+    const startTs = ord.signalTs || ord.createdTs || 0;
+    let filled = ord.status === 'open' || ord.status === 'win' || ord.status === 'loss';
+    let fillIdx = -1;
+    for (let i = 0; i < bars.length; i++) {
+      if (bars[i].t <= startTs) continue;
+      const b = bars[i];
+      if (!filled) {
+        const hitE = b.l <= ord.entry && b.h >= ord.entry;
+        const hitSl = isLong ? (b.l <= ord.sl) : (b.h >= ord.sl);
+        const hitTp = isLong ? (b.h >= ord.tp) : (b.l <= ord.tp);
+        if (hitE) {
+          filled = true; fillIdx = i; ord.status = 'open'; ord.fillTs = b.t;
+          if (hitSl) { ord.status = 'loss'; ord.resultR = -1.0; ord.closeReason = 'AMBIGUOUS_BAR (ưu tiên SL)'; ord.closeTs = b.t; return ord; }
+        } else if (hitSl) {
+          ord.status = 'cancelled'; ord.resultR = 0; ord.closeReason = 'Phá SL trước khi khớp'; ord.closeTs = b.t; return ord;
+        } else if (hitTp) {
+          ord.status = 'cancelled'; ord.resultR = 0; ord.closeReason = 'Chạm TP trước khi khớp'; ord.closeTs = b.t; return ord;
+        }
+      } else {
+        const hitSl = isLong ? (b.l <= ord.sl) : (b.h >= ord.sl);
+        const hitTp = isLong ? (b.h >= ord.tp) : (b.l <= ord.tp);
+        if (hitSl && hitTp) {
+          ord.status = 'loss'; ord.resultR = -1.0; ord.closeReason = 'AMBIGUOUS_BAR (ưu tiên SL)'; ord.closeTs = b.t; return ord;
+        }
+        if (hitSl) {
+          ord.status = 'loss'; ord.resultR = -1.0; ord.closeReason = 'Chạm SL'; ord.closeTs = b.t; return ord;
+        }
+        if (hitTp) {
+          const rr = Math.abs(ord.tp - ord.entry) / Math.max(1e-9, Math.abs(ord.entry - ord.sl));
+          ord.status = 'win'; ord.resultR = +rr.toFixed(2); ord.closeReason = 'Chạm TP mục tiêu'; ord.closeTs = b.t; return ord;
+        }
+      }
+    }
+    return ord;
+  }
+
+  function pushPatternToBot(p, silent = false) {
+    if (!p || p.dir === 'wait') { if (!silent) showToast('Mô hình chưa có hướng rõ (chờ breakout).'); return false; }
+    if (!Number.isFinite(p.breakLevel) || !Number.isFinite(p.invalid) || !Number.isFinite(p.target)) {
+      if (!silent) showToast('Thiếu mốc Entry/SL/TP để đưa vào Bot.'); return false;
+    }
+    if (state.botOrders.some(o => o.key === p.key)) {
+      if (!silent) showToast('Mô hình này đã có trong danh sách Bot.'); return false;
+    }
+    const side = p.dir === 'bull' ? 'BUY' : 'SELL';
+    const ord = {
+      key: p.key, sym: p.sym, tf: p.tf,
+      patId: p.patId, nameVi: p.nameVi, nameEn: p.nameEn, cat: p.cat,
+      score: p.score || 0, isPrimary: !!p.isPrimary,
+      side, entry: +p.breakLevel, sl: +p.invalid, tp: +p.target,
+      rr: p.rr || +(Math.abs(p.target - p.breakLevel) / Math.max(1e-9, Math.abs(p.breakLevel - p.invalid))).toFixed(2),
+      signalTs: p.completionTs, createdTs: Date.now(),
+      status: p.completed ? 'open' : 'pending',
+      resultR: null, closeReason: '', note: p.suggestion || '',
+    };
+    evalBotOrderOutcome(ord);
+    state.botOrders.unshift(ord);
+    saveBotOrders();
+    if (!silent) { showToast(`Đã đẩy ${p.sym} ${TF_LBL[p.tf]} ${side} (${p.nameVi}) vào Bot thử!`); renderAll(); }
+    return true;
+  }
+
+  function syncAllQualifiedToBot(silent = false) {
+    let added = 0;
+    const qualified = state.detected
+      .filter(p => !p.invalidated && (p.score || 0) >= 55 && p.dir !== 'wait' && (p.rr || 0) >= 1.0 && Number.isFinite(p.breakLevel) && Number.isFinite(p.invalid) && Number.isFinite(p.target))
+      .sort((a, b) => (b.score || 0) - (a.score || 0));
+    for (const p of qualified) {
+      if (pushPatternToBot(p, true)) added++;
+    }
+    // Re-evaluate existing active bot orders on latest candles
+    state.botOrders.forEach(o => { if (o.status === 'pending' || o.status === 'open') evalBotOrderOutcome(o); });
+    saveBotOrders();
+    if (!silent) showToast(added > 0 ? `Đã đồng bộ thêm ${added} lệnh mới vào Bot thử!` : 'Tất cả mô hình ≥55đ đã có trong Bot.');
+    return added;
+  }
+
+  async function fetchBinance(tf) {
+    const url = `https://data-api.binance.vision/api/v3/klines?symbol=BTCUSDT&interval=${tf}&limit=260`;
+    const res = await fetch(url);
+    if (!res.ok) throw new Error('Binance HTTP ' + res.status);
+    const data = await res.json();
+    const now = Date.now(), step = TF_MS[tf];
+    return data
+      .map(r => ({ t: +r[0], o: +r[1], h: +r[2], l: +r[3], c: +r[4], v: +r[5] }))
+      .filter(b => Number.isFinite(b.t) && Number.isFinite(b.c) && (b.t + step <= now));
+  }
+
+  async function fetchTwelveData(tf) {
+    const key = getTdKey();
+    const url = `https://api.twelvedata.com/time_series?symbol=XAU/USD&interval=${TD_IV[tf]}&outputsize=260&timezone=UTC&apikey=${encodeURIComponent(key)}`;
+    const res = await fetch(url);
+    if (!res.ok) throw new Error('TwelveData HTTP ' + res.status);
+    const d = await res.json();
+    if (d.status === 'error') throw new Error(d.message || 'TwelveData error');
+    if (!Array.isArray(d.values)) throw new Error('Không có dữ liệu XAU');
+    const now = Date.now(), step = TF_MS[tf];
+    return d.values
+      .map(x => {
+        const ts = Date.parse(x.datetime.replace(' ', 'T') + 'Z');
+        return { t: ts, o: +x.open, h: +x.high, l: +x.low, c: +x.close, v: +(x.volume || 1) };
+      })
+      .filter(b => Number.isFinite(b.t) && Number.isFinite(b.c) && (b.t + step <= now) && ((tf === '1d' || tf === '1w' || tf === '1M') || !isXauBadBar(b)))
+      .sort((a, b) => a.t - b.t);
+  }
+
+  // ---------- BODY-ONLY PIVOT & GEOMETRY HELPERS ----------
+  function bodyHi(b) { return Math.max(b.o, b.c); }
+  function bodyLo(b) { return Math.min(b.o, b.c); }
+
+  function calcAtr(arr, p = 14) {
+    const out = new Array(arr.length).fill(0);
+    let sum = 0;
+    for (let i = 0; i < arr.length; i++) {
+      const tr = i === 0 ? (arr[i].h - arr[i].l)
+        : Math.max(arr[i].h - arr[i].l, Math.abs(arr[i].h - arr[i - 1].c), Math.abs(arr[i].l - arr[i - 1].c));
+      if (i < p) { sum += tr; out[i] = sum / (i + 1); }
+      else { out[i] = (out[i - 1] * (p - 1) + tr) / p; }
+    }
+    return out;
+  }
+
+  // Body-only swing detector (wicks stored strictly for breakout/target reference)
+  function getBodyPivots(arr, L = 4) {
+    const raw = [];
+    for (let i = L; i < arr.length - L; i++) {
+      const ch = bodyHi(arr[i]), cl = bodyLo(arr[i]);
+      let isH = true, isL = true;
+      for (let j = i - L; j <= i + L; j++) {
+        if (j === i) continue;
+        if (bodyHi(arr[j]) >= ch) isH = false;
+        if (bodyLo(arr[j]) <= cl) isL = false;
+      }
+      if (isH) raw.push({ idx: i, t: arr[i].t, kind: 'H', bPrice: ch, wPrice: arr[i].h });
+      if (isL) raw.push({ idx: i, t: arr[i].t, kind: 'L', bPrice: cl, wPrice: arr[i].l });
+    }
+    raw.sort((a, b) => a.idx - b.idx);
+    // Alternate H/L keeping extreme body
+    const out = [];
+    for (const p of raw) {
+      if (!out.length) { out.push(p); continue; }
+      const last = out[out.length - 1];
+      if (last.kind === p.kind) {
+        if ((p.kind === 'H' && p.bPrice > last.bPrice) || (p.kind === 'L' && p.bPrice < last.bPrice)) {
+          out[out.length - 1] = p;
+        }
+      } else {
+        out.push(p);
+      }
+    }
+    return out;
+  }
+
+  function linReg(pts) {
+    const n = pts.length;
+    if (n < 2) return null;
+    let sx = 0, sy = 0, sxx = 0, sxy = 0;
+    for (const p of pts) { sx += p.idx; sy += p.bPrice; sxx += p.idx * p.idx; sxy += p.idx * p.bPrice; }
+    const denom = n * sxx - sx * sx;
+    if (Math.abs(denom) < 1e-9) return null;
+    const m = (n * sxy - sx * sy) / denom;
+    const b = (sy - m * sx) / n;
+    return { m, b, at: x => m * x + b };
+  }
+
+  function near(a, b, tol) { return Math.abs(a - b) <= tol; }
+
+  // ---------- ALL 18 CHART PATTERNS DETECTOR ----------
+  function detectPatternsForSeries(sym, tf, arr) {
+    const minBars = tf === '1M' ? 18 : (tf === '1w' ? 30 : 45);
+    if (!Array.isArray(arr) || arr.length < minBars) return [];
+    const results = [];
+    const atr = calcAtr(arr, 14);
+    const L = (tf === '1M' || tf === '1w') ? 2 : (tf === '1d' ? 3 : 4);
+    const pivs = getBodyPivots(arr, L);
+    const highs = pivs.filter(p => p.kind === 'H');
+    const lows = pivs.filter(p => p.kind === 'L');
+    const n = arr.length;
+    const last = arr[n - 1];
+    const lastAtr = atr[n - 1] || last.c * 0.004;
+
+    const pushPat = (patId, cfg) => {
+      const def = PAT_MAP[patId];
+      if (!def) return;
+      const startIdx = cfg.startIdx;
+      const endIdx = cfg.endIdx;
+      const completionTs = arr[Math.min(n - 1, endIdx)]?.t || last.t;
+      const key = `${sym}|${tf}|${patId}|${completionTs}`;
+      if (results.some(r => r.key === key)) return;
+      const dir = cfg.dir || def.dir;
+      const status = cfg.completed ? (cfg.breakoutHit ? 'BREAKOUT' : 'DONE') : 'FORMING';
+      const target = cfg.target ?? null;
+      const invalid = cfg.invalid ?? null;
+      const breakLevel = cfg.breakLevel ?? null;
+      let suggestion = cfg.suggestion || '';
+      if (!suggestion) {
+        if (status === 'FORMING') {
+          suggestion = breakLevel != null
+            ? `Theo dõi đóng nến ${TF_LBL[tf]} ${dir === 'bear' ? 'dưới' : 'trên'} ${fmtNum(breakLevel, sym)} để xác nhận.`
+            : def.bias;
+        } else if (dir === 'bull') {
+          suggestion = `Đã hoàn thành hướng TĂNG. Canh retest quanh ${fmtNum(breakLevel, sym)}, vô hiệu dưới ${fmtNum(invalid, sym)}, mục tiêu ${fmtNum(target, sym)}.`;
+        } else if (dir === 'bear') {
+          suggestion = `Đã hoàn thành hướng GIẢM. Canh retest quanh ${fmtNum(breakLevel, sym)}, vô hiệu trên ${fmtNum(invalid, sym)}, mục tiêu ${fmtNum(target, sym)}.`;
+        } else {
+          suggestion = `Chờ nến ${TF_LBL[tf]} đóng cửa thoát khỏi biên mô hình (${fmtNum(breakLevel, sym)}).`;
+        }
+      }
+      results.push({
+        id: key, key, sym, tf, patId, cat: def.cat,
+        nameVi: def.vi, nameEn: def.en, dir, status,
+        completed: !!cfg.completed, breakoutHit: !!cfg.breakoutHit,
+        startIdx, endIdx, completionTs,
+        breakLevel, target, invalid,
+        lines: cfg.lines || [],
+        points: cfg.points || [],
+        suggestion,
+      });
+    };
+
+    const tolPct = (p) => Math.max(lastAtr * 0.65, p * 0.0028);
+
+    // 1. DOUBLE BOTTOM (W)
+    for (let i = lows.length - 1; i >= 1 && lows.length - i <= 5; i--) {
+      const l2 = lows[i], l1 = lows[i - 1];
+      if (l2.idx - l1.idx < 5 || n - 1 - l2.idx > 55) continue;
+      if (!near(l1.bPrice, l2.bPrice, tolPct(l2.bPrice))) continue;
+      const midHs = highs.filter(h => h.idx > l1.idx && h.idx < l2.idx);
+      if (!midHs.length) continue;
+      const neck = midHs.reduce((a, b) => b.bPrice > a.bPrice ? b : a);
+      const height = neck.bPrice - Math.min(l1.bPrice, l2.bPrice);
+      if (height < lastAtr * 1.1) continue;
+      let brkIdx = -1;
+      for (let k = l2.idx + 1; k < n; k++) {
+        if (arr[k].c > neck.bPrice) { brkIdx = k; break; }
+      }
+      const failed = brkIdx < 0 && last.c < Math.min(l1.wPrice, l2.wPrice);
+      if (failed) continue;
+      pushPat('double_bottom', {
+        dir: 'bull', startIdx: l1.idx, endIdx: brkIdx >= 0 ? brkIdx : l2.idx,
+        completed: brkIdx >= 0, breakoutHit: brkIdx >= 0,
+        breakLevel: neck.bPrice, target: neck.bPrice + height, invalid: Math.min(l1.wPrice, l2.wPrice),
+        points: [l1, neck, l2],
+        lines: [
+          { type: 'poly', pts: [[l1.idx, l1.bPrice], [neck.idx, neck.bPrice], [l2.idx, l2.bPrice]], color: '#10b981' },
+          { type: 'h', x1: l1.idx, x2: brkIdx >= 0 ? brkIdx + 4 : n - 1, y: neck.bPrice, color: '#38bdf8', dash: true, lbl: 'Neckline' }
+        ],
+      });
+      break;
+    }
+
+    // 2. DOUBLE TOP (M)
+    for (let i = highs.length - 1; i >= 1 && highs.length - i <= 5; i--) {
+      const h2 = highs[i], h1 = highs[i - 1];
+      if (h2.idx - h1.idx < 5 || n - 1 - h2.idx > 55) continue;
+      if (!near(h1.bPrice, h2.bPrice, tolPct(h2.bPrice))) continue;
+      const midLs = lows.filter(l => l.idx > h1.idx && l.idx < h2.idx);
+      if (!midLs.length) continue;
+      const neck = midLs.reduce((a, b) => b.bPrice < a.bPrice ? b : a);
+      const height = Math.max(h1.bPrice, h2.bPrice) - neck.bPrice;
+      if (height < lastAtr * 1.1) continue;
+      let brkIdx = -1;
+      for (let k = h2.idx + 1; k < n; k++) {
+        if (arr[k].c < neck.bPrice) { brkIdx = k; break; }
+      }
+      if (brkIdx < 0 && last.c > Math.max(h1.wPrice, h2.wPrice)) continue;
+      pushPat('double_top', {
+        dir: 'bear', startIdx: h1.idx, endIdx: brkIdx >= 0 ? brkIdx : h2.idx,
+        completed: brkIdx >= 0, breakoutHit: brkIdx >= 0,
+        breakLevel: neck.bPrice, target: neck.bPrice - height, invalid: Math.max(h1.wPrice, h2.wPrice),
+        points: [h1, neck, h2],
+        lines: [
+          { type: 'poly', pts: [[h1.idx, h1.bPrice], [neck.idx, neck.bPrice], [h2.idx, h2.bPrice]], color: '#ef4444' },
+          { type: 'h', x1: h1.idx, x2: brkIdx >= 0 ? brkIdx + 4 : n - 1, y: neck.bPrice, color: '#38bdf8', dash: true, lbl: 'Neckline' }
+        ],
+      });
+      break;
+    }
+
+    // 3. HEAD & SHOULDERS
+    for (let i = highs.length - 1; i >= 2 && highs.length - i <= 5; i--) {
+      const rS = highs[i], head = highs[i - 1], lS = highs[i - 2];
+      if (n - 1 - rS.idx > 60) continue;
+      if (!(head.bPrice > lS.bPrice && head.bPrice > rS.bPrice)) continue;
+      if (!near(lS.bPrice, rS.bPrice, tolPct(head.bPrice) * 1.5)) continue;
+      const t1s = lows.filter(l => l.idx > lS.idx && l.idx < head.idx);
+      const t2s = lows.filter(l => l.idx > head.idx && l.idx < rS.idx);
+      if (!t1s.length || !t2s.length) continue;
+      const n1 = t1s.reduce((a, b) => b.bPrice < a.bPrice ? b : a);
+      const n2 = t2s.reduce((a, b) => b.bPrice < a.bPrice ? b : a);
+      const neckFn = x => n1.bPrice + (n2.bPrice - n1.bPrice) * ((x - n1.idx) / Math.max(1, n2.idx - n1.idx));
+      const height = head.bPrice - neckFn(head.idx);
+      if (height < lastAtr * 1.4) continue;
+      let brkIdx = -1;
+      for (let k = rS.idx + 1; k < n; k++) {
+        if (arr[k].c < neckFn(k)) { brkIdx = k; break; }
+      }
+      const refNeck = neckFn(brkIdx >= 0 ? brkIdx : n - 1);
+      pushPat('head_shoulders', {
+        dir: 'bear', startIdx: lS.idx, endIdx: brkIdx >= 0 ? brkIdx : rS.idx,
+        completed: brkIdx >= 0, breakoutHit: brkIdx >= 0,
+        breakLevel: refNeck, target: refNeck - height, invalid: head.wPrice,
+        points: [lS, n1, head, n2, rS],
+        lines: [
+          { type: 'poly', pts: [[lS.idx, lS.bPrice], [n1.idx, n1.bPrice], [head.idx, head.bPrice], [n2.idx, n2.bPrice], [rS.idx, rS.bPrice]], color: '#ef4444' },
+          { type: 'seg', x1: n1.idx, y1: n1.bPrice, x2: n - 1, y2: neckFn(n - 1), color: '#38bdf8', dash: true, lbl: 'Neckline' }
+        ],
+      });
+      break;
+    }
+
+    // 4. INVERSE HEAD & SHOULDERS
+    for (let i = lows.length - 1; i >= 2 && lows.length - i <= 5; i--) {
+      const rS = lows[i], head = lows[i - 1], lS = lows[i - 2];
+      if (n - 1 - rS.idx > 60) continue;
+      if (!(head.bPrice < lS.bPrice && head.bPrice < rS.bPrice)) continue;
+      if (!near(lS.bPrice, rS.bPrice, tolPct(head.bPrice) * 1.5)) continue;
+      const p1s = highs.filter(h => h.idx > lS.idx && h.idx < head.idx);
+      const p2s = highs.filter(h => h.idx > head.idx && h.idx < rS.idx);
+      if (!p1s.length || !p2s.length) continue;
+      const n1 = p1s.reduce((a, b) => b.bPrice > a.bPrice ? b : a);
+      const n2 = p2s.reduce((a, b) => b.bPrice > a.bPrice ? b : a);
+      const neckFn = x => n1.bPrice + (n2.bPrice - n1.bPrice) * ((x - n1.idx) / Math.max(1, n2.idx - n1.idx));
+      const height = neckFn(head.idx) - head.bPrice;
+      if (height < lastAtr * 1.4) continue;
+      let brkIdx = -1;
+      for (let k = rS.idx + 1; k < n; k++) {
+        if (arr[k].c > neckFn(k)) { brkIdx = k; break; }
+      }
+      const refNeck = neckFn(brkIdx >= 0 ? brkIdx : n - 1);
+      pushPat('inv_head_shoulders', {
+        dir: 'bull', startIdx: lS.idx, endIdx: brkIdx >= 0 ? brkIdx : rS.idx,
+        completed: brkIdx >= 0, breakoutHit: brkIdx >= 0,
+        breakLevel: refNeck, target: refNeck + height, invalid: head.wPrice,
+        points: [lS, n1, head, n2, rS],
+        lines: [
+          { type: 'poly', pts: [[lS.idx, lS.bPrice], [n1.idx, n1.bPrice], [head.idx, head.bPrice], [n2.idx, n2.bPrice], [rS.idx, rS.bPrice]], color: '#10b981' },
+          { type: 'seg', x1: n1.idx, y1: n1.bPrice, x2: n - 1, y2: neckFn(n - 1), color: '#38bdf8', dash: true, lbl: 'Neckline' }
+        ],
+      });
+      break;
+    }
+
+    // 5. TRIPLE TOP & 6. TRIPLE BOTTOM
+    if (highs.length >= 3) {
+      const h3 = highs[highs.length - 1], h2 = highs[highs.length - 2], h1 = highs[highs.length - 3];
+      const avgH = (h1.bPrice + h2.bPrice + h3.bPrice) / 3;
+      const t = tolPct(avgH) * 1.15;
+      if (n - 1 - h3.idx <= 55 && Math.abs(h1.bPrice - avgH) <= t && Math.abs(h2.bPrice - avgH) <= t && Math.abs(h3.bPrice - avgH) <= t) {
+        const mids = lows.filter(l => l.idx > h1.idx && l.idx < h3.idx);
+        if (mids.length >= 1) {
+          const neck = Math.min(...mids.map(m => m.bPrice));
+          const ht = avgH - neck;
+          if (ht >= lastAtr * 1.1) {
+            let brkIdx = -1;
+            for (let k = h3.idx + 1; k < n; k++) if (arr[k].c < neck) { brkIdx = k; break; }
+            pushPat('triple_top', {
+              dir: 'bear', startIdx: h1.idx, endIdx: brkIdx >= 0 ? brkIdx : h3.idx,
+              completed: brkIdx >= 0, breakoutHit: brkIdx >= 0,
+              breakLevel: neck, target: neck - ht, invalid: Math.max(h1.wPrice, h2.wPrice, h3.wPrice),
+              points: [h1, h2, h3],
+              lines: [
+                { type: 'h', x1: h1.idx, x2: n - 1, y: avgH, color: '#ef4444', dash: true, lbl: 'Kháng cự 3 đỉnh' },
+                { type: 'h', x1: h1.idx, x2: n - 1, y: neck, color: '#38bdf8', dash: true, lbl: 'Hỗ trợ' }
+              ],
+            });
+          }
+        }
+      }
+    }
+    if (lows.length >= 3) {
+      const l3 = lows[lows.length - 1], l2 = lows[lows.length - 2], l1 = lows[lows.length - 3];
+      const avgL = (l1.bPrice + l2.bPrice + l3.bPrice) / 3;
+      const t = tolPct(avgL) * 1.15;
+      if (n - 1 - l3.idx <= 55 && Math.abs(l1.bPrice - avgL) <= t && Math.abs(l2.bPrice - avgL) <= t && Math.abs(l3.bPrice - avgL) <= t) {
+        const mids = highs.filter(h => h.idx > l1.idx && h.idx < l3.idx);
+        if (mids.length >= 1) {
+          const neck = Math.max(...mids.map(m => m.bPrice));
+          const ht = neck - avgL;
+          if (ht >= lastAtr * 1.1) {
+            let brkIdx = -1;
+            for (let k = l3.idx + 1; k < n; k++) if (arr[k].c > neck) { brkIdx = k; break; }
+            pushPat('triple_bottom', {
+              dir: 'bull', startIdx: l1.idx, endIdx: brkIdx >= 0 ? brkIdx : l3.idx,
+              completed: brkIdx >= 0, breakoutHit: brkIdx >= 0,
+              breakLevel: neck, target: neck + ht, invalid: Math.min(l1.wPrice, l2.wPrice, l3.wPrice),
+              points: [l1, l2, l3],
+              lines: [
+                { type: 'h', x1: l1.idx, x2: n - 1, y: avgL, color: '#10b981', dash: true, lbl: 'Hỗ trợ 3 đáy' },
+                { type: 'h', x1: l1.idx, x2: n - 1, y: neck, color: '#38bdf8', dash: true, lbl: 'Kháng cự' }
+              ],
+            });
+          }
+        }
+      }
+    }
+
+    // 7. ROUNDING BOTTOM & 12. CUP AND HANDLE (40–90 bars)
+    if (n >= 55) {
+      const win = Math.min(72, n - 5);
+      const sIdx = n - win;
+      const slice = arr.slice(sIdx);
+      const leftHigh = Math.max(...slice.slice(0, 12).map(bodyHi));
+      const rightHigh = Math.max(...slice.slice(-14).map(bodyHi));
+      const midSlice = slice.slice(Math.floor(win * 0.25), Math.floor(win * 0.75));
+      const midLow = Math.min(...midSlice.map(bodyLo));
+      const depth = Math.min(leftHigh, rightHigh) - midLow;
+      if (near(leftHigh, rightHigh, lastAtr * 1.8) && depth >= lastAtr * 2.5) {
+        const rim = Math.max(leftHigh, rightHigh);
+        const handleSlice = arr.slice(n - 10);
+        const hLow = Math.min(...handleSlice.map(bodyLo));
+        const hasHandle = hLow < rim && (rim - hLow) <= depth * 0.48 && (rim - hLow) >= lastAtr * 0.5;
+        const brk = last.c > rim;
+        pushPat(hasHandle ? 'cup_handle' : 'rounding_bottom', {
+          dir: 'bull', startIdx: sIdx, endIdx: n - 1,
+          completed: brk, breakoutHit: brk,
+          breakLevel: rim, target: rim + depth, invalid: hasHandle ? hLow : midLow,
+          lines: [
+            { type: 'h', x1: sIdx, x2: n - 1, y: rim, color: '#10b981', dash: true, lbl: hasHandle ? 'Miệng cốc' : 'Mép trên' },
+          ],
+        });
+      }
+    }
+
+    // 8. ISLAND REVERSAL (2 opposite gaps isolating 2–12 candles)
+    for (let k = n - 2; k >= Math.max(15, n - 45); k--) {
+      const g2Up = arr[k].l > arr[k - 1].h + lastAtr * 0.25;
+      const g2Dn = arr[k].h < arr[k - 1].l - lastAtr * 0.25;
+      if (!g2Up && !g2Dn) continue;
+      for (let j = k - 2; j >= Math.max(5, k - 12); j--) {
+        const g1Dn = arr[j + 1].h < arr[j].l - lastAtr * 0.25;
+        const g1Up = arr[j + 1].l > arr[j].h + lastAtr * 0.25;
+        if ((g2Up && g1Dn) || (g2Dn && g1Up)) {
+          const dir = g2Up ? 'bull' : 'bear';
+          const isl = arr.slice(j + 1, k);
+          const ext = dir === 'bull' ? Math.min(...isl.map(b => b.l)) : Math.max(...isl.map(b => b.h));
+          pushPat('island_reversal', {
+            dir, startIdx: j, endIdx: k, completed: true, breakoutHit: true,
+            breakLevel: arr[k].o, target: dir === 'bull' ? arr[k].c + lastAtr * 2.5 : arr[k].c - lastAtr * 2.5, invalid: ext,
+            lines: [{ type: 'h', x1: j, x2: n - 1, y: ext, color: '#f59e0b', dash: true, lbl: 'Đảo giá' }],
+          });
+          break;
+        }
+      }
+      break;
+    }
+
+    // 9. BULL FLAG & 10. BEAR FLAG
+    if (n >= 35) {
+      const flagLen = 12, poleLen = 14;
+      const fStart = n - flagLen, pStart = fStart - poleLen;
+      if (pStart >= 0) {
+        const poleMove = arr[fStart].c - arr[pStart].o;
+        const flagSlice = arr.slice(fStart);
+        const fHi = Math.max(...flagSlice.map(bodyHi));
+        const fLo = Math.min(...flagSlice.map(bodyLo));
+        const fRange = fHi - fLo;
+        const regHi = linReg(flagSlice.map((b, i) => ({ idx: fStart + i, bPrice: bodyHi(b) })));
+        const regLo = linReg(flagSlice.map((b, i) => ({ idx: fStart + i, bPrice: bodyLo(b) })));
+        if (poleMove >= lastAtr * 3.0 && fRange <= Math.abs(poleMove) * 0.52 && regHi && regLo && regHi.m < 0 && regLo.m < 0) {
+          const brk = last.c > regHi.at(n - 1);
+          pushPat('bull_flag', {
+            dir: 'bull', startIdx: pStart, endIdx: n - 1,
+            completed: brk, breakoutHit: brk,
+            breakLevel: regHi.at(n - 1), target: regHi.at(n - 1) + Math.abs(poleMove), invalid: fLo,
+            lines: [
+              { type: 'seg', x1: fStart, y1: regHi.at(fStart), x2: n - 1, y2: regHi.at(n - 1), color: '#10b981' },
+              { type: 'seg', x1: fStart, y1: regLo.at(fStart), x2: n - 1, y2: regLo.at(n - 1), color: '#10b981' },
+            ],
+          });
+        } else if (poleMove <= -lastAtr * 3.0 && fRange <= Math.abs(poleMove) * 0.52 && regHi && regLo && regHi.m > 0 && regLo.m > 0) {
+          const brk = last.c < regLo.at(n - 1);
+          pushPat('bear_flag', {
+            dir: 'bear', startIdx: pStart, endIdx: n - 1,
+            completed: brk, breakoutHit: brk,
+            breakLevel: regLo.at(n - 1), target: regLo.at(n - 1) - Math.abs(poleMove), invalid: fHi,
+            lines: [
+              { type: 'seg', x1: fStart, y1: regHi.at(fStart), x2: n - 1, y2: regHi.at(n - 1), color: '#ef4444' },
+              { type: 'seg', x1: fStart, y1: regLo.at(fStart), x2: n - 1, y2: regLo.at(n - 1), color: '#ef4444' },
+            ],
+          });
+        }
+      }
+    }
+
+    // 11. PENNANT (sharp pole + tight converging triangle)
+    if (n >= 36) {
+      const fLen = 14, pLen = 12;
+      const fStart = n - fLen, pStart = fStart - pLen;
+      const poleMove = arr[fStart].c - arr[pStart].o;
+      const hs = highs.filter(h => h.idx >= fStart - 2);
+      const ls = lows.filter(l => l.idx >= fStart - 2);
+      if (Math.abs(poleMove) >= lastAtr * 3.0 && hs.length >= 2 && ls.length >= 2) {
+        const rh = linReg(hs), rl = linReg(ls);
+        if (rh && rl && rh.m < 0 && rl.m > 0) {
+          const dir = poleMove > 0 ? 'bull' : 'bear';
+          const brk = dir === 'bull' ? last.c > rh.at(n - 1) : last.c < rl.at(n - 1);
+          pushPat('pennant', {
+            dir, startIdx: pStart, endIdx: n - 1, completed: brk, breakoutHit: brk,
+            breakLevel: dir === 'bull' ? rh.at(n - 1) : rl.at(n - 1),
+            target: last.c + (dir === 'bull' ? Math.abs(poleMove) : -Math.abs(poleMove)),
+            invalid: dir === 'bull' ? rl.at(n - 1) : rh.at(n - 1),
+            lines: [
+              { type: 'seg', x1: hs[0].idx, y1: rh.at(hs[0].idx), x2: n - 1, y2: rh.at(n - 1), color: '#f59e0b' },
+              { type: 'seg', x1: ls[0].idx, y1: rl.at(ls[0].idx), x2: n - 1, y2: rl.at(n - 1), color: '#f59e0b' },
+            ],
+          });
+        }
+      }
+    }
+
+    // TRENDLINE-BASED: RECTANGLE, WEDGES, TRIANGLES (last 3 highs & 3 lows within ~85 bars)
+    const rH = highs.filter(h => h.idx >= n - 90).slice(-3);
+    const rL = lows.filter(l => l.idx >= n - 90).slice(-3);
+    if (rH.length >= 2 && rL.length >= 2) {
+      const rh = linReg(rH), rl = linReg(rL);
+      if (rh && rl) {
+        const sIdx = Math.min(rH[0].idx, rL[0].idx);
+        const span = Math.max(10, n - 1 - sIdx);
+        const flatThr = (lastAtr * 0.6) / span;
+        const hFlat = Math.abs(rh.m) <= flatThr;
+        const lFlat = Math.abs(rl.m) <= flatThr;
+        const upH = rh.at(n - 1), loL = rl.at(n - 1);
+        const startGap = rh.at(sIdx) - rl.at(sIdx);
+        const endGap = upH - loL;
+        const converging = endGap > 0 && endGap < startGap * 0.88;
+        const height = Math.max(lastAtr, startGap);
+
+        // 13. RECTANGLE
+        if (rH.length >= 2 && rL.length >= 2 && hFlat && lFlat && height >= lastAtr * 1.2) {
+          const avgH = rH.reduce((s, p) => s + p.bPrice, 0) / rH.length;
+          const avgL = rL.reduce((s, p) => s + p.bPrice, 0) / rL.length;
+          const brkUp = last.c > avgH, brkDn = last.c < avgL;
+          pushPat('rectangle', {
+            dir: brkUp ? 'bull' : brkDn ? 'bear' : 'wait',
+            startIdx: sIdx, endIdx: n - 1, completed: brkUp || brkDn, breakoutHit: brkUp || brkDn,
+            breakLevel: brkUp ? avgH : brkDn ? avgL : (avgH + avgL) / 2,
+            target: brkUp ? avgH + (avgH - avgL) : brkDn ? avgL - (avgH - avgL) : avgH,
+            invalid: brkUp ? avgL : avgH,
+            lines: [
+              { type: 'h', x1: sIdx, x2: n - 1, y: avgH, color: '#f59e0b', dash: true, lbl: 'Biên trên' },
+              { type: 'h', x1: sIdx, x2: n - 1, y: avgL, color: '#f59e0b', dash: true, lbl: 'Biên dưới' },
+            ],
+          });
+        }
+        // 16. ASCENDING TRIANGLE
+        else if (hFlat && rl.m > flatThr && endGap > -lastAtr * 0.2) {
+          const avgH = rH.reduce((s, p) => s + p.bPrice, 0) / rH.length;
+          const brk = last.c > avgH;
+          pushPat('ascending_triangle', {
+            dir: 'bull', startIdx: sIdx, endIdx: n - 1, completed: brk, breakoutHit: brk,
+            breakLevel: avgH, target: avgH + height, invalid: loL,
+            lines: [
+              { type: 'h', x1: sIdx, x2: n - 1, y: avgH, color: '#10b981', dash: true, lbl: 'Kháng cự' },
+              { type: 'seg', x1: rL[0].idx, y1: rl.at(rL[0].idx), x2: n - 1, y2: loL, color: '#10b981' },
+            ],
+          });
+        }
+        // 17. DESCENDING TRIANGLE
+        else if (lFlat && rh.m < -flatThr && endGap > -lastAtr * 0.2) {
+          const avgL = rL.reduce((s, p) => s + p.bPrice, 0) / rL.length;
+          const brk = last.c < avgL;
+          pushPat('descending_triangle', {
+            dir: 'bear', startIdx: sIdx, endIdx: n - 1, completed: brk, breakoutHit: brk,
+            breakLevel: avgL, target: avgL - height, invalid: upH,
+            lines: [
+              { type: 'seg', x1: rH[0].idx, y1: rh.at(rH[0].idx), x2: n - 1, y2: upH, color: '#ef4444' },
+              { type: 'h', x1: sIdx, x2: n - 1, y: avgL, color: '#ef4444', dash: true, lbl: 'Hỗ trợ' },
+            ],
+          });
+        }
+        // 18. SYMMETRICAL TRIANGLE
+        else if (rh.m < -flatThr && rl.m > flatThr && converging) {
+          const brkUp = last.c > upH, brkDn = last.c < loL;
+          pushPat('symmetrical_triangle', {
+            dir: brkUp ? 'bull' : brkDn ? 'bear' : 'wait',
+            startIdx: sIdx, endIdx: n - 1, completed: brkUp || brkDn, breakoutHit: brkUp || brkDn,
+            breakLevel: brkUp ? upH : brkDn ? loL : (upH + loL) / 2,
+            target: brkUp ? upH + height : brkDn ? loL - height : null,
+            invalid: brkUp ? loL : upH,
+            lines: [
+              { type: 'seg', x1: rH[0].idx, y1: rh.at(rH[0].idx), x2: n - 1, y2: upH, color: '#38bdf8' },
+              { type: 'seg', x1: rL[0].idx, y1: rl.at(rL[0].idx), x2: n - 1, y2: loL, color: '#38bdf8' },
+            ],
+          });
+        }
+        // 14. RISING WEDGE
+        else if (rh.m > flatThr && rl.m > flatThr && rl.m > rh.m && converging) {
+          const brk = last.c < loL;
+          pushPat('rising_wedge', {
+            dir: 'bear', startIdx: sIdx, endIdx: n - 1, completed: brk, breakoutHit: brk,
+            breakLevel: loL, target: rl.at(sIdx), invalid: upH,
+            lines: [
+              { type: 'seg', x1: rH[0].idx, y1: rh.at(rH[0].idx), x2: n - 1, y2: upH, color: '#ef4444' },
+              { type: 'seg', x1: rL[0].idx, y1: rl.at(rL[0].idx), x2: n - 1, y2: loL, color: '#ef4444' },
+            ],
+          });
+        }
+        // 15. FALLING WEDGE
+        else if (rh.m < -flatThr && rl.m < -flatThr && rh.m < rl.m && converging) {
+          const brk = last.c > upH;
+          pushPat('falling_wedge', {
+            dir: 'bull', startIdx: sIdx, endIdx: n - 1, completed: brk, breakoutHit: brk,
+            breakLevel: upH, target: rh.at(sIdx), invalid: loL,
+            lines: [
+              { type: 'seg', x1: rH[0].idx, y1: rh.at(rH[0].idx), x2: n - 1, y2: upH, color: '#10b981' },
+              { type: 'seg', x1: rL[0].idx, y1: rl.at(rL[0].idx), x2: n - 1, y2: loL, color: '#10b981' },
+            ],
+          });
+        }
+      }
+    }
+
+    return results;
+  }
+
+  function recordCompletedToJournal(list) {
+    let added = 0;
+    for (const p of list) {
+      if (!p.completed) continue;
+      if (state.journal.some(j => j.key === p.key)) continue;
+      state.journal.unshift({
+        key: p.key,
+        completionTs: p.completionTs,
+        sym: p.sym,
+        tf: p.tf,
+        patId: p.patId,
+        cat: p.cat,
+        nameVi: p.nameVi,
+        nameEn: p.nameEn,
+        dir: p.dir,
+        breakLevel: p.breakLevel,
+        target: p.target,
+        invalid: p.invalid,
+        suggestion: p.suggestion,
+        status: p.breakoutHit ? 'Đã breakout' : 'Hoàn thành',
+        manual: false,
+      });
+      added++;
+    }
+    if (added > 0) {
+      state.journal.sort((a, b) => (b.completionTs || 0) - (a.completionTs || 0));
+      saveJournal();
+    }
+    return added;
+  }
+
+  // ---------- SCAN PIPELINE ----------
+  async function scanAll(force = false) {
+    if (state.busy) return;
+    state.busy = true;
+    document.getElementById('btnRefresh').disabled = true;
+    setStatus('Đang quét dữ liệu BTC & XAU...', 'busy');
+    setWarn('');
+
+    const cache = loadCache();
+    const now = Date.now();
+    const errs = [];
+    const targets = [];
+    for (const sym of ['BTCUSDT', 'XAUUSD']) {
+      for (const tf of TF_LIST) targets.push({ sym, tf });
+    }
+
+    let tdCalls = 0;
+    for (const { sym, tf } of targets) {
+      const k = `${sym}_${tf}`;
+      const hit = cache[k];
+      const minReq = tf === '1M' ? 18 : (tf === '1w' ? 30 : 45);
+      if (!force && hit && Array.isArray(hit.bars) && hit.bars.length >= minReq && (now - hit.ts < CACHE_TTL_MS)) {
+        state.candles[k] = hit.bars;
+        continue;
+      }
+      try {
+        if (sym === 'BTCUSDT') {
+          setStatus(`Đang tải BTCUSDT ${TF_LBL[tf]}...`, 'busy');
+          const bars = await fetchBinance(tf);
+          if (bars.length >= minReq) {
+            state.candles[k] = bars;
+            cache[k] = { ts: now, bars };
+          }
+        } else {
+          if (tdCalls > 0) await new Promise(r => setTimeout(r, 1100)); // gentle pacing for Twelve Data free tier
+          tdCalls++;
+          setStatus(`Đang tải XAUUSD ${TF_LBL[tf]}...`, 'busy');
+          const bars = await fetchTwelveData(tf);
+          if (bars.length >= minReq) {
+            state.candles[k] = bars;
+            cache[k] = { ts: now, bars };
+          }
+        }
+      } catch (err) {
+        if (hit && Array.isArray(hit.bars) && hit.bars.length >= minReq) {
+          state.candles[k] = hit.bars;
+          errs.push(`${sym} ${TF_LBL[tf]} (dùng cache)`);
+        } else {
+          errs.push(`${sym} ${TF_LBL[tf]}: ${err.message}`);
+        }
+      }
+    }
+    saveCache(cache);
+
+    const allPat = [];
+    for (const { sym, tf } of targets) {
+      const bars = state.candles[`${sym}_${tf}`];
+      const minP = tf === '1M' ? 18 : (tf === '1w' ? 30 : 45);
+      if (bars && bars.length >= minP) {
+        allPat.push(...detectPatternsForSeries(sym, tf, bars));
+      }
+    }
+    scoreAndRankPatterns(allPat);
+    allPat.sort((a, b) => ((b.completionTs || 0) - (a.completionTs || 0)) || (b.score - a.score));
+    state.detected = allPat;
+    const newlyLogged = recordCompletedToJournal(allPat);
+    const botAdded = syncAllQualifiedToBot(true);
+    if (!state.selectedId && allPat.length) state.selectedId = allPat[0].id;
+
+    state.busy = false;
+    document.getElementById('btnRefresh').disabled = false;
+    const timeStr = fmtTimeVN(Date.now()).slice(11);
+    if (errs.length) {
+      setStatus(`Quét xong ${timeStr} (${errs.length} lưu ý)`, 'err');
+      setWarn(`Một số khung chưa tải được trực tiếp (${errs.slice(0, 3).join('; ')}${errs.length > 3 ? '...' : ''}). Dữ liệu cache & nhật ký vẫn được giữ nguyên.`);
+    } else {
+      setStatus(`Cập nhật live lúc ${timeStr}`, 'ok');
+    }
+    if (newlyLogged > 0 || botAdded > 0) showToast(`+${newlyLogged} nhật ký · +${botAdded} lệnh Bot thử`);
+    renderAll();
+  }
+
+  // ---------- FILTERING & RENDERING ----------
+  function getFilteredDetected() {
+    const arr = state.detected.filter(p => {
+      if (state.symFilter !== 'ALL' && p.sym !== state.symFilter) return false;
+      if (state.tfFilter !== 'ALL' && p.tf !== state.tfFilter) return false;
+      if (state.catFilter !== 'ALL' && p.cat !== state.catFilter) return false;
+      if (state.stFilter === 'DONE' && !p.completed) return false;
+      if (state.stFilter === 'FORMING' && p.completed) return false;
+      return true;
+    });
+    if (state.sortMode === 'time') return [...arr].sort((a, b) => (b.completionTs || 0) - (a.completionTs || 0));
+    return [...arr].sort((a, b) => ((b.score || 0) - (a.score || 0)) || ((b.completionTs || 0) - (a.completionTs || 0)));
+  }
+
+  function renderPrimaryBias() {
+    const box = document.getElementById('primaryBiasBanner');
+    if (!box) return;
+    box.innerHTML = ['XAUUSD', 'BTCUSDT'].map(sym => {
+      const icon = sym === 'XAUUSD' ? '🥇' : '₿';
+      const list = state.detected.filter(p => p.sym === sym).sort((a, b) => (b.score || 0) - (a.score || 0));
+      const top = list.find(x => x.isPrimary) || list[0];
+      if (!top) {
+        return `<div class="bias-card"><div class="bias-hd"><span class="bias-sym">${icon} ${sym}</span><span class="pill wait">Chưa có mô hình</span></div><div class="bias-sub">Chờ quét dữ liệu live hoặc bấm <b>Quét Live</b>.</div></div>`;
+      }
+      const cls = top.dir === 'bull' ? 'bull' : top.dir === 'bear' ? 'bear' : '';
+      const tfSummary = TF_LIST.map(tf => {
+        const best = list.filter(x => !x.invalidated && x.tf === tf)[0];
+        if (!best) return `${TF_LBL[tf]}: —`;
+        const arrow = best.dir === 'bull' ? '↑' : best.dir === 'bear' ? '↓' : '↔';
+        return `<b>${TF_LBL[tf]}</b>:${arrow}`;
+      }).join(' · ');
+      return `
+        <div class="bias-card ${cls}" data-bprev="${top.key}" title="Ấn để xem biểu đồ mô hình">
+          <div class="bias-hd">
+            <span class="bias-sym">${icon} ${sym} <span class="pill primary-star">★ CHÍNH</span></span>
+            <span style="display:flex;gap:5px;align-items:center">
+              <span class="score-badge ${top.score >= 70 ? 'high' : top.score >= 55 ? 'mid' : 'low'}">${top.score}/100</span>
+              ${dirPill(top.dir)}
+            </span>
+          </div>
+          <div class="bias-main">${TF_LBL[top.tf]} · ${top.nameVi} <span style="font-weight:500;color:var(--text-3)">(${top.nameEn})</span></div>
+          ${top.escalatedFrom ? `<div class="bias-escalate">⚠️ <b>${TF_LBL[top.escalatedFrom.tf]} ${top.escalatedFrom.nameVi}</b> đã bị phá → đề xuất theo mô hình cấp cao hơn: <b>${TF_LBL[top.tf]} ${top.nameVi}</b></div>` : ''}
+          <div class="bias-sub">
+            <span>Break: <b>${fmtNum(top.breakLevel, sym)}</b></span>
+            <span>TP: <b>${fmtNum(top.target, sym)}</b></span>
+            <span>SL: <b>${fmtNum(top.invalid, sym)}</b></span>
+            <span>${tfSummary}</span>
+          </div>
+        </div>
+      `;
+    }).join('');
+    box.querySelectorAll('[data-bprev]').forEach(el => {
+      el.addEventListener('click', () => {
+        const pat = state.detected.find(x => x.key === el.dataset.bprev);
+        if (pat) openQuickPreview(pat);
+      });
+    });
+  }
+
+  function renderBotTable() {
+    const orders = state.botOrders.filter(o => {
+      if (state.symFilter !== 'ALL' && o.sym !== state.symFilter) return false;
+      if (state.tfFilter !== 'ALL' && o.tf !== state.tfFilter) return false;
+      if (state.catFilter !== 'ALL' && o.cat !== state.catFilter) return false;
+      return true;
+    });
+    const wins = orders.filter(o => o.status === 'win').length;
+    const losses = orders.filter(o => o.status === 'loss').length;
+    const closed = wins + losses;
+    const openCnt = orders.filter(o => o.status === 'open').length;
+    const pendCnt = orders.filter(o => o.status === 'pending').length;
+    const wr = closed > 0 ? ((wins / closed) * 100).toFixed(1) + '%' : '—';
+    const netR = orders.reduce((s, o) => s + (Number.isFinite(o.resultR) ? o.resultR : 0), 0);
+    document.getElementById('botKpiRow').innerHTML = `
+      <div class="bot-kpi"><span>Tổng lệnh Bot</span><b>${orders.length}</b></div>
+      <div class="bot-kpi"><span>Đang mở / Chờ</span><b>${openCnt} / ${pendCnt}</b></div>
+      <div class="bot-kpi"><span>Thắng / Thua</span><b style="color:var(--green)">${wins}W</b> / <b style="color:var(--red)">${losses}L</b></div>
+      <div class="bot-kpi"><span>Win Rate</span><b>${wr}</b></div>
+      <div class="bot-kpi"><span>Tổng R</span><b style="color:${netR >= 0 ? 'var(--green)' : 'var(--red)'}">${netR >= 0 ? '+' : ''}${netR.toFixed(2)}R</b></div>
+    `;
+    const tbody = document.getElementById('botOrdersBody');
+    if (!orders.length) {
+      tbody.innerHTML = `<tr><td colspan="10" class="empty-state">Chưa có lệnh Bot thử khớp bộ lọc.<br>Bấm <b>⚡ Đồng bộ mô hình ≥55đ</b> hoặc bấm <b>+ Đẩy vào Bot</b> ở từng mô hình.</td></tr>`;
+      return;
+    }
+    const stPill = st => st === 'win' ? '<span class="pill win">THẮNG</span>' : st === 'loss' ? '<span class="pill loss">THUA</span>' : st === 'open' ? '<span class="pill open">ĐANG MỞ</span>' : st === 'pending' ? '<span class="pill pending">CHỜ KHỚP</span>' : '<span class="pill tri">ĐÃ HỦY</span>';
+    tbody.innerHTML = orders.map(o => `
+      <tr>
+        <td class="num">${fmtTimeVN(o.signalTs)}</td>
+        <td><span class="pill ${o.sym === 'XAUUSD' ? 'xau' : 'btc'}">${o.sym}</span> <span class="pill tf">${TF_LBL[o.tf] || o.tf}</span></td>
+        <td><a href="javascript:void(0)" data-jprev="${o.key}" style="color:var(--text);text-decoration:underline;text-decoration-style:dotted"><b>${o.nameVi}</b></a> ${o.isPrimary ? '<span class="pill primary-star">★</span>' : ''}<br><span class="score-badge ${o.score >= 70 ? 'high' : o.score >= 55 ? 'mid' : 'low'}">${o.score}/100</span></td>
+        <td><span class="pill ${o.side === 'BUY' ? 'bull' : 'bear'}">${o.side}</span></td>
+        <td class="num">${fmtNum(o.entry, o.sym)}</td>
+        <td class="num"><span style="color:var(--red)">SL ${fmtNum(o.sl, o.sym)}</span><br><span style="color:var(--green)">TP ${fmtNum(o.tp, o.sym)}</span></td>
+        <td class="num">1:${(o.rr || 0).toFixed(2)}</td>
+        <td>${stPill(o.status)}${o.closeReason ? `<div style="font-size:10px;color:var(--text-3);margin-top:2px">${o.closeReason}</div>` : ''}</td>
+        <td class="num" style="font-weight:800;color:${(o.resultR || 0) > 0 ? 'var(--green)' : (o.resultR || 0) < 0 ? 'var(--red)' : 'var(--text-3)'}">${Number.isFinite(o.resultR) ? ((o.resultR > 0 ? '+' : '') + o.resultR.toFixed(2) + 'R') : '—'}</td>
+        <td><button class="tb-btn" data-bdel="${o.key}" style="padding:2px 6px;font-size:11px;color:var(--red)">✕</button></td>
+      </tr>
+    `).join('');
+    tbody.querySelectorAll('[data-jprev]').forEach(a => {
+      a.addEventListener('click', () => {
+        const pat = state.detected.find(x => x.key === a.dataset.jprev);
+        if (pat) openQuickPreview(pat); else showToast('Mô hình này thuộc dữ liệu cũ, không còn trên nến hiện tại.');
+      });
+    });
+    tbody.querySelectorAll('[data-bdel]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        state.botOrders = state.botOrders.filter(x => x.key !== btn.dataset.bdel);
+        saveBotOrders(); renderAll();
+      });
+    });
+  }
+
+  function getFilteredJournal() {
+    const q = (document.getElementById('journalSearch')?.value || '').trim().toLowerCase();
+    return state.journal.filter(j => {
+      if (state.symFilter !== 'ALL' && j.sym !== state.symFilter) return false;
+      if (state.tfFilter !== 'ALL' && j.tf !== state.tfFilter) return false;
+      if (state.catFilter !== 'ALL' && j.cat !== state.catFilter) return false;
+      if (q) {
+        const hay = `${j.nameVi} ${j.nameEn} ${j.sym} ${TF_LBL[j.tf] || j.tf} ${j.suggestion || ''}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }
+
+  function dirPill(dir) {
+    if (dir === 'bull') return '<span class="pill bull">↑ TĂNG</span>';
+    if (dir === 'bear') return '<span class="pill bear">↓ GIẢM</span>';
+    return '<span class="pill wait">↔ CHỜ PHÁ</span>';
+  }
+
+  function renderAll() {
+    const list = getFilteredDetected();
+    const jList = getFilteredJournal();
+    document.getElementById('cntLive').textContent = list.length;
+    document.getElementById('cntBot').textContent = state.botOrders.length;
+    document.getElementById('cntJournal').textContent = state.journal.length;
+    document.getElementById('kpiTotal').textContent = list.length;
+    document.getElementById('kpiDone').textContent = list.filter(x => x.completed).length;
+    document.getElementById('kpiBull').textContent = list.filter(x => x.dir === 'bull').length;
+    document.getElementById('kpiBear').textContent = list.filter(x => x.dir === 'bear').length;
+
+    renderPrimaryBias();
+    renderPatList(list);
+    renderSelectedChart(list);
+    renderBotTable();
+    renderJournalTable(jList);
+  }
+
+  function renderPatList(list) {
+    const el = document.getElementById('patList');
+    if (!list.length) {
+      el.innerHTML = `<div class="empty-state">Chưa phát hiện mô hình khớp bộ lọc hiện tại.<br>Hãy đổi bộ lọc hoặc bấm <b>Quét Live</b>.</div>`;
+      return;
+    }
+    if (!list.some(p => p.id === state.selectedId)) state.selectedId = list[0].id;
+    el.innerHTML = list.map(p => {
+      const inBot = state.botOrders.some(o => o.key === p.key);
+      const sCls = (p.score || 0) >= 70 ? 'high' : (p.score || 0) >= 55 ? 'mid' : 'low';
+      const htfTag = p.htfAlign === 'ok' ? '<span class="pill htf-ok">Thuận HTF</span>' : (p.htfAlign === 'bad' ? '<span class="pill htf-bad">Ngược HTF</span>' : '');
+      return `
+      <div class="pat-item ${p.id === state.selectedId ? 'selected' : ''} ${p.invalidated ? 'invalidated' : ''}" data-pid="${p.id}">
+        <div class="pat-top">
+          <span class="score-badge ${sCls}">${p.score || 0}/100</span>
+          ${p.isPrimary ? `<span class="pill primary-star">${p.escalatedFrom ? '★ CHÍNH (Thay thế HTF)' : '★ CHÍNH'}</span>` : ''}
+          ${p.invalidated ? '<span class="pill invalidated">BỊ PHÁ (SL)</span>' : ''}
+          <span class="pill ${p.sym === 'XAUUSD' ? 'xau' : 'btc'}">${p.sym}</span>
+          <span class="pill tf">${TF_LBL[p.tf]}</span>
+          <span class="pill ${CAT_CLS[p.cat]}">${CAT_LBL[p.cat]}</span>
+          ${p.completed ? '<span class="pill done">Hoàn thành</span>' : '<span class="pill form">Đang tạo</span>'}
+          ${dirPill(p.dir)}
+          ${htfTag}
+        </div>
+        <div class="pat-name">${p.nameVi} <span class="pat-en">(${p.nameEn})</span></div>
+        <div class="pat-meta">
+          <span>🕒 ${p.completed ? 'Hoàn thành' : 'Cập nhật'}: <b>${fmtTimeVN(p.completionTs)}</b></span>
+          <span>R:R: <b>${p.rr ? '1:' + p.rr.toFixed(2) : '—'}</b></span>
+        </div>
+        <div class="pat-levels">
+          <div class="lvl-box"><span>Breakout / Neck</span><b>${fmtNum(p.breakLevel, p.sym)}</b></div>
+          <div class="lvl-box"><span>Mục tiêu</span><b>${fmtNum(p.target, p.sym)}</b></div>
+          <div class="lvl-box"><span>Vô hiệu (SL)</span><b>${fmtNum(p.invalid, p.sym)}</b></div>
+        </div>
+        <div class="pat-note"><b>Gợi ý:</b> ${p.suggestion}</div>
+        <div class="pat-actions">
+          <span style="font-size:10.5px;color:${p.invalidated ? 'var(--red)' : 'var(--text-3)'}">${p.invalidated ? (p.invalidatedReason || 'Đã phá mức vô hiệu — bỏ qua') : ((p.score || 0) >= 55 && p.dir !== 'wait' ? 'Đủ chuẩn chạy Bot thử' : 'Theo dõi thêm')}</span>
+          <span style="display:flex;gap:5px"><button class="mini-btn" data-view="${p.key}">👁 Xem</button>${(!p.invalidated && p.dir !== 'wait') ? `<button class="mini-btn ${inBot ? 'added' : ''}" data-push="${p.key}">${inBot ? '✓ Đã trong Bot' : '+ Bot'}</button>` : ''}</span>
+        </div>
+      </div>
+    `;
+    }).join('');
+
+    el.querySelectorAll('.pat-item').forEach(node => {
+      node.addEventListener('click', (e) => {
+        if (e.target.closest('[data-push]') || e.target.closest('[data-view]')) return;
+        state.selectedId = node.dataset.pid;
+        renderPatList(list);
+        renderSelectedChart(list);
+        if (window.innerWidth <= 960) {
+          const pat = list.find(x => x.id === node.dataset.pid);
+          if (pat) openQuickPreview(pat);
+        }
+      });
+    });
+    el.querySelectorAll('[data-view]').forEach(btn => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const pat = state.detected.find(x => x.key === btn.dataset.view);
+        if (pat) openQuickPreview(pat);
+      });
+    });
+    el.querySelectorAll('[data-push]').forEach(btn => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const pat = state.detected.find(x => x.key === btn.dataset.push);
+        if (pat) pushPatternToBot(pat, false);
+      });
+    });
+  }
+
+  function drawPatternOnCanvas(cv, pat) {
+    const ctx = cv.getContext('2d');
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const W = cv.clientWidth || 760, H = 340;
+    cv.width = W * dpr; cv.height = H * dpr;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.fillStyle = '#0f172a'; ctx.fillRect(0, 0, W, H);
+
+    if (!pat) {
+      ctx.fillStyle = '#64748b'; ctx.font = '13px sans-serif'; ctx.textAlign = 'center';
+      ctx.fillText('Chưa có mô hình khớp bộ lọc', W / 2, H / 2);
+      return;
+    }
+    const bars = state.candles[`${pat.sym}_${pat.tf}`] || [];
+    if (!bars.length) return;
+    const from = Math.max(0, Math.min(pat.startIdx - 12, bars.length - 50));
+    const to = bars.length - 1;
+    const sub = bars.slice(from, to + 1);
+    let minP = Infinity, maxP = -Infinity;
+    for (const b of sub) { if (b.l < minP) minP = b.l; if (b.h > maxP) maxP = b.h; }
+    for (const lv of [pat.breakLevel, pat.target, pat.invalid]) {
+      if (Number.isFinite(lv)) { minP = Math.min(minP, lv); maxP = Math.max(maxP, lv); }
+    }
+    const padP = (maxP - minP) * 0.1 || 1;
+    minP -= padP; maxP += padP;
+    const padL = 10, padR = 66, padT = 18, padB = 22;
+    const plotW = W - padL - padR, plotH = H - padT - padB;
+    const xOf = idx => padL + ((idx - from) / Math.max(1, to - from)) * plotW;
+    const yOf = px => padT + ((maxP - px) / (maxP - minP)) * plotH;
+
+    // Grid
+    ctx.strokeStyle = 'rgba(148,163,184,0.12)'; ctx.lineWidth = 1;
+    ctx.fillStyle = '#94a3b8'; ctx.font = '10px ui-monospace, monospace'; ctx.textAlign = 'left';
+    for (let g = 0; g <= 4; g++) {
+      const py = padT + (plotH * g) / 4;
+      const pv = maxP - ((maxP - minP) * g) / 4;
+      ctx.beginPath(); ctx.moveTo(padL, py); ctx.lineTo(W - padR, py); ctx.stroke();
+      ctx.fillText(fmtNum(pv, pat.sym), W - padR + 5, py + 3);
+    }
+
+    // Candles
+    const cw = Math.max(2, Math.min(8, (plotW / sub.length) * 0.65));
+    for (let i = 0; i < sub.length; i++) {
+      const b = sub[i], x = xOf(from + i);
+      const up = b.c >= b.o;
+      ctx.strokeStyle = up ? '#10b981' : '#ef4444';
+      ctx.fillStyle = up ? '#10b981' : '#ef4444';
+      ctx.beginPath(); ctx.moveTo(x, yOf(b.h)); ctx.lineTo(x, yOf(b.l)); ctx.stroke();
+      const y1 = yOf(Math.max(b.o, b.c)), y2 = yOf(Math.min(b.o, b.c));
+      ctx.fillRect(x - cw / 2, y1, cw, Math.max(1.2, y2 - y1));
+    }
+
+    // Pattern lines
+    for (const ln of (pat.lines || [])) {
+      ctx.save();
+      ctx.strokeStyle = ln.color || '#38bdf8';
+      ctx.lineWidth = 2;
+      if (ln.dash) ctx.setLineDash([5, 4]);
+      ctx.beginPath();
+      if (ln.type === 'h') {
+        const y = yOf(ln.y);
+        ctx.moveTo(xOf(ln.x1), y); ctx.lineTo(xOf(ln.x2), y);
+      } else if (ln.type === 'seg') {
+        ctx.moveTo(xOf(ln.x1), yOf(ln.y1)); ctx.lineTo(xOf(ln.x2), yOf(ln.y2));
+      } else if (ln.type === 'poly' && ln.pts?.length) {
+        ln.pts.forEach(([ix, py], i) => i === 0 ? ctx.moveTo(xOf(ix), yOf(py)) : ctx.lineTo(xOf(ix), yOf(py)));
+      }
+      ctx.stroke();
+      ctx.restore();
+      if (ln.lbl && ln.type === 'h') {
+        ctx.fillStyle = ln.color || '#38bdf8'; ctx.font = 'bold 10px sans-serif';
+        ctx.fillText(ln.lbl, xOf(ln.x1) + 4, yOf(ln.y) - 4);
+      }
+    }
+
+    // Target line
+    if (Number.isFinite(pat.target)) {
+      ctx.save();
+      ctx.strokeStyle = '#a78bfa'; ctx.lineWidth = 1.3; ctx.setLineDash([3, 3]);
+      ctx.beginPath(); ctx.moveTo(xOf(pat.endIdx), yOf(pat.target)); ctx.lineTo(W - padR, yOf(pat.target)); ctx.stroke();
+      ctx.fillStyle = '#c4b5fd'; ctx.font = 'bold 10px sans-serif';
+      ctx.fillText(`TP ${fmtNum(pat.target, pat.sym)}`, Math.max(padL + 4, W - padR - 95), yOf(pat.target) - 4);
+      ctx.restore();
+    }
+
+    // Pivot dots
+    for (const pt of (pat.points || [])) {
+      ctx.fillStyle = '#facc15';
+      ctx.beginPath(); ctx.arc(xOf(pt.idx), yOf(pt.bPrice), 4, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = '#0f172a'; ctx.lineWidth = 1.2; ctx.stroke();
+    }
+  }
+
+  function renderSelectedChart(list) {
+    const pat = list.find(p => p.id === state.selectedId) || list[0];
+    const titleEl = document.getElementById('chartTitle');
+    const badgeEl = document.getElementById('chartBadge');
+    const metaEl = document.getElementById('chartMeta');
+    const callEl = document.getElementById('chartCallout');
+    const cv = document.getElementById('patternCanvas');
+    if (!pat) {
+      titleEl.textContent = 'Biểu đồ mô hình giá';
+      badgeEl.textContent = '—';
+      metaEl.textContent = 'Không có mô hình nào để vẽ.';
+      callEl.classList.add('hidden');
+      drawPatternOnCanvas(cv, null);
+      return;
+    }
+    titleEl.textContent = `${pat.sym} · ${TF_LBL[pat.tf]} — ${pat.nameVi} (${pat.nameEn})`;
+    badgeEl.textContent = pat.invalidated ? 'BỊ PHÁ (SL)' : (pat.completed ? 'ĐÃ HOÀN THÀNH' : 'ĐANG HÌNH THÀNH');
+    metaEl.innerHTML = `<span><b>Nhóm:</b> ${CAT_LBL[pat.cat]}</span><span><b>Thời điểm:</b> ${fmtTimeVN(pat.completionTs)} (UTC+7)</span><span><b>Mốc kích hoạt:</b> ${fmtNum(pat.breakLevel, pat.sym)}</span><span><b>Mục tiêu:</b> ${fmtNum(pat.target, pat.sym)}</span><span><b>Vô hiệu:</b> ${fmtNum(pat.invalid, pat.sym)}</span>`;
+    callEl.classList.remove('hidden');
+    callEl.innerHTML = `<b>Xu hướng tiếp theo (${pat.dir === 'bull' ? 'TĂNG ↑' : pat.dir === 'bear' ? 'GIẢM ↓' : 'CHỜ BREAKOUT ↔'}):</b> ${pat.suggestion}`;
+    drawPatternOnCanvas(cv, pat);
+  }
+
+  function openQuickPreview(pat) {
+    if (!pat) return;
+    document.getElementById('pvTitle').textContent = `${pat.sym} · ${TF_LBL[pat.tf]} — ${pat.nameVi} (${pat.nameEn})`;
+    document.getElementById('pvBadge').textContent = pat.invalidated ? 'BỊ PHÁ (SL)' : (pat.completed ? 'ĐÃ HOÀN THÀNH' : 'ĐANG HÌNH THÀNH');
+    document.getElementById('pvMeta').innerHTML = `<span><b>Nhóm:</b> ${CAT_LBL[pat.cat]}</span><span><b>Hoàn thành:</b> ${fmtTimeVN(pat.completionTs)} (UTC+7)</span><span><b>Break:</b> ${fmtNum(pat.breakLevel, pat.sym)}</span><span><b>TP:</b> ${fmtNum(pat.target, pat.sym)}</span><span><b>SL:</b> ${fmtNum(pat.invalid, pat.sym)}</span>`;
+    document.getElementById('pvNote').innerHTML = `<b>Xu hướng (${pat.dir === 'bull' ? 'TĂNG ↑' : pat.dir === 'bear' ? 'GIẢM ↓' : 'CHỜ PHÁ ↔'}):</b> ${pat.suggestion}`;
+    document.getElementById('previewModal').classList.add('open');
+    requestAnimationFrame(() => drawPatternOnCanvas(document.getElementById('previewCanvas'), pat));
+  }
+
+  function renderJournalTable(jList) {
+    const tbody = document.getElementById('journalBody');
+    if (!jList.length) {
+      tbody.innerHTML = `<tr><td colspan="10" class="empty-state">Chưa có mô hình hoàn thành nào trong nhật ký khớp bộ lọc.<br>Các mô hình hoàn thành khi quét live sẽ tự động lưu tại đây (hoặc bấm <b>+ Ghi tay</b>).</td></tr>`;
+      return;
+    }
+    tbody.innerHTML = jList.map(j => `
+      <tr>
+        <td class="num">${fmtTimeVN(j.completionTs)}</td>
+        <td><span class="pill ${j.sym === 'XAUUSD' ? 'xau' : 'btc'}">${j.sym}</span></td>
+        <td><span class="pill tf">${TF_LBL[j.tf] || j.tf}</span></td>
+        <td><a href="javascript:void(0)" data-jprev="${j.key}" style="color:var(--text);text-decoration:underline;text-decoration-style:dotted"><b>${j.nameVi}</b></a><br><span style="font-size:10.5px;color:var(--text-3)">${j.nameEn} · ${CAT_LBL[j.cat] || j.cat}</span></td>
+        <td>${dirPill(j.dir)}</td>
+        <td class="num">${fmtNum(j.breakLevel, j.sym)}</td>
+        <td class="num" style="color:var(--green)">TP: ${fmtNum(j.target, j.sym)}<br><span style="color:var(--red)">SL: ${fmtNum(j.invalid, j.sym)}</span></td>
+        <td style="max-width:250px;font-size:11.5px;color:var(--text-2)">${j.suggestion || ''}</td>
+        <td><span class="pill ${j.manual ? 'cont' : 'done'}">${j.manual ? 'Ghi tay' : (j.status || 'Hoàn thành')}</span></td>
+        <td><button class="tb-btn" data-del="${j.key}" style="padding:2px 6px;font-size:11px;color:var(--red)" title="Xóa dòng này">✕</button></td>
+      </tr>
+    `).join('');
+    tbody.querySelectorAll('[data-jprev]').forEach(a => {
+      a.addEventListener('click', () => {
+        const pat = state.detected.find(x => x.key === a.dataset.jprev);
+        if (pat) openQuickPreview(pat); else showToast('Mô hình này thuộc dữ liệu cũ, không còn trên nến hiện tại.');
+      });
+    });
+    tbody.querySelectorAll('[data-del]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        state.journal = state.journal.filter(x => x.key !== btn.dataset.del);
+        saveJournal(); renderAll();
+      });
+    });
+  }
+
+  function renderRef() {
+    const groups = [
+      { key: 'REVERSAL', title: 'Đảo Chiều (Reversal — 8 mô hình)', cls: 'rev' },
+      { key: 'CONTINUATION', title: 'Tiếp Diễn (Continuation — 7 mô hình)', cls: '' },
+      { key: 'TRIANGLE', title: 'Tam Giác / Tích Lũy (Triangle — 3 mô hình)', cls: 'tri' },
+    ];
+    document.getElementById('refContainer').innerHTML = groups.map(g => {
+      const items = PATTERN_DEFS.filter(p => p.cat === g.key);
+      return `
+        <div class="ref-sec-title ${g.cls}">${g.title}</div>
+        <div class="ref-grid">
+          ${items.map(p => `
+            <div class="ref-card">
+              <div class="ref-hd">
+                <div>
+                  <div class="ref-name">${p.vi}</div>
+                  <div class="ref-en">${p.en}</div>
+                </div>
+                ${dirPill(p.dir)}
+              </div>
+              <svg class="ref-svg" viewBox="0 0 112 68">${p.svg}</svg>
+              <ul class="ref-bullets">${p.bullets.map(b => `<li>${b}</li>`).join('')}</ul>
+              <div class="ref-foot">${p.bias}</div>
+            </div>
+          `).join('')}
+        </div>
+      `;
+    }).join('');
+  }
+
+  function exportCsv() {
+    const rows = getFilteredJournal();
+    if (!rows.length) { showToast('Không có dữ liệu nhật ký để xuất.'); return; }
+    const esc = v => `"${String(v ?? '').replace(/"/g, '""')}"`;
+    const head = ['Thời gian hoàn thành (UTC+7)', 'Cặp', 'Khung', 'Nhóm', 'Loại mô hình (VN)', 'Tên tiếng Anh', 'Xu hướng tiếp theo', 'Mốc kích hoạt', 'Mục tiêu', 'Vô hiệu hóa', 'Trạng thái', 'Gợi ý theo dõi'];
+    const lines = [head.map(esc).join(',')];
+    for (const r of rows) {
+      const dirTxt = r.dir === 'bull' ? 'TĂNG' : r.dir === 'bear' ? 'GIẢM' : 'CHỜ BREAKOUT';
+      lines.push([fmtTimeVN(r.completionTs), r.sym, TF_LBL[r.tf] || r.tf, CAT_LBL[r.cat] || r.cat, r.nameVi, r.nameEn, dirTxt, r.breakLevel ?? '', r.target ?? '', r.invalid ?? '', r.manual ? 'Ghi tay' : (r.status || 'Hoàn thành'), r.suggestion || ''].map(esc).join(','));
+    }
+    const blob = new Blob(['\ufeff' + lines.join('\n')], { type: 'text/csv;charset=utf-8;' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `XAUPRO_Pattern_Journal_${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    showToast(`Đã xuất ${rows.length} dòng ra CSV!`);
+  }
+
+  // ---------- EVENTS ----------
+  function bindSeg(id, prop) {
+    document.getElementById(id).querySelectorAll('button').forEach(btn => {
+      btn.addEventListener('click', () => {
+        document.getElementById(id).querySelectorAll('button').forEach(b => b.classList.remove('active'));
+        btn.classList.add('active');
+        state[prop] = btn.dataset[Object.keys(btn.dataset)[0]];
+        renderAll();
+      });
+    });
+  }
+  bindSeg('symSeg', 'symFilter');
+  bindSeg('tfSeg', 'tfFilter');
+  bindSeg('catSeg', 'catFilter');
+  bindSeg('stateFilterSeg', 'stFilter');
+
+  document.querySelectorAll('.tab-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+      state.view = btn.dataset.view;
+      document.getElementById('viewLive').classList.toggle('hidden', state.view !== 'live');
+      document.getElementById('viewBot').classList.toggle('hidden', state.view !== 'bot');
+      document.getElementById('viewJournal').classList.toggle('hidden', state.view !== 'journal');
+      document.getElementById('viewRef').classList.toggle('hidden', state.view !== 'ref');
+      if (state.view === 'live') renderSelectedChart(getFilteredDetected());
+    });
+  });
+
+  document.getElementById('btnRefresh').addEventListener('click', () => scanAll(true));
+  document.getElementById('journalSearch').addEventListener('input', () => renderJournalTable(getFilteredJournal()));
+  document.getElementById('btnExportCsv').addEventListener('click', exportCsv);
+  document.getElementById('btnClearJournal').addEventListener('click', () => {
+    if (!state.journal.length) return;
+    if (!confirm('Xóa toàn bộ nhật ký hoàn thành mô hình giá?')) return;
+    state.journal = []; saveJournal(); renderAll(); showToast('Đã xóa nhật ký.');
+  });
+
+  // Modals
+  document.querySelectorAll('[data-close]').forEach(b => b.addEventListener('click', () => document.getElementById(b.dataset.close).classList.remove('open')));
+  document.getElementById('btnApiCfg').addEventListener('click', () => {
+    document.getElementById('tdKeyInput').value = getTdKey();
+    document.getElementById('apiModal').classList.add('open');
+  });
+  document.getElementById('btnSaveApi').addEventListener('click', () => {
+    const k = document.getElementById('tdKeyInput').value.trim();
+    if (k) localStorage.setItem(LS_TD_KEY, k);
+    document.getElementById('apiModal').classList.remove('open');
+    scanAll(true);
+  });
+
+  const mPatSel = document.getElementById('mPat');
+  mPatSel.innerHTML = PATTERN_DEFS.map(p => `<option value="${p.id}">${p.vi} (${p.en})</option>`).join('');
+  document.getElementById('btnAddManual').addEventListener('click', () => document.getElementById('manualModal').classList.add('open'));
+  document.getElementById('btnSaveManual').addEventListener('click', () => {
+    const def = PAT_MAP[mPatSel.value];
+    const now = Date.now();
+    const entry = {
+      key: `manual|${now}`,
+      completionTs: now,
+      sym: document.getElementById('mSym').value,
+      tf: document.getElementById('mTf').value,
+      patId: def.id, cat: def.cat, nameVi: def.vi, nameEn: def.en,
+      dir: document.getElementById('mDir').value,
+      breakLevel: parseFloat(document.getElementById('mBreak').value) || null,
+      target: parseFloat(document.getElementById('mTarget').value) || null,
+      invalid: parseFloat(document.getElementById('mInvalid').value) || null,
+      suggestion: document.getElementById('mNote').value.trim() || def.bias,
+      status: 'Ghi tay', manual: true,
+    };
+    state.journal.unshift(entry); saveJournal();
+    document.getElementById('manualModal').classList.remove('open');
+    renderAll(); showToast('Đã thêm mô hình vào nhật ký!');
+  });
+
+  window.addEventListener('resize', () => {
+    if (state.view === 'live') renderSelectedChart(getFilteredDetected());
+  });
+
+  document.getElementById('sortModeSel').addEventListener('change', (e) => {
+    state.sortMode = e.target.value;
+    renderAll();
+  });
+  document.getElementById('btnSyncBot').addEventListener('click', () => {
+    syncAllQualifiedToBot(false);
+    renderAll();
+  });
+  document.getElementById('btnClearBot').addEventListener('click', () => {
+    if (!state.botOrders.length) return;
+    if (!confirm('Xóa toàn bộ danh sách lệnh Bot thử?')) return;
+    state.botOrders = []; saveBotOrders(); renderAll(); showToast('Đã xóa danh sách lệnh Bot.');
+  });
+  document.getElementById('btnExportBotCsv').addEventListener('click', () => {
+    if (!state.botOrders.length) { showToast('Chưa có lệnh Bot để xuất.'); return; }
+    const esc = v => `"${String(v ?? '').replace(/"/g, '""')}"`;
+    const head = ['Thời gian (UTC+7)', 'Cặp', 'Khung', 'Mô hình', 'Điểm', 'Mô hình chính', 'Lệnh', 'Entry', 'SL', 'TP', 'R:R', 'Trạng thái', 'Kết quả R', 'Ghi chú'];
+    const lines = [head.map(esc).join(',')];
+    for (const o of state.botOrders) {
+      lines.push([fmtTimeVN(o.signalTs), o.sym, TF_LBL[o.tf] || o.tf, o.nameVi, o.score, o.isPrimary ? 'CHÍNH' : 'Phụ', o.side, o.entry, o.sl, o.tp, o.rr, o.status, o.resultR ?? '', o.closeReason || o.note || ''].map(esc).join(','));
+    }
+    const blob = new Blob(['\ufeff' + lines.join('\n')], { type: 'text/csv;charset=utf-8;' });
+    const a = document.createElement('a'); a.href = URL.createObjectURL(blob);
+    a.download = `XAUPRO_Pattern_Bot_Orders_${new Date().toISOString().slice(0, 10)}.csv`; a.click();
+    showToast(`Đã xuất ${state.botOrders.length} lệnh Bot ra CSV!`);
+  });
+  document.getElementById('btnExportBotJson').addEventListener('click', () => {
+    if (!state.botOrders.length) { showToast('Chưa có lệnh Bot để xuất.'); return; }
+    const blob = new Blob([JSON.stringify(state.botOrders, null, 2)], { type: 'application/json' });
+    const a = document.createElement('a'); a.href = URL.createObjectURL(blob);
+    a.download = `XAUPRO_Pattern_Bot_Orders_${new Date().toISOString().slice(0, 10)}.json`; a.click();
+    showToast(`Đã xuất ${state.botOrders.length} lệnh Bot ra JSON!`);
+  });
+
+  // Boot
+  renderRef();
+  renderAll();
+  scanAll(false);
+})();
+</script>
+</body>
+</html>
