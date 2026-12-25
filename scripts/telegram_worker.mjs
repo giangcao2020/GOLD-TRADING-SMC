@@ -1,8 +1,6 @@
 // Standalone 24/7 Telegram Alert & Report Worker (Node 20+, zero dependencies)
 // Runs every 15 minutes via Google Apps Script (workflow_dispatch) or immediately on new signal / closed trade.
 // Required GitHub Secrets: TD_API_KEY, TG_BOT_TOKEN, TG_CHAT_ID
-// Strategy worker note V11.3: Telegram worker retains its independent legacy SMC M15 engine;
-// exact 1:1 parity with app.js buildSmcSignalsForSym is not claimed by this package.
 // Strategies synced with web 49Trading:
 //   - XAUUSD (100% Twelve Data XAU/USD — không trộn PAXGUSDT): SMC M15 + 1H PK kép + H4/M15
 //   - BTCUSDT (100% Binance): SMC M15 + H4/M15
@@ -1347,9 +1345,9 @@ function analyzeXauFibExtM15(symLabel, m15, h1 = [], dec = 2) {
         if (!bestFvg || b0.l < bestFvg.top) bestFvg = { bot: b2.h, top: b0.l };
       }
     }
-    const sl = bestFvg
-      ? +(isLong ? (bestFvg.bot - buf) : (bestFvg.top + buf)).toFixed(dec)
-      : +(isLong ? (Math.min(C.price, A.price) - buf) : (Math.max(C.price, A.price) + buf)).toFixed(dec);
+    // V11.3: SL đặt ở Fib Retracement 0.79 khi kéo từ A về B
+    const fib79 = B.price + (A.price - B.price) * 0.79;
+    const sl = +(isLong ? Math.min(fib79, C.price - buf, entry - buf) : Math.max(fib79, C.price + buf, entry + buf)).toFixed(dec);
     if ((isLong && !(sl < entry && entry < tp1)) || (!isLong && !(sl > entry && entry > tp1))) continue;
 
     const confIdx = C.idx + swingLen;
