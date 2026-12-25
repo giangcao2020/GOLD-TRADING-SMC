@@ -1,5 +1,6 @@
 (() => {
   'use strict';
+  // GOLD-TRADING-SMC V11.3 — signal accuracy fixes (simulation/backtest validation required)
 
   // ==================== CONFIG & STATE ====================
   const SYMBOLS = [
@@ -7068,22 +7069,9 @@
     const stillActive = list
       .filter(x => x.status === 'pending' || x.status === 'open')
       .sort((a, b) => (b.time || 0) - (a.time || 0)); // Mới nhất trước
-    // Rule 1 (V4.3): Trong cùng khung giờ (<= 90 phút) không tồn tại cả BUY & SELL -> giữ setup MỚI NHẤT, còn lại chuyển Huỷ
-    for (let i = 0; i < stillActive.length; i++) {
-      const a = stillActive[i];
-      if (a.status !== 'pending' && a.status !== 'open') continue;
-      for (let j = i + 1; j < stillActive.length; j++) {
-        const b = stillActive[j];
-        if (b.status !== 'pending' && b.status !== 'open') continue;
-        if (a.sym !== b.sym) continue;
-        const dt = Math.abs((a.time || 0) - (b.time || 0));
-        if (dt <= 90 * 60 * 1000 && a.side !== b.side) {
-          b.status = 'expired';
-          b.cancelReason = 'Cùng khung giờ ngược hướng (giữ lệnh mới nhất)';
-          changed = true;
-        }
-      }
-    }
+    // V11.3: Do not expire an opposite-side signal solely because it is newer
+    // within 90 minutes. Opposite setups can coexist until structural invalidation
+    // (confirmed CHoCH / explicit invalidation) is available to the caller.
     // Rule 2: Nếu H1 và M15 cùng hướng (trong 4h) -> ưu tiên M15, H1 chuyển sang Huỷ ('Mục tiêu xa')
     const act2 = list.filter(x => x.status === 'pending' || x.status === 'open');
     for (const m15 of act2) {
@@ -7099,21 +7087,8 @@
         }
       }
     }
-    // Rule 3 (V4.3): Nếu M5 và M15 ngược hướng (trong 4h) -> ưu tiên M15, M5 chuyển sang Huỷ
-    const act3 = list.filter(x => x.status === 'pending' || x.status === 'open');
-    for (const m15 of act3) {
-      if (m15.tf !== '15m') continue;
-      for (const m5 of act3) {
-        if (m5.tf !== '5m') continue;
-        if (m5.sym !== m15.sym || m5.side === m15.side) continue;
-        const dt = Math.abs((m15.time || 0) - (m5.time || 0));
-        if (dt <= 4 * 3600 * 1000 && (m5.status === 'pending' || m5.status === 'open')) {
-          m5.status = 'expired';
-          m5.cancelReason = 'Ngược hướng M15 (ưu tiên M15)';
-          changed = true;
-        }
-      }
-    }
+    // V11.3: M5 opposite to M15 is a conflict marker, not an automatic cancellation.
+    // Keep both records until an explicit structure-based invalidation is confirmed.
     return { list, changed };
   }
 
@@ -8413,8 +8388,15 @@
           entryType = 'standard';
           entryTypeLbl = 'Thông thường';
           entry = isLong ? obTop : obBot;
-          fillIdx = touchIdx;
-          confirmIdx = touchIdx;
+          // V11.3: OB touch is not automatically an Entry fill. Require the candle range
+          // to cross the exact limit price; a candle merely inside the OB is insufficient.
+          fillIdx = -1;
+          for (let j = touchIdx; j <= maxWaitIdx; j++) {
+            const b = m15[j];
+            if (b.l <= entry && b.h >= entry) { fillIdx = j; break; }
+          }
+          confirmIdx = fillIdx >= 0 ? fillIdx : touchIdx;
+          if (fillIdx < 0 && m15.length - 1 - bosIdx > 24) continue;
         }
       } else {
         // Not filled yet -> if recent, show as pending limit at OB (50% if strong confluence, else near edge)
@@ -9972,40 +9954,28 @@
         closePrice, closeTime, closeReason, priceDelta,
       });
     }
-    // V11.1: Khi có setup Fib Ext M15 mới hơn phía sau (vd: mới tạo LL chuyển sang SELL),
-    // huỷ lệnh chờ cũ và đóng/cắt sớm lệnh đang mở cũ kèm thông báo rõ ràng
+    // V11.3: A newer Fib setup is not, by itself, a reason to close an existing trade.
+    // Same-direction setups never cancel/cut one another. Opposite pending setups are
+    // cancelled only when the newer setup carries an explicit confirmed reversal marker.
+    // Open trades remain governed by their own SL/TP; structural early-cut needs a
+    // dedicated invalidation event and is deliberately not inferred from setup recency.
     out.sort((a, b) => (a.time || 0) - (b.time || 0));
-    const barByTs = new Map(m15.map(b => [b.t, b]));
     for (let i = 0; i < out.length; i++) {
       const older = out[i];
-      if (older.status !== 'pending' && older.status !== 'open') continue;
+      if (older.status !== 'pending') continue;
       for (let j = i + 1; j < out.length; j++) {
         const newer = out[j];
-        if ((newer.time || 0) <= (older.time || 0)) continue;
-        const nSideLbl = newer.side === 'long' ? 'BUY' : 'SELL';
-        const oLong = older.side === 'long';
-        if (older.status === 'pending') {
-          older.status = 'cancelled';
-          older.earlyCut = true;
-          older.earlyCutById = newer.id;
-          older.closeTime = newer.time;
-          older.closePrice = newer.entry;
-          older.closeReason = `✂️ Huỷ lệnh chờ: có setup mới ${nSideLbl} phía sau`;
-          break;
-        }
-        if (older.status === 'open') {
-          const cutBar = barByTs.get(newer.time);
-          const cutPx = cutBar ? Number(cutBar.c) : Number(newer.entry);
-          const delta = oLong ? (cutPx - older.entry) : (older.entry - cutPx);
-          older.status = delta >= 0 ? 'win' : 'loss';
-          older.earlyCut = true;
-          older.earlyCutById = newer.id;
-          older.closeTime = newer.time;
-          older.closePrice = +cutPx.toFixed(dec);
-          older.priceDelta = +delta.toFixed(dec);
-          older.closeReason = `✂️ Cắt sớm: có setup mới ${nSideLbl} phía sau`;
-          break;
-        }
+        if ((newer.time || 0) <= (older.time || 0) || newer.side === older.side) continue;
+        const evidence = `${newer.entryTrigger || ''} ${newer.pattern || ''} ${newer.closeReason || ''}`;
+        const confirmedReversal = newer.confirmedReversal === true || /CHoCH|MSS/i.test(evidence);
+        if (!confirmedReversal) continue;
+        older.status = 'cancelled';
+        older.earlyCut = true;
+        older.earlyCutById = newer.id;
+        older.closeTime = newer.time;
+        older.closePrice = newer.entry;
+        older.closeReason = `Huỷ lệnh chờ: setup ngược chiều có xác nhận đảo chiều`;
+        break;
       }
     }
     return out.sort((a, b) => (b.time || 0) - (a.time || 0)).slice(0, limit);
