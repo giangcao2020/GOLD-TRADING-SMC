@@ -1,6 +1,8 @@
 // Standalone 24/7 Telegram Alert & Report Worker (Node 20+, zero dependencies)
 // Runs every 15 minutes via Google Apps Script (workflow_dispatch) or immediately on new signal / closed trade.
 // Required GitHub Secrets: TD_API_KEY, TG_BOT_TOKEN, TG_CHAT_ID
+// Strategy worker note V11.3: Telegram worker retains its independent legacy SMC M15 engine;
+// exact 1:1 parity with app.js buildSmcSignalsForSym is not claimed by this package.
 // Strategies synced with web 49Trading:
 //   - XAUUSD (100% Twelve Data XAU/USD — không trộn PAXGUSDT): SMC M15 + 1H PK kép + H4/M15
 //   - BTCUSDT (100% Binance): SMC M15 + H4/M15
