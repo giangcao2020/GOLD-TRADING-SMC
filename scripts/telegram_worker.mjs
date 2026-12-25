@@ -1344,6 +1344,8 @@ function analyzeXauFibExtM15(symLabel, m15, h1 = [], dec = 2) {
     // V11.3: SL đặt ở Fib Retracement 0.79 khi kéo từ A về B
     const fib79 = B.price + (A.price - B.price) * 0.79;
     const sl = +(isLong ? Math.min(fib79, C.price - buf, entry - buf) : Math.max(fib79, C.price + buf, entry + buf)).toFixed(dec);
+    if (Math.abs(B.price - C.price) / leg >= 0.78) continue;
+    if (Math.abs(entry - sl) < aVal * 0.8) continue;
     if ((isLong && !(sl < entry && entry < tp1)) || (!isLong && !(sl > entry && entry > tp1))) continue;
 
     const confIdx = C.idx + swingLen;
@@ -1356,7 +1358,7 @@ function analyzeXauFibExtM15(symLabel, m15, h1 = [], dec = 2) {
     const scanEnd = Math.min(m15.length, scanStart + 32);
     for (let j = scanStart; j < scanEnd; j++) {
       const b = m15[j];
-      const hitEntry = (b.l <= oteHi && b.h >= oteLo);
+      const hitEntry = (b.l <= entry && b.h >= entry);
       const hitSlBar = (isLong && b.l <= sl) || (!isLong && b.h >= sl);
       const hitTp1Bar = (isLong && b.h >= tp1) || (!isLong && b.l <= tp1);
       if (hitEntry) {
@@ -1400,7 +1402,7 @@ function analyzeXauFibExtM15(symLabel, m15, h1 = [], dec = 2) {
         if (!hitTp1 && hitSlBar) {
           status = 'loss'; closePrice = sl; closeTime = b.t; closeReason = 'Chạm SL'; break;
         }
-        if (hitTp1 && hitSlBar) slHitAfterTp1 = true;
+        if (hitTp1 && hitSlBar) { slHitAfterTp1 = true; break; }
         if (isLong ? b.h >= tp1 : b.l <= tp1) hitTp1 = true;
         if (isLong ? b.h >= tp2 : b.l <= tp2) hitTp2 = true;
         if (isLong ? b.h >= tp3 : b.l <= tp3) hitTp3 = true;
