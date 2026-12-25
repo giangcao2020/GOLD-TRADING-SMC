@@ -10042,47 +10042,45 @@
     };
 
     const makeOrderFromWave = (A, B, C, isLong, pattern, extTypeTxt, confIdx) => {
+      // V12.8: OB goc la nen cuoi cung nguoc mau; nen ke tiep phai dong cua khac mau moi xac nhan.
+      // BUY: nen goc giam + nen xac nhan tang. SELL: nen goc tang + nen xac nhan giam.
+      const obIdx = Math.max(1, confIdx);
+      const confirmIdx = obIdx + 1;
+      if (confirmIdx >= arr.length) return null;
+      const ob = arr[obIdx], confirm = arr[confirmIdx];
+      if (!ob || !confirm || ![ob.o,ob.h,ob.l,ob.c,confirm.o,confirm.h,confirm.l,confirm.c].every(Number.isFinite)) return null;
+      const obBear = ob.c < ob.o, obBull = ob.c > ob.o;
+      const cfBull = confirm.c > confirm.o, cfBear = confirm.c < confirm.o;
+      if (isLong ? !(obBear && cfBull) : !(obBull && cfBear)) return null;
+      // Entry 30% do tu mep OB gan gia hien tai: BUY tinh tu dinh, SELL tinh tu day.
+      const obRange = ob.h - ob.l;
+      if (!(obRange > 0)) return null;
+      const entry = +(isLong ? (ob.h - obRange * 0.30) : (ob.l + obRange * 0.30)).toFixed(dec);
+      const aVal = atrArr[obIdx] || (ob.c * 0.002);
+      const buf = Math.max(aVal * 0.10, ob.c * 0.00015);
+      const sl = +(isLong ? (ob.l - buf) : (ob.h + buf)).toFixed(dec);
       const leg = Math.abs(B.price - A.price);
-      if (leg <= 0) return null;
-      // V8.7: Bỏ Entry cố định 0.705. Chờ nến rejection đóng trong vùng 0.618–0.786.
-      const refIdx = B.idx ?? C.idx;
-      const aVal = atrArr[refIdx] || (B.price * 0.002);
-      const buf = Math.max(aVal * 0.25, A.price * 0.0004);
-      const z618 = B.price + (A.price - B.price) * 0.618;
-      const z786 = B.price + (A.price - B.price) * 0.786;
-      const ote = { z618, z786, lo: Math.min(z618, z786), hi: Math.max(z618, z786) };
-      let rejectionIdx = -1;
-      for (let k = Math.max(0, confIdx); k < arr.length; k++) {
-        const b = arr[k];
-        if (!b || ![b.o,b.h,b.l,b.c].every(Number.isFinite)) continue;
-        if (!(b.l <= ote.hi && b.h >= ote.lo)) continue;
-        const range = Math.max(1e-9, b.h - b.l), body = Math.abs(b.c - b.o);
-        const lowerWick = Math.min(b.o,b.c) - b.l;
-        const upperWick = b.h - Math.max(b.o,b.c);
-        const bullReject = b.c > b.o && lowerWick >= Math.max(body * 1.2, range * 0.30) && b.c >= b.l + range * 0.60;
-        const bearReject = b.c < b.o && upperWick >= Math.max(body * 1.2, range * 0.30) && b.c <= b.h - range * 0.60;
-        if ((isLong && bullReject) || (!isLong && bearReject)) { rejectionIdx = k; break; }
-      }
-      if (rejectionIdx < 0) return null;
-      const entry = +arr[rejectionIdx].c.toFixed(dec);
-      const sl = +(isLong ? (A.price - buf) : (A.price + buf)).toFixed(dec);
+      if (!(leg > 0)) return null;
       const tp1 = +(isLong ? (entry + leg * 0.85) : (entry - leg * 0.85)).toFixed(dec);
       const tp2 = +(isLong ? (entry + leg * 1.272) : (entry - leg * 1.272)).toFixed(dec);
       const tp3 = +(isLong ? (entry + leg * 1.886) : (entry - leg * 1.886)).toFixed(dec);
-      const slDist = Math.abs(entry - sl);
-      const tp1Dist = Math.abs(tp1 - entry);
-      if (slDist <= 0 || tp1Dist <= 0) return null;
-      // V11.6 Audit: Bỏ lệnh có SL quá nhỏ (< 0.8 ATR) tránh bị quét vô lý
-      if (slDist < aVal * 0.8) return null;
+      const slDist = Math.abs(entry - sl), tp1Dist = Math.abs(tp1 - entry);
+      if (!(slDist > 0 && tp1Dist > 0)) return null;
       if ((isLong && !(sl < entry && entry < tp1)) || (!isLong && !(sl > entry && entry > tp1))) return null;
-
-      // Nến rejection đã đóng là nến xác nhận; đánh giá SL/TP từ nến kế tiếp.
-      const filledIdx = rejectionIdx;
-      const filledThenSlSameBar = false;
+      // Tin hieu duoc tao ngay khi nen xac nhan OB dong; lenh limit tai Entry 30% se o trang thai pending neu chua duoc cham.
+      const filledIdx = -1;
+      const rejectionIdx = confirmIdx;
       const cancelReason = '';
       const isExpired = false;
       const suggestedLotScale = Math.min(1, +(20 / Math.max(1, slDist)).toFixed(2));
-      return { entry, sl, tp1, tp2, tp3, slDist, tp1Dist, ote, filledIdx, rejectionIdx, rejectionTime: arr[rejectionIdx]?.t || null, filledThenSlSameBar, cancelReason, isExpired, suggestedLotScale, extTypeTxt, pattern, isLong, A, B, C, confIdx };
+      return {
+        entry, sl, tp1, tp2, tp3, slDist, tp1Dist,
+        ote: { lo: ob.l, hi: ob.h, z618: ob.l, z786: ob.h },
+        obIdx, confirmIdx, filledIdx, rejectionIdx,
+        rejectionTime: confirm.t || null, filledThenSlSameBar: false,
+        cancelReason, isExpired, suggestedLotScale, extTypeTxt, pattern,
+        isLong, A, B, C, confIdx
+      };
     };
 
     for (let cPos = 1; cPos < confirmedPivs.length; cPos++) {
@@ -10153,7 +10151,7 @@
           entry: m.entry, sl: m.sl, tp1: m.tp1, tp2: m.tp2, tp3: m.tp3,
           closeTime: arr[Math.min(arr.length - 1, cConf + 1)]?.t || arr[cConf].t,
           closeReason: `Huỷ trước khi khớp: ${m.cancelReason}`,
-          entryTrigger: `${extTypeTxt} · Rejection Fib 0.618–0.786`
+          entryTrigger: `${extTypeTxt} · OB 2 nến khác màu · Entry 30%`
         });
         continue;
       }
@@ -10178,7 +10176,7 @@
       const grade = baseScore >= 88 ? 'A+' : (baseScore >= 80 ? 'A' : 'B');
       const wideSlNote = m.slDist > 60 ? ` · SL rộng (${m.slDist.toFixed(1)} giá, giảm vol x${m.suggestedLotScale})` : '';
       const pbTag = pullbackLabel ? ` · ${pullbackLabel}` : '';
-      const trigTxt = `${extTypeTxt}${pbTag} · Rejection Fib 0.618–0.786 · SL sau A (HH/LL)${wideSlNote}`;
+      const trigTxt = `${extTypeTxt}${pbTag} · OB 2 nến khác màu · Entry 30% · SL sau A (HH/LL)${wideSlNote}`;
 
       if (m.filledIdx < 0) {
         if (m.isExpired) {
@@ -10288,7 +10286,7 @@
               const rr = +(dm.tp1Dist / Math.max(1e-6, dm.slDist)).toFixed(2);
               const wideSlNote = dm.slDist > 60 ? ` · SL rộng (${dm.slDist.toFixed(1)} giá, giảm vol x${dm.suggestedLotScale})` : '';
               const dPbSeg = dPullbackLbl ? ` · ${dPullbackLbl}` : '';
-              const trigTxt = `${dm.extTypeTxt}${dPbSeg}${dEarlyTag} · Rejection Fib 0.618–0.786 · SL sau A (HH/LL)${wideSlNote}`;
+              const trigTxt = `${dm.extTypeTxt}${dPbSeg}${dEarlyTag} · OB 2 nến khác màu · Entry 30% · SL sau A (HH/LL)${wideSlNote}`;
               const dIct = dPullbackLbl ? `Fib Ext ${tfLbl} · ${dPullbackLbl}` : `Fib Ext ${tfLbl}`;
               const dSrc = dPullbackLbl ? `Fib ${tfLbl} (${dPullbackLbl})` : `Fib ${tfLbl}`;
               if (dm.filledIdx >= 0) {
@@ -10749,7 +10747,7 @@
       const body = rows.length ? rows.map(s => {
         const statusText = s.status === 'pending' ? 'CHỜ KHỚP' : s.status === 'open' ? 'ĐANG MỞ' : s.status === 'win' ? 'WIN' : s.status === 'loss' ? 'LOSS' : s.status === 'expired' || s.status === 'cancelled' ? 'ĐÃ HUỶ/HẾT HẠN' : String(s.status || '—').toUpperCase();
         const side = s.side === 'long' ? 'BUY' : 'SELL';
-        const trigger = s.entryTrigger || s.closeReason || 'Rejection Fib 0.618–0.786';
+        const trigger = s.entryTrigger || s.closeReason || 'OB 2 nến khác màu · Entry 30%';
         return `<div class="fibext-watch-item">
           <div class="fibext-watch-top"><b class="${s.side === 'long' ? 'up' : 'down'}">${side} · ${statusText}</b><span>${fmtTimeUtc7(s.time || 0)}</span></div>
           <div style="color:var(--text-2);margin-top:3px">${trigger}</div>
@@ -10793,7 +10791,7 @@
     const calcWr = (symId) => {
       const raw = state.shSetup === 'intraday'
         ? buildIntradaySignalsForSym(symId, 150)
-        : (state.shSetup === 'h1_div' ? buildH1DivSignalsForSym(symId, 100) : (state.shSetup === 'fvg_h1' ? buildFvgH1SignalsForSym(symId, 100) : (state.shSetup === 'smc' ? buildSmcSignalsForSym(symId, 100) : (state.shSetup === 'smc_m15' ? buildSmcM15SignalsForSym(symId, 100) : (state.shSetup === 'fib_ext' ? dedupCrossTfFibExt([...buildFibExtM15SignalsForSym(symId, 100), ...buildFibExtH1NewSignalsForSym(symId, 100), ...buildFibExtH4NewSignalsForSym(symId, 100)]) : buildRecentSignalHistoryForSym(symId, 100, state.shSetup))))));
+        : (state.shSetup === 'h1_div' ? buildH1DivSignalsForSym(symId, 100) : (state.shSetup === 'fvg_h1' ? buildFvgH1SignalsForSym(symId, 100) : (state.shSetup === 'smc' ? buildSmcSignalsForSym(symId, 100) : (state.shSetup === 'smc_m15' ? buildSmcM15SignalsForSym(symId, 100) : (state.shSetup === 'fib_ext_m15' ? buildFibExtM15SignalsForSym(symId, 100) : (state.shSetup === 'fib_ext_h1' ? buildFibExtH1NewSignalsForSym(symId, 100) : (state.shSetup === 'fib_ext_h4' ? buildFibExtH4NewSignalsForSym(symId, 100) : buildRecentSignalHistoryForSym(symId, 100, state.shSetup))))))));
       const list = raw.filter(x => isSignalPriceSane(x));
       const w = list.filter(x => x.status === 'win').length;
       const l = list.filter(x => x.status === 'loss').length;
@@ -13025,13 +13023,14 @@
       fvgBtn.textContent = 'FVG H1';
       firstShBtn.parentElement.appendChild(fvgBtn);
     }
-    if (firstShBtn && firstShBtn.parentElement && !firstShBtn.parentElement.querySelector('[data-shsetup="fib_ext"]')) {
-      const fibBtn = document.createElement('button');
-      fibBtn.type = 'button';
-      fibBtn.className = 'sh-setup-btn';
-      fibBtn.dataset.shsetup = 'fib_ext';
-      fibBtn.textContent = 'Fibonacci';
-      firstShBtn.parentElement.appendChild(fibBtn);
+    if (firstShBtn && firstShBtn.parentElement) {
+      const bar = firstShBtn.parentElement;
+      bar.querySelectorAll('[data-shsetup="fib_ext"],[data-shsetup="fib_ext_m15"],[data-shsetup="fib_ext_h1"],[data-shsetup="fib_ext_h4"]').forEach(x => x.remove());
+      [['fib_ext_m15','Fib Ext M15'],['fib_ext_h1','Fib Ext H1'],['fib_ext_h4','Fib Ext H4']].forEach(([key,label]) => {
+        const btn = document.createElement('button');
+        btn.type = 'button'; btn.className = 'sh-setup-btn';
+        btn.dataset.shsetup = key; btn.textContent = label; bar.appendChild(btn);
+      });
     }
   })();
   $$('.sh-setup-btn').forEach(b => b.addEventListener('click', () => {
