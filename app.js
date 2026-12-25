@@ -9801,9 +9801,8 @@
   // - Lệnh chờ Limit tại 0.705 (đo sóng B->C), cho phép khớp trong vùng 0.618-0.705
   // - SL = Fib Retracement 0.79 (kéo A->B); TP1/TP2/TP3 = Ext 0.85 / 1.272 / 1.886
   // - Đồng bộ 1-1 với sóng đang kẻ trên biểu đồ & cắt sớm/huỷ lệnh cũ khi có setup mới phía sau
-  // V11.5: Helper xác định xu hướng HTF (EMA20/50 đã đóng) để lọc ngược khung lớn cho M15
+  // V11.6: Helper xác định hướng cấu trúc H4 (EMA20/50 + phá đỉnh/đáy gần nhất) áp dụng cho M15, H1, H4
   function getFibHtfBiasAt(sym, tfKey, tsMs) {
-    if (tfKey !== '15m') return 'neutral';
     const checkTf = (k, barMs) => {
       const raw = state.candles[keyOf(sym, k)] || [];
       if (!raw || raw.length < 30) return 'neutral';
@@ -9812,42 +9811,46 @@
         if ((raw[i].t + barMs) <= tsMs) { hi = i; break; }
       }
       if (hi < 25) return 'neutral';
-      const sub = raw.slice(Math.max(0, hi - 60), hi + 1);
+      const sub = raw.slice(Math.max(0, hi - 80), hi + 1);
       const e20 = calcEMA(sub, 20), e50 = calcEMA(sub, 50), n = sub.length - 1;
       if (e20[n] == null || e50[n] == null) return 'neutral';
-      if (e20[n] > e50[n] && sub[n].c >= e50[n] * 0.9985) return 'long';
-      if (e20[n] < e50[n] && sub[n].c <= e50[n] * 1.0015) return 'short';
+      // Ưu tiên cấu trúc CHoCH/BOS trên các pivot gần nhất
+      const pv = (typeof _getSmcCloseConfirmedPivotsM15 === 'function' ? _getSmcCloseConfirmedPivotsM15(sub, 4) : []);
+      if (pv.length >= 2) {
+        const lastH = [...pv].reverse().find(p => p.kind === 'H');
+        const lastL = [...pv].reverse().find(p => p.kind === 'L');
+        const curC = sub[n].c;
+        if (lastH && curC > lastH.price && e20[n] >= e50[n] * 0.999) return 'long';
+        if (lastL && curC < lastL.price && e20[n] <= e50[n] * 1.001) return 'short';
+      }
+      if (e20[n] > e50[n]) return 'long';
+      if (e20[n] < e50[n]) return 'short';
       return 'neutral';
     };
     const b4 = checkTf('4h', 14400000);
-    const b1 = checkTf('1h', 3600000);
-    if (b4 !== 'neutral' && b4 === b1) return b4;
-    if (b4 !== 'neutral' && b1 === 'neutral') return b4;
-    if (b1 !== 'neutral' && b4 === 'neutral') return b1;
+    if (b4 !== 'neutral') return b4;
+    if (tfKey === '15m') return checkTf('1h', 3600000);
     return 'neutral';
   }
 
-  // V11.5: Khử trùng sóng Fib Ext giữa các khung (H4 > H1 > M15) khi cùng chiều & cùng SL/Entry
+  // V11.6: Khử trùng sóng Fib Ext giữa các khung (H4 > H1 > M15) — tính CẢ lệnh đã đóng lẫn đang mở/chờ
   function dedupCrossTfFibExt(list) {
     const rank = (tf) => tf === '4h' ? 3 : (tf === '1h' ? 2 : 1);
-    const active = [];
-    const closed = [];
-    for (const x of (list || [])) {
-      if (x && (x.status === 'pending' || x.status === 'open')) active.push(x);
-      else if (x) closed.push(x);
-    }
-    active.sort((a, b) => rank(b.tf) - rank(a.tf) || (b.time || 0) - (a.time || 0));
-    const keptActive = [];
-    for (const cand of active) {
+    const items = (list || []).filter(Boolean).slice();
+    items.sort((a, b) => rank(b.tf) - rank(a.tf) || (b.time || 0) - (a.time || 0));
+    const kept = [];
+    const maxWaveGapMs = 7 * 24 * 3600 * 1000;
+    for (const cand of items) {
       const slTol = Math.max(12, (cand.entry || 0) * 0.003);
       const enTol = Math.max(10, (cand.entry || 0) * 0.0025);
-      const dup = keptActive.some(k =>
+      const dup = kept.some(k =>
         k.side === cand.side &&
+        Math.abs((k.signalTime || k.time || 0) - (cand.signalTime || cand.time || 0)) <= maxWaveGapMs &&
         (Math.abs((k.sl || 0) - (cand.sl || 0)) <= slTol || Math.abs((k.entry || 0) - (cand.entry || 0)) <= enTol)
       );
-      if (!dup) keptActive.push(cand);
+      if (!dup) kept.push(cand);
     }
-    return [...keptActive, ...closed].sort((a, b) => (b.time || 0) - (a.time || 0));
+    return kept.sort((a, b) => (b.time || 0) - (a.time || 0));
   }
 
   function buildFibExtForTfSignals(sym, tfKey = '15m', tfLbl = 'M15', limit = 100) {
@@ -9899,7 +9902,11 @@
         if (!hitTp1 && hitSlBar) {
           status = 'loss'; closePrice = sl; closeTime = b.t; closeReason = 'Chạm SL (Fib Ret 0.79)'; break;
         }
-        if (hitTp1 && hitSlBar) slHitAfterTp1 = true;
+        // V11.6 Audit: nếu giá chạm SL SAU khi đã đạt TP1 thì DỪNG ngay, không cộng tiếp TP2/TP3 phía sau
+        if (hitTp1 && hitSlBar) {
+          slHitAfterTp1 = true;
+          break;
+        }
         if (h1Bar) hitTp1 = true;
         if (h2Bar) hitTp2 = true;
         if (h3Bar) hitTp3 = true;
@@ -9918,6 +9925,10 @@
     const makeOrderFromWave = (A, B, C, isLong, pattern, extTypeTxt, confIdx) => {
       const leg = Math.abs(B.price - A.price);
       if (leg <= 0) return null;
+      // V11.6 Audit: Bỏ sóng hồi quá sâu (điểm C >= 0.78 sóng A->B) vì SL nằm sát C
+      const retC = Math.abs(B.price - C.price) / leg;
+      if (retC >= 0.78) return null;
+
       const aVal = atrArr[C.idx] || (C.price * 0.002);
       const buf = Math.max(aVal * 0.25, C.price * 0.0004);
       const ote = calcOteBC(B, C);
@@ -9930,26 +9941,41 @@
       const slDist = Math.abs(entry - sl);
       const tp1Dist = Math.abs(tp1 - entry);
       if (slDist <= 0 || tp1Dist <= 0) return null;
+      // V11.6 Audit: Bỏ lệnh có SL quá nhỏ (< 0.8 ATR) tránh bị quét vô lý
+      if (slDist < aVal * 0.8) return null;
       if ((isLong && !(sl < entry && entry < tp1)) || (!isLong && !(sl > entry && entry > tp1))) return null;
+
+      // Kiểm tra giá đã vượt qua Entry trong khoảng (C.idx .. confIdx] trước khi đặt lệnh
+      let crossedEntryBeforeConf = false;
+      for (let k = Math.max(0, C.idx + 1); k <= confIdx && k < arr.length; k++) {
+        if (arr[k].l <= entry && arr[k].h >= entry) { crossedEntryBeforeConf = true; break; }
+      }
 
       let filledIdx = -1;
       let filledThenSlSameBar = false;
       let cancelReason = '';
-      // V11.5 Audit: CHỈ quét khớp lệnh TỪ NẾN SAU KHI PIVOT ĐÃ XÁC NHẬN (confIdx + 1)
+      // V11.6 Audit: CHỈ quét khớp lệnh TỪ confIdx + 1 và CHỈ khớp khi giá THẬT SỰ chạm 0.705 (bỏ khớp ảo 0.618)
       const scanStart = Math.min(arr.length, confIdx + 1);
       const scanEnd = Math.min(arr.length, scanStart + maxScanBars);
       for (let j = scanStart; j < scanEnd; j++) {
         const b = arr[j];
-        const hitEntry = (b.l <= ote.hi && b.h >= ote.lo);
+        const hitEntry = (b.l <= entry && b.h >= entry);
         const hitSlBar = (isLong && b.l <= sl) || (!isLong && b.h >= sl);
         const hitTp1Bar = (isLong && b.h >= tp1) || (!isLong && b.l <= tp1);
         if (hitEntry) {
           filledIdx = j;
-          // Nếu cùng nến chạm cả Entry lẫn SL -> tính là đã khớp rồi dính SL (thua), không xoá khỏi danh sách
           if (hitSlBar) filledThenSlSameBar = true;
           break;
         }
-        if (hitSlBar) { cancelReason = `Phá SL ${sl} trước khi khớp`; break; }
+        if (hitSlBar) {
+          if (crossedEntryBeforeConf) {
+            filledIdx = j;
+            filledThenSlSameBar = true;
+            break;
+          }
+          cancelReason = `Phá SL ${sl} trước khi khớp`;
+          break;
+        }
         if (hitTp1Bar) { cancelReason = `Chạm TP1 ${tp1} trước khi khớp`; break; }
       }
       const isExpired = (filledIdx < 0 && !cancelReason && (arr.length - scanStart) >= maxScanBars);
@@ -9977,9 +10003,9 @@
       const aVal = atrArr[C.idx] || (C.price * 0.002);
       if (Math.abs(B.price - A.price) < aVal * 0.8) continue;
 
-      // V11.5 Audit: lọc M15 ngược xu hướng lớn H1/H4
+      // V11.6 Audit: áp dụng lọc hướng H4 (CHoCH/BOS + EMA) cho TẤT CẢ khung M15, H1, H4
       const htfBias = getFibHtfBiasAt(sym, tfKey, arr[cConf].t);
-      if (tfKey === '15m' && htfBias !== 'neutral' && ((isLong && htfBias === 'short') || (!isLong && htfBias === 'long'))) {
+      if (htfBias !== 'neutral' && ((isLong && htfBias === 'short') || (!isLong && htfBias === 'long'))) {
         continue;
       }
 
@@ -10003,7 +10029,7 @@
       const baseScore = Math.min(96, Math.round(74 + (rr >= 1.5 ? 12 : (rr >= 1.2 ? 7 : 3)) + (tfKey === '4h' ? 8 : (tfKey === '1h' ? 5 : 2))));
       const grade = baseScore >= 88 ? 'A+' : (baseScore >= 80 ? 'A' : 'B');
       const wideSlNote = m.slDist > 60 ? ` · SL rộng (${m.slDist.toFixed(1)} giá, giảm vol x${m.suggestedLotScale})` : '';
-      const trigTxt = `${extTypeTxt} · Chờ 0.705 (0.618–0.705 B→C) · SL: Fib Ret 0.79 (A→B)${wideSlNote}`;
+      const trigTxt = `${extTypeTxt} · Limit 0.705 (B→C) · SL: Fib Ret 0.79 (A→B)${wideSlNote}`;
 
       if (m.filledIdx < 0) {
         if (m.isExpired) continue;
@@ -10069,7 +10095,7 @@
           if (dm && !dm.cancelReason && !dm.isExpired) {
             const rr = +(dm.tp1Dist / Math.max(1e-6, dm.slDist)).toFixed(2);
             const wideSlNote = dm.slDist > 60 ? ` · SL rộng (${dm.slDist.toFixed(1)} giá, giảm vol x${dm.suggestedLotScale})` : '';
-            const trigTxt = `${dm.extTypeTxt} · Chờ 0.705 (0.618–0.705 B→C) · SL: Fib Ret 0.79 (A→B)${wideSlNote}`;
+            const trigTxt = `${dm.extTypeTxt} · Limit 0.705 (B→C) · SL: Fib Ret 0.79 (A→B)${wideSlNote}`;
             if (dm.filledIdx >= 0) {
               const dev = evalOutcomeFromFill(dLong, dm.entry, dm.sl, dm.tp1, dm.tp2, dm.tp3, dm.filledIdx, dm.filledThenSlSameBar);
               out.push({
@@ -10112,7 +10138,7 @@
       }
     }
 
-    // V11.5 Audit: CHỈ huỷ lệnh chờ / cắt sớm lệnh mở cũ khi setup mới NGƯỢC CHIỀU cùng khung
+    // V11.6 Audit: CHỈ huỷ lệnh chờ / cắt sớm lệnh mở cũ khi setup mới NGƯỢC CHIỀU cùng khung
     out.sort((a, b) => (a.time || 0) - (b.time || 0));
     const barByTs = new Map(arr.map(b => [b.t, b]));
     for (let i = 0; i < out.length; i++) {
