@@ -113,6 +113,7 @@
     sigHistory: storage.get('t49_sig_hist_v48', []),
     shFilter: 'all',
     shTimeFilter: 'day',
+    smcMinFitFilter: 60,
     revFilter: 'all',
     sigTf: null,
     ptAllSetup: 'intraday',
@@ -8392,6 +8393,87 @@
   // 6) Ngữ cảnh Wyckoff A-B-C-D (Spring / UTAD / LPS / LPSY)
   // 7) 3 loại điểm vào: Thông thường (mép OB), Rủi ro (50% OB), Thận trọng (BOS nến mạnh ít râu -> OB mới)
   // ============================================================================
+  // V193: Cấu hình chuẩn hoá hệ thống SMC theo tài liệu PDF (TraderViet / finfin)
+  // Trọng tâm: đồng thuận H4->H1->M15, BOS thân nến rõ ràng, OB/Breaker, Imbalance FVG,
+  // Thanh khoản/Wyckoff A-D, LOẠI BỎ lệnh quá ngắn / SL quá sát Entry, cân đối R:R.
+  const _SMC_PDF_CFG = {
+    minFitScore: 60,            // Chỉ nhận lệnh có độ phù hợp hệ thống >= 60%
+    minRr1: 1.5,                // R:R tối thiểu tại TP1
+    minSlAtrMult: 0.90,         // SL tối thiểu >= 0.90 × ATR(14) M15
+    maxSlAtrMult: 3.80,         // SL tối đa <= 3.80 × ATR(14) M15
+    minSlPrice: {
+      PAXGUSDT: 4.0,            // XAU/USD tối thiểu $4.00 (chống quét râu / scalp quá ngắn)
+      BTCUSDT: 180.0            // BTC/USDT tối thiểu $180
+    },
+    maxObAtrMult: 2.80,
+    minClearBosBodyRatio: 0.58, // Clear BOS (PDF tr. 20, 81): thân nến lớn
+    maxClearBosWickRatio: 0.25  // Clear BOS (PDF tr. 81): ít/không đuôi nến phá vỡ
+  };
+
+  function _smcPdfEvaluateFit({ strictAligned, isClearBos, obType, obEngulfRatio, hasFvg, liq, entryType, slAtrMult, rr1T }) {
+    const checklist = [];
+    // 1. Cấu trúc đa khung H4 -> H1 -> M15 (20đ)
+    const p1 = strictAligned ? 20 : 12;
+    checklist.push({
+      label: 'Cấu trúc đa khung (H4→H1→M15)',
+      ok: strictAligned,
+      pts: p1,
+      maxPts: 20,
+      note: strictAligned ? 'Đồng thuận 3 khung H4+H1+M15' : 'H4 thuận + CHoCH M15'
+    });
+    // 2. Clear BOS đóng thân nến (15đ)
+    const p2 = isClearBos ? 15 : 9;
+    checklist.push({
+      label: 'Clear BOS đóng thân (ít râu)',
+      ok: isClearBos,
+      pts: p2,
+      maxPts: 15,
+      note: isClearBos ? 'Nến động lượng mạnh, ít râu phá vỡ' : 'Đóng thân thường'
+    });
+    // 3. Order Block chuẩn / Breaker (15đ)
+    const obOk = obType === 'Breaker' || obEngulfRatio >= 1.15;
+    const p3 = obType === 'Breaker' ? 15 : (obEngulfRatio >= 1.35 ? 15 : (obEngulfRatio >= 1.15 ? 13 : 10));
+    checklist.push({
+      label: 'Order Block / Breaker chuẩn PDF',
+      ok: obOk,
+      pts: p3,
+      maxPts: 15,
+      note: obType === 'Breaker' ? 'Breaker Block đảo chiều' : `OB 2 nến (nến 2 / nến 1 = ${obEngulfRatio.toFixed(2)}×)`
+    });
+    // 4. Vùng cân bằng Imbalance / FVG (15đ)
+    const p4 = hasFvg ? 15 : 0;
+    checklist.push({
+      label: 'Imbalance / FVG 3 nến',
+      ok: hasFvg,
+      pts: p4,
+      maxPts: 15,
+      note: hasFvg ? 'Có khoảng trống mất cân bằng xác nhận' : 'Chưa có FVG kèm BOS'
+    });
+    // 5. Thanh khoản EQL/EQH & Wyckoff A–D (15đ)
+    const p5 = liq.swept ? 15 : (liq.hasEq ? 10 : 7);
+    checklist.push({
+      label: 'Thanh khoản & Wyckoff A–D',
+      ok: !!(liq.swept || liq.hasEq),
+      pts: p5,
+      maxPts: 15,
+      note: liq.wyckoff + (liq.swept ? ' (đã quét SL)' : (liq.hasEq ? ' (có vùng EQL/EQH)' : ''))
+    });
+    // 6. Kiểu vào lệnh, độ bền SL & R:R (20đ)
+    const entryPts = entryType === 'conservative' ? 10 : 6;
+    const slRrOk = slAtrMult >= _SMC_PDF_CFG.minSlAtrMult && slAtrMult <= _SMC_PDF_CFG.maxSlAtrMult && rr1T >= _SMC_PDF_CFG.minRr1;
+    const slPts = slRrOk ? (slAtrMult >= 1.15 ? 10 : 8) : 0;
+    checklist.push({
+      label: 'Entry, SL an toàn & R:R cân đối',
+      ok: entryType === 'conservative' && slRrOk,
+      pts: entryPts + slPts,
+      maxPts: 20,
+      note: `${entryType === 'conservative' ? 'Thận trọng (mini-BOS)' : 'Thông thường (mép OB)'} · SL ${slAtrMult.toFixed(2)} ATR · TP1 ${rr1T}R`
+    });
+    const score = checklist.reduce((a, c) => a + c.pts, 0);
+    const tier = score >= 85 ? 'Rất cao' : (score >= 75 ? 'Cao' : (score >= 60 ? 'Đạt chuẩn' : 'Thấp'));
+    return { score, tier, checklist };
+  }
+
   function _smcPdfClosedBars(sym, tf) {
     const raw = (state.candles && state.candles[keyOf(sym, tf)]) || [];
     return getClosedCandlesStrict(raw, tf).candles;
@@ -8599,6 +8681,17 @@
 
     const out = [];
     const usedObKeys = new Set();
+    const fStats = {
+      accepted: 0,
+      filteredTightSl: 0,
+      filteredWideSl: 0,
+      filteredRisk50: 0,
+      filteredLowFit: 0,
+      filteredOppChoch: 0,
+      sumFit: 0,
+      sumSlPts: 0,
+      sumSlAtr: 0
+    };
 
     // Scan confirmed M15 body-close BOS events chronologically
     const events = sM15.bosEvents;
@@ -8612,41 +8705,47 @@
       const h4B = _smcPdfBiasAtTime(h4, sH4.biasAt, ev.t);
       const h1B = _smcPdfBiasAtTime(h1, sH1.biasAt, ev.t);
       const targetBias = isLong ? 'bull' : 'bear';
-      // Require both H4 & H1 aligned, OR H4 aligned with CHOCH reversal on M15 after H1 sweep
       const strictAligned = (h4B === targetBias && h1B === targetBias);
       const structInStruct = (h4B === targetBias && ev.type === 'choch');
       if (!strictAligned && !structInStruct) continue;
 
       const atr = Math.max(0.1, atrM15[bosIdx] || 1);
 
+      // Clear BOS evaluation (PDF pp. 20, 81-83)
+      const bosC = m15[bosIdx];
+      const bosRng = Math.max(1e-6, bosC.h - bosC.l);
+      const bosBodyRatio = Math.abs(bosC.c - bosC.o) / bosRng;
+      const bosBreakWick = isLong ? (bosC.h - bosC.c) / bosRng : (bosC.c - bosC.l) / bosRng;
+      const isClearBos = (bosBodyRatio >= _SMC_PDF_CFG.minClearBosBodyRatio && bosBreakWick <= _SMC_PDF_CFG.maxClearBosWickRatio);
+
       // Step 2: Find Regular OB (2 opposite candles, candle 2 > candle 1 — PDF p. 43)
       // Tip 2 (PDF p. 52): Buy OB below BOS level; Sell OB above BOS level
       let obIdx = -1;
       let obType = 'OB thường';
+      let obEngulfRatio = 1.0;
       for (let k = bosIdx - 1; k >= Math.max(1, bosIdx - 14); k--) {
         const c1 = m15[k];
         const c2 = m15[k + 1];
         if (!c2) continue;
-        const body1 = Math.abs(c1.c - c1.o);
+        const body1 = Math.max(1e-6, Math.abs(c1.c - c1.o));
         const body2 = Math.abs(c2.c - c2.o);
         if (isLong) {
           const isOpp = c1.c < c1.o && c2.c > c2.o && body2 > body1;
-          if (isOpp && c1.l < ev.level) { obIdx = k; break; }
+          if (isOpp && c1.l < ev.level) { obIdx = k; obEngulfRatio = body2 / body1; break; }
         } else {
           const isOpp = c1.c > c1.o && c2.c < c2.o && body2 > body1;
-          if (isOpp && c1.h > ev.level) { obIdx = k; break; }
+          if (isOpp && c1.h > ev.level) { obIdx = k; obEngulfRatio = body2 / body1; break; }
         }
       }
       if (obIdx < 0) continue;
 
       const obC = m15[obIdx];
-      let obTop = obC.h;
-      let obBot = obC.l;
+      const obTop = obC.h;
+      const obBot = obC.l;
       const obHeight = obTop - obBot;
-      // Avoid degenerate/oversized OB candles
-      if (obHeight <= 0 || obHeight > atr * 2.8) continue;
+      if (obHeight <= 0 || obHeight > atr * _SMC_PDF_CFG.maxObAtrMult) continue;
 
-      // Detect Breaker Block (if prior opposite structure was swept & reversed)
+      // Detect Breaker Block (prior opposite structure swept & reversed)
       const prevEv = eIdx > 0 ? events[eIdx - 1] : null;
       if (prevEv && prevEv.dir !== ev.dir && (bosIdx - prevEv.i) <= 20) {
         obType = 'Breaker';
@@ -8659,7 +8758,7 @@
       const fvg = _smcPdfDetectFvgInRange(m15, obIdx, Math.min(m15.length - 1, bosIdx + 1), isLong);
       const liq = _smcPdfDetectLiquidityAndWyckoff(m15, obIdx, bosIdx, isLong, atr);
 
-      // V10.9 Audit Fix: Tìm CHoCH ngược chiều gần nhất sau bosIdx để chặn vào BUY khi đã có Bearish CHoCH (và ngược lại)
+      // Chặn vào lệnh ngược khi có CHoCH đảo chiều trước khi khớp
       let oppChochAfterBos = null;
       for (let e2 = eIdx + 1; e2 < events.length; e2++) {
         if (events[e2].dir !== ev.dir && events[e2].type === 'choch') {
@@ -8668,8 +8767,7 @@
         }
       }
 
-      // Step 4: Determine which of the 3 PDF entry types triggered (pp. 76-85)
-      // Wait up to 48 M15 bars (~12h) for price to retrace to OB
+      // Step 4: Entry types per PDF pp. 76-85 (ưu tiên Thận trọng -> Thông thường; loại bỏ Rủi ro 50% SL sát)
       const maxWaitIdx = Math.min(m15.length - 1, bosIdx + 48);
       let touchIdx = -1;
       for (let j = bosIdx + 1; j <= maxWaitIdx; j++) {
@@ -8686,30 +8784,34 @@
       let confirmIdx = bosIdx;
 
       if (touchIdx >= 0) {
-        // Check Risk Entry (50% OB midpoint reached)
         let hitMid = false;
-        let hitMidIdx = -1;
         for (let j = touchIdx; j <= Math.min(m15.length - 1, touchIdx + 6); j++) {
           const b = m15[j];
-          if (b.l <= midOb && b.h >= midOb) { hitMid = true; hitMidIdx = j; break; }
+          if (b.l <= midOb && b.h >= midOb) { hitMid = true; break; }
         }
 
-        // Check Conservative Entry (PDF pp. 80-84):
-        // After touching OB, strong impulsive candle with minimal wick confirms mini-BOS
+        // Conservative Entry (PDF pp. 80-84): strong impulsive candle, minimal wick,
+        // closing beyond recent 3-bar local swing (real mini-BOS, not just 1 bar!)
         let consIdx = -1;
-        for (let j = touchIdx; j <= Math.min(m15.length - 1, touchIdx + 8); j++) {
+        for (let j = touchIdx; j <= Math.min(m15.length - 1, touchIdx + 10); j++) {
           const b = m15[j];
           const rng = Math.max(1e-6, b.h - b.l);
           const body = Math.abs(b.c - b.o);
           const bodyRatio = body / rng;
+          const prevStart = Math.max(0, j - 3);
+          let localHigh = -Infinity, localLow = Infinity;
+          for (let p = prevStart; p < j; p++) {
+            if (m15[p].h > localHigh) localHigh = m15[p].h;
+            if (m15[p].l < localLow) localLow = m15[p].l;
+          }
           if (isLong) {
             const topWick = (b.h - b.c) / rng;
-            if (b.c > b.o && bodyRatio >= 0.62 && topWick <= 0.25 && b.c > m15[Math.max(0, j - 1)].h) {
+            if (b.c > b.o && bodyRatio >= 0.60 && topWick <= 0.25 && b.c > localHigh) {
               consIdx = j; break;
             }
           } else {
             const botWick = (b.c - b.l) / rng;
-            if (b.c < b.o && bodyRatio >= 0.62 && botWick <= 0.25 && b.c < m15[Math.max(0, j - 1)].l) {
+            if (b.c < b.o && bodyRatio >= 0.60 && botWick <= 0.25 && b.c < localLow) {
               consIdx = j; break;
             }
           }
@@ -8722,7 +8824,7 @@
           fillIdx = consIdx;
           confirmIdx = consIdx;
         } else if (hitMid) {
-          // V10.0.2: Đã loại bỏ điểm vào Rủi ro 50% theo yêu cầu (chỉ giữ Thận trọng & Thông thường)
+          fStats.filteredRisk50++;
           continue;
         } else {
           entryType = 'standard';
@@ -8732,32 +8834,68 @@
           confirmIdx = touchIdx;
         }
       } else {
-        // Not filled yet -> if recent, show as pending limit at OB (50% if strong confluence, else near edge)
         if (m15.length - 1 - bosIdx > 24) continue;
-        // V10.0.2: Không dùng pending Rủi ro 50% (chỉ giữ mép OB Thông thường hoặc chờ Thận trọng)
       }
 
-      // V10.9 Audit Fix: Nếu có CHoCH đảo chiều ngược hướng TRƯỚC KHI khớp lệnh (hoặc khi lệnh còn pending) -> huỷ bỏ không vào lệnh ngược CHoCH!
-      if (oppChochAfterBos) {
-        if (fillIdx < 0 || oppChochAfterBos.i <= fillIdx) continue;
+      if (oppChochAfterBos && (fillIdx < 0 || oppChochAfterBos.i <= fillIdx)) {
+        fStats.filteredOppChoch++;
+        continue;
       }
 
-      // Step 5: SL beyond OB/protecting low-high + small ATR buffer; TP ladder (R:R)
-      const buf = atr * 0.22;
+      // Step 5: SL cấu trúc an toàn (PDF pp. 35, 54, 75) + Lọc chống SL quá sát / lệnh quá ngắn
+      const buf = atr * 0.25;
+      const absMinSl = _SMC_PDF_CFG.minSlPrice[sym] || (atr * _SMC_PDF_CFG.minSlAtrMult);
+      const minRisk = Math.max(absMinSl, atr * _SMC_PDF_CFG.minSlAtrMult);
+      const maxRisk = Math.max(minRisk * 1.4, atr * _SMC_PDF_CFG.maxSlAtrMult);
+
+      let structBase = isLong ? obBot : obTop;
+      if (Number.isFinite(ev.protectPrice)) {
+        const candSl = isLong ? Math.min(obBot, ev.protectPrice) : Math.max(obTop, ev.protectPrice);
+        const candRisk = Math.abs(entry - (isLong ? candSl - buf : candSl + buf));
+        if (candRisk <= maxRisk) structBase = candSl;
+      }
+
       const sl = isLong
-        ? +(Math.min(obBot, entry - atr * 0.4) - buf).toFixed(dec)
-        : +(Math.max(obTop, entry + atr * 0.4) + buf).toFixed(dec);
+        ? +(structBase - buf).toFixed(dec)
+        : +(structBase + buf).toFixed(dec);
       const risk = Math.abs(entry - sl);
-      if (risk <= 0 || risk > atr * 3.5) continue;
+      const slAtrMult = risk / atr;
 
-      const rr1T = entryType === 'risk' ? 2.0 : 1.5;
-      const rr2T = entryType === 'risk' ? 3.5 : (entryType === 'conservative' ? 3.0 : 2.5);
-      const rr3T = entryType === 'risk' ? 5.0 : (entryType === 'conservative' ? 4.5 : 3.5);
+      if (risk < minRisk) {
+        fStats.filteredTightSl++;
+        continue;
+      }
+      if (risk > maxRisk) {
+        fStats.filteredWideSl++;
+        continue;
+      }
+
+      // Balanced Profit / Risk ladder (không kéo TP quá xa viển vông, không lấy TP quá ngắn)
+      const rr1T = entryType === 'conservative' ? 1.8 : 1.5;
+      const rr2T = entryType === 'conservative' ? 3.0 : 2.5;
+      const rr3T = entryType === 'conservative' ? 4.0 : 3.5;
       const tp1 = +(isLong ? entry + risk * rr1T : entry - risk * rr1T).toFixed(dec);
       const tp2 = +(isLong ? entry + risk * rr2T : entry - risk * rr2T).toFixed(dec);
       const tp3 = +(isLong ? entry + risk * rr3T : entry - risk * rr3T).toFixed(dec);
 
-      // Step 6 (V10.0 P1): Simulate outcome forward with explicit AMBIGUOUS_BAR detection
+      // Step 6: Chấm điểm mức độ phù hợp hệ thống SMC (0-100%)
+      const fit = _smcPdfEvaluateFit({
+        strictAligned,
+        isClearBos,
+        obType,
+        obEngulfRatio,
+        hasFvg: !!fvg,
+        liq,
+        entryType,
+        slAtrMult,
+        rr1T
+      });
+      if (fit.score < _SMC_PDF_CFG.minFitScore) {
+        fStats.filteredLowFit++;
+        continue;
+      }
+
+      // Step 7: Mô phỏng kết quả tương lai với kiểm tra AMBIGUOUS_BAR
       let status = fillIdx >= 0 ? 'open' : 'pending';
       let closeTime = null, closePrice = null, closeReason = fillIdx >= 0 ? 'Đang mở' : 'Chờ hồi OB';
       let hitTp1 = false, hitTp2 = false, hitTp3 = false;
@@ -8793,10 +8931,10 @@
       }
 
       const barTime = m15[confirmIdx] ? m15[confirmIdx].t : ev.t;
-      const grade = (strictAligned && (fvg || liq.swept) && (entryType === 'conservative' || liq.swept))
-        ? 'A+' : ((strictAligned && (fvg || liq.hasEq)) ? 'A' : 'B');
+      const grade = fit.score >= 85 ? 'A+' : (fit.score >= 75 ? 'A' : 'B');
       const confTags = [
         obType,
+        isClearBos ? 'ClearBOS✓' : 'BOS',
         liq.wyckoff,
         fvg ? 'FVG✓' : '',
         liq.swept ? 'Sweep✓' : (liq.hasEq ? 'EQL/EQH' : ''),
@@ -8806,6 +8944,11 @@
       const priceDelta = closePrice != null
         ? +(isLong ? closePrice - entry : entry - closePrice).toFixed(dec)
         : null;
+
+      fStats.accepted++;
+      fStats.sumFit += fit.score;
+      fStats.sumSlPts += risk;
+      fStats.sumSlAtr += slAtrMult;
 
       usedObKeys.add(obKey);
       out.push({
@@ -8817,12 +8960,18 @@
         hitTp1, hitTp2, hitTp3, beMoved: false,
         tpReachedPct: hitTp3 ? 100 : (hitTp2 ? 67 : (hitTp1 ? 33 : 0)),
         tpLabel: `${rr1T}R / ${rr2T}R / ${rr3T}R`,
-        entryTrigger: `SMC · ${entryTypeLbl} · ${confTags}`,
+        entryTrigger: `SMC · ${entryTypeLbl} · Phù hợp ${fit.score}% · ${confTags}`,
         ictTag: 'SMC',
         srcSetupLbl: 'SMC',
         entryType, entryTypeLbl,
         obType, wyckoffPhase: liq.wyckoff,
+        isClearBos,
         hasFvg: !!fvg, hasLiqSweep: !!liq.swept,
+        smcFitScore: fit.score,
+        smcFitTier: fit.tier,
+        smcFitChecklist: fit.checklist,
+        slDistPts: +risk.toFixed(dec),
+        slAtrMult: +slAtrMult.toFixed(2),
         obTop: +obTop.toFixed(dec), obBot: +obBot.toFixed(dec),
         duplicateStatus: 'independent_setup',
         countsInWr: true,
@@ -8858,17 +9007,27 @@
           filters: [
             { name: 'CLOSED_CANDLES_ONLY', passed: true, reason: 'getClosedCandlesStrict OK' },
             { name: 'MTF_ALIGNMENT', passed: strictAligned || structInStruct, reason: `H4=${h4B}, H1=${h1B}` },
-            { name: 'OB_BELOW_OR_ABOVE_BOS', passed: true, reason: obType },
+            { name: 'CLEAR_BOS_BODY', passed: isClearBos, reason: `body=${Math.round(bosBodyRatio * 100)}%, wick=${Math.round(bosBreakWick * 100)}%` },
+            { name: 'SAFE_SL_DISTANCE', passed: true, reason: `SL=${risk.toFixed(dec)} (${slAtrMult.toFixed(2)} ATR >= ${minRisk.toFixed(dec)})` },
             { name: 'FVG_CONFLUENCE', passed: !!fvg, reason: fvg ? 'Có Imbalance FVG' : 'Không có FVG' },
             { name: 'LIQUIDITY_CONTEXT', passed: !!(liq.swept || liq.hasEq), reason: liq.wyckoff }
           ],
-          score: grade === 'A+' ? 92 : (grade === 'A' ? 82 : 74),
+          score: fit.score,
           decision: 'ACCEPTED',
           createdAt: barTime
         }),
         source: sym === 'PAXGUSDT' ? (state.candleSource[keyOf(sym, '15m')] || state.xauActiveSource || 'Twelve Data XAU/USD') : 'Twelve Data'
       });
     }
+
+    if (!state._smcPdfFilterStats) state._smcPdfFilterStats = {};
+    state._smcPdfFilterStats[sym] = {
+      ...fStats,
+      minSlAbs: _SMC_PDF_CFG.minSlPrice[sym] || 0,
+      avgFitScore: fStats.accepted > 0 ? Math.round(fStats.sumFit / fStats.accepted) : 0,
+      avgSlPts: fStats.accepted > 0 ? +(fStats.sumSlPts / fStats.accepted).toFixed(dec) : 0,
+      avgSlAtr: fStats.accepted > 0 ? +(fStats.sumSlAtr / fStats.accepted).toFixed(2) : 0
+    };
 
     out.sort((a, b) => (b.time || 0) - (a.time || 0));
     return out.slice(0, limit);
@@ -8880,36 +9039,51 @@
     const alnTxt = ctx.aligned ? 'ĐỒNG THUẬN H4+H1 ✓' : 'CHƯA ĐỒNG THUẬN';
     const alnBg = ctx.aligned ? '#dcfce7' : '#f1f5f9';
     const alnCol = ctx.aligned ? '#166534' : '#475569';
-    return `<div style="margin:5px 0 6px;padding:6px 8px;border:1px solid var(--border);border-radius:8px;background:var(--surface-2,rgba(148,163,184,0.08));font-size:9.6px;line-height:1.45">
+    const minFit = Number(state.smcMinFitFilter || 60);
+    const sigs = buildSmcSignalsForSym(sym, 100);
+    const fs = (state._smcPdfFilterStats && state._smcPdfFilterStats[sym]) || {
+      accepted: sigs.length, filteredTightSl: 0, filteredWideSl: 0, filteredRisk50: 0, filteredLowFit: 0, filteredOppChoch: 0,
+      minSlAbs: _SMC_PDF_CFG.minSlPrice[sym] || 0, avgFitScore: 0, avgSlPts: 0, avgSlAtr: 0
+    };
+    const g = checkV10DataGate(sym, ['15m', '1h', '4h']);
+    const st = computeV10AuditStats(sigs.filter(x => (x.smcFitScore || 0) >= minFit));
+    const fc = g.ok ? '#166534' : '#991b1b';
+    const slLbl = sym === 'BTCUSDT' ? `$${fs.minSlAbs}` : `$${fs.minSlAbs.toFixed(1)}`;
+    const pill = (val, label) => `<button type="button" class="smc-fit-flt-btn${minFit === val ? ' active' : ''}" data-smcfit="${val}" style="font-size:8.8px;padding:2px 7px;border-radius:999px;border:1px solid ${minFit === val ? 'var(--gold,#d97706)' : 'var(--border)'};background:${minFit === val ? 'var(--gold,#d97706)' : 'var(--bg-1,#fff)'};color:${minFit === val ? '#fff' : 'var(--text-2)'};cursor:pointer;font-weight:700">${label}</button>`;
+    return `<div style="margin:5px 0 6px;padding:7px 8px;border:1px solid var(--border);border-radius:8px;background:var(--surface-2,rgba(148,163,184,0.08));font-size:9.5px;line-height:1.45">
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:3px;gap:6px;flex-wrap:wrap">
-        <b>🧭 SMC Top-Down (H4 → H1 → M15)</b>
-        <span style="padding:1px 6px;border-radius:999px;font-weight:700;font-size:9px;background:${alnBg};color:${alnCol}">${alnTxt}</span>
+        <b>🧭 Hệ thống SMC chuẩn PDF (H4 → H1 → M15)</b>
+        <span style="padding:1px 6px;border-radius:999px;font-weight:700;font-size:8.8px;background:${alnBg};color:${alnCol}">${alnTxt}</span>
       </div>
-      <div style="display:flex;gap:8px;flex-wrap:wrap">
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:3px">
         <span>H4: <b style="color:${col(ctx.h4Bias)}">${ctx.h4Lbl}</b></span>
         <span>H1: <b style="color:${col(ctx.h1Bias)}">${ctx.h1Lbl}</b></span>
         <span>M15: <b style="color:${col(ctx.m15Bias)}">${ctx.m15Lbl}</b></span>
+        <span>• Phù hợp TB: <b class="gold">${fs.avgFitScore}%</b></span>
+        <span>• SL TB: <b>${fs.avgSlPts} (${fs.avgSlAtr} ATR)</b></span>
       </div>
-      <div style="color:var(--text-3);font-size:9px;margin-top:2px">Điểm vào: <b>Thận trọng</b> (BOS nến mạnh ít râu → OB mới) · <b>Thông thường</b> (mép OB) · <i>đã bỏ Rủi ro 50%</i> · BOS đóng thân · Breaker &amp; Wyckoff A–D</div>
-      ${(() => {
-        const g = checkV10DataGate(sym, ['15m', '1h', '4h']);
-        const sigs = buildSmcSignalsForSym(sym, 100);
-        const st = computeV10AuditStats(sigs);
-        const fc = g.ok ? '#166534' : '#991b1b';
-        return `<div style="margin-top:4px;padding-top:3px;border-top:1px dashed var(--border);font-size:8.9px;display:flex;gap:8px;flex-wrap:wrap;color:var(--text-2)">
-          <span>V10 Feed: <b style="color:${fc}">${g.status}</b></span>
-          <span>Signal: <b>${st.signalCount}</b> · Khớp: <b>${st.filledTradeCount}</b></span>
-          <span>WR: <b>${st.winRate != null ? st.winRate + '%' : '--'}</b></span>
-          <span>PF: <b>${st.profitFactor}</b></span>
-          <span>Exp: <b>${st.expectancyR}R</b></span>
-          <span>DD: <b>${st.maxDrawdownR}R</b></span>
-          ${st.ambiguousCount > 0 ? `<span style="color:#b45309">Ambiguous: <b>${st.ambiguousCount}</b></span>` : ''}
-        </div>`;
-      })()}
+      <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;margin:4px 0">
+        <span style="font-size:8.8px;color:var(--text-3)">Lọc độ phù hợp:</span>
+        ${pill(60, '≥60% Đạt chuẩn')}
+        ${pill(75, '≥75% Cao')}
+        ${pill(85, '≥85% Rất cao')}
+      </div>
+      <div style="color:var(--text-3);font-size:8.8px;margin-top:2px">
+        Đã chặn: <b class="down">${fs.filteredTightSl}</b> SL quá sát (&lt;${slLbl} / 0.9 ATR) · <b>${fs.filteredWideSl}</b> SL quá rộng · <b>${fs.filteredRisk50}</b> Rủi ro 50% · <b>${fs.filteredLowFit}</b> Phù hợp &lt;60% · <b>${fs.filteredOppChoch}</b> CHoCH ngược
+      </div>
+      <div style="margin-top:4px;padding-top:3px;border-top:1px dashed var(--border);font-size:8.8px;display:flex;gap:8px;flex-wrap:wrap;color:var(--text-2)">
+        <span>V10 Feed: <b style="color:${fc}">${g.status}</b></span>
+        <span>Khớp (≥${minFit}%): <b>${st.filledTradeCount}/${st.signalCount}</b></span>
+        <span>WR: <b>${st.winRate != null ? st.winRate + '%' : '--'}</b></span>
+        <span>PF: <b>${st.profitFactor}</b></span>
+        <span>Exp: <b>${st.expectancyR}R</b></span>
+        <span>DD: <b>${st.maxDrawdownR}R</b></span>
+        ${st.ambiguousCount > 0 ? `<span style="color:#b45309">Ambiguous: <b>${st.ambiguousCount}</b></span>` : ''}
+      </div>
     </div>`;
   }
 
-  function buildFvgH1SignalsForSym(sym, limit = 100) { return []; } // V11.4: Đã gỡ toàn bộ tín hiệu FVG H1
+    function buildFvgH1SignalsForSym(sym, limit = 100) { return []; } // V11.4: Đã gỡ toàn bộ tín hiệu FVG H1
   function _removedFvgH1(sym, limit = 100) {
     if (typeof state !== 'undefined' && state.fvgH1V96Enabled !== false) {
       return buildFvgH1AuditV96(sym).signals.slice(0, limit);
@@ -11086,7 +11260,7 @@
     badge.textContent = closed > 0 ? `${symMeta(state.shSym).label} ${wr}% WR` : '--% WR';
 
     const tpr = calcTpRates(all);
-    const atrUseLbl = state.shSetup === 'intraday' ? 'Intraday (Gom: H4/M15 + 1H PK kép + SMC)' : (state.shSetup === 'h1_div' ? '1H PK kép RSI+MACD · Fib ≥ 0.5' : (state.shSetup === 'fvg_h1' ? 'FVG H1 (CHoCH/BOS · OB→FVG 100% chưa lấp · biên ≤ 0.25 ATR14 · chặn OB đối nghịch RR ≥ 1:1.5)' : (state.shSetup === 'smc' ? 'SMC (H4→H1→M15 · BOS đóng thân · OB/Breaker · Wyckoff A–D · Liquidity/FVG · 3 kiểu Entry)' : (state.shSetup === 'smc_m15' ? 'SMC M15 (TV: Swing 25 · MSS 3 Close) · đóng khi xong BSL/SSL' : (state.shSetup === 'fib_ext' ? 'Fib Ext M15 + H1 + H4 (Pivot 5 · Chờ nến rejection đóng trong vùng 0.618–0.786 · SL Fib 0.79 A→B · TP 0.85 / 1.272 / 1.886)' : 'H4/M15 · ATR H4 · H1 EMA14 + RSI 50')))));
+    const atrUseLbl = state.shSetup === 'intraday' ? 'Intraday (Gom: H4/M15 + 1H PK kép + SMC)' : (state.shSetup === 'h1_div' ? '1H PK kép RSI+MACD · Fib ≥ 0.5' : (state.shSetup === 'fvg_h1' ? 'FVG H1 (CHoCH/BOS · OB→FVG 100% chưa lấp · biên ≤ 0.25 ATR14 · chặn OB đối nghịch RR ≥ 1:1.5)' : (state.shSetup === 'smc' ? 'SMC chuẩn PDF (H4→H1→M15 · Clear BOS · OB/Breaker · Wyckoff A–D · SL ≥ 0.9 ATR · Lọc phù hợp ≥60%)' : (state.shSetup === 'smc_m15' ? 'SMC M15 (TV: Swing 25 · MSS 3 Close) · đóng khi xong BSL/SSL' : (state.shSetup === 'fib_ext' ? 'Fib Ext M15 + H1 + H4 (Pivot 5 · Chờ nến rejection đóng trong vùng 0.618–0.786 · SL Fib 0.79 A→B · TP 0.85 / 1.272 / 1.886)' : 'H4/M15 · ATR H4 · H1 EMA14 + RSI 50')))));
     const _dailyPnlClosed = all
       .filter(x => (x.status === 'win' || x.status === 'loss') && utc7DayKey(x.time || 0) === _todayKey)
       .reduce((acc, x) => {
@@ -11135,6 +11309,12 @@
       ${state.shSetup === 'fvg_h1' ? renderFvgH1AuditPanelHtmlV96(state.shSym) : ''}
       ${state.shSetup === 'smc' ? renderSmcPdfStatusBarHtml(state.shSym) : ''}
     `;
+    $$('.smc-fit-flt-btn').forEach(b => {
+      b.onclick = () => {
+        state.smcMinFitFilter = Number(b.dataset.smcfit || 60);
+        renderSignalHistoryCard();
+      };
+    });
     const _togV96 = $('#btnToggleFvgV96');
     if (_togV96) _togV96.onclick = () => { state.fvgH1V96Enabled = !(state.fvgH1V96Enabled !== false); renderSignalHistoryCard(); };
     const _expV96 = $('#btnExportFvgV96Json');
@@ -11186,6 +11366,7 @@
     const _grdRank = (g) => g === 'A+' ? 3 : (g === 'A' ? 2 : (g === 'B' ? 1 : 0));
     const flt = all
       .filter(x => state.shFilter === 'all' ? true : x.status === state.shFilter)
+      .filter(x => (state.shSetup === 'smc' && x.smcFitScore != null) ? x.smcFitScore >= Number(state.smcMinFitFilter || 60) : true)
       .slice()
       .sort((a, b) => {
         const ra = _ordRank(a.status), rb = _ordRank(b.status);
@@ -11193,7 +11374,9 @@
         if (a.status === 'pending' && b.status === 'pending') {
           const gd = _grdRank(b.grade) - _grdRank(a.grade);
           if (gd !== 0) return gd;
-          const sc = (b.intradayScore || scoreIntradayCandidate(b)) - (a.intradayScore || scoreIntradayCandidate(a));
+          const sc = (state.shSetup === 'smc')
+            ? ((b.smcFitScore || 0) - (a.smcFitScore || 0))
+            : ((b.intradayScore || scoreIntradayCandidate(b)) - (a.intradayScore || scoreIntradayCandidate(a)));
           if (sc !== 0) return sc;
         }
         return (b.time || 0) - (a.time || 0);
@@ -11225,12 +11408,12 @@
       </div>`;
       return `<div class="sh-row ${s.status}">
         <div class="sh-top">
-          <b>${symMeta(s.sym).label} · ${TF_LBL[s.tf]} <span class="${s.side === 'long' ? 'up' : 'down'}">${s.side === 'long' ? 'BUY' : 'SELL'}</span>${s.grade ? `<span class="grade-badge ${s.grade === 'A+' ? 'ap' : (s.grade === 'A' ? 'a' : 'b')}">${s.grade}</span>` : ''}${s.waveId ? `<span class="sess-tag" style="background:#eff6ff;color:#1d4ed8;border:1px solid #bfdbfe">${s.waveId}</span>` : ''}${s.duplicateStatus === 'independent_setup' ? `<span class="sess-tag" style="background:#ecfdf5;color:#047857;border:1px solid #a7f3d0">Độc lập</span>` : (s.duplicateStatus === 'same_wave' ? `<span class="sess-tag" style="background:#fffbeb;color:#b45309;border:1px solid #fde68a">Cùng sóng</span>` : (s.duplicateStatus === 'same_setup' ? `<span class="sess-tag" style="background:#f1f5f9;color:#475569;border:1px solid #cbd5e1">Trùng setup</span>` : (s.duplicateStatus === 'duplicate_of' ? `<span class="sess-tag" style="background:#fef2f2;color:#b91c1c;border:1px solid #fecaca">Trùng</span>` : '')))}${s.srcSetupLbl ? `<span class="sess-tag">${s.srcSetupLbl}</span>` : ''}${s.ictTag ? `<span class="ict-tag">${s.ictTag}</span>` : ''}${s.intradayScore ? `<span class="id-score-tag">Hội tụ ${s.intradayScore}đ</span>` : ''}${s.session ? `<span class="sess-tag">${s.session}</span>` : ''}</b>
+          <b>${symMeta(s.sym).label} · ${TF_LBL[s.tf]} <span class="${s.side === 'long' ? 'up' : 'down'}">${s.side === 'long' ? 'BUY' : 'SELL'}</span>${s.grade ? `<span class="grade-badge ${s.grade === 'A+' ? 'ap' : (s.grade === 'A' ? 'a' : 'b')}">${s.grade}</span>` : ''}${s.waveId ? `<span class="sess-tag" style="background:#eff6ff;color:#1d4ed8;border:1px solid #bfdbfe">${s.waveId}</span>` : ''}${s.duplicateStatus === 'independent_setup' ? `<span class="sess-tag" style="background:#ecfdf5;color:#047857;border:1px solid #a7f3d0">Độc lập</span>` : (s.duplicateStatus === 'same_wave' ? `<span class="sess-tag" style="background:#fffbeb;color:#b45309;border:1px solid #fde68a">Cùng sóng</span>` : (s.duplicateStatus === 'same_setup' ? `<span class="sess-tag" style="background:#f1f5f9;color:#475569;border:1px solid #cbd5e1">Trùng setup</span>` : (s.duplicateStatus === 'duplicate_of' ? `<span class="sess-tag" style="background:#fef2f2;color:#b91c1c;border:1px solid #fecaca">Trùng</span>` : '')))}${s.srcSetupLbl ? `<span class="sess-tag">${s.srcSetupLbl}</span>` : ''}${s.ictTag ? `<span class="ict-tag">${s.ictTag}</span>` : ''}${s.smcFitScore != null ? `<span class="id-score-tag" style="background:${s.smcFitScore >= 85 ? '#dcfce7' : (s.smcFitScore >= 75 ? '#e0f2fe' : '#fef3c7')};color:${s.smcFitScore >= 85 ? '#166534' : (s.smcFitScore >= 75 ? '#075985' : '#92400e')}">Phù hợp ${s.smcFitScore}%</span>` : (s.intradayScore ? `<span class="id-score-tag">Hội tụ ${s.intradayScore}đ</span>` : '')}${s.setup === 'smc' && s.entryTypeLbl ? `<span class="sess-tag">${s.entryTypeLbl}</span>` : ''}${s.session ? `<span class="sess-tag">${s.session}</span>` : ''}</b>
           <span class="sh-res ${s.status}">${resLbl}</span>
         </div>
         <div class="sh-meta">
           <span>E <b>${fmtP(s.entry, s.sym)}</b></span>
-          <span>SL <b class="down">${fmtP(s.sl, s.sym)}</b></span>
+          <span>SL <b class="down">${fmtP(s.sl, s.sym)}</b>${s.slDistPts != null && s.slAtrMult != null ? ` <small style="color:var(--text-3)">(${s.slDistPts} · ${s.slAtrMult} ATR)</small>` : ''}</span>
         </div>
         <div class="sh-tp-grid">
           <div class="sh-tp-cell ${tp1H ? 'hit' : ''}"><span>TP1</span><b>${s.tp1 != null ? fmtP(s.tp1, s.sym) : '—'}</b><small>${s.tp1 != null ? (() => { const d = s.side === 'long' ? (s.tp1 - s.entry) : (s.entry - s.tp1); return (d >= 0 ? '+' : '') + d.toFixed(2) + ' giá'; })() : ''}</small></div>
@@ -11249,6 +11432,7 @@
             <div><b>OB:</b> <code>${s.obId || '—'}</code> · <b>SL:</b> ${s.sl_dist_pts != null ? s.sl_dist_pts : '—'} [${s.sl_source || 'UNKNOWN'}] · ${s.sl_audit || '—'}</div>
             <div><b>Planned RR:</b> ${s.planned_RR ? `TP1 ${s.planned_RR.rr1 ?? '—'}R / TP2 ${s.planned_RR.rr2 ?? '—'}R / TP3 ${s.planned_RR.rr3 ?? '—'}R` : '—'} · <b>Realized R:</b> ${s.realized_R != null ? (s.realized_R >= 0 ? '+' : '') + s.realized_R + 'R' : '—'}</div>
             ${s.loss_cause ? `<div><b>Nguyên nhân SL/LOSS:</b> ${s.loss_cause}</div>` : ''}
+            ${Array.isArray(s.smcFitChecklist) && s.smcFitChecklist.length ? `<div style="margin:3px 0;padding:3px 5px;border-radius:4px;background:rgba(217,119,6,0.06);border:1px solid rgba(217,119,6,0.2)"><b>Đánh giá hệ thống SMC (${s.smcFitScore}% · ${s.smcFitTier}):</b>${s.smcFitChecklist.map(c => `<div>${c.ok ? '✅' : '▫️'} <b>${c.label}</b> (${c.pts}/${c.maxPts}đ) — ${c.note}</div>`).join('')}</div>` : ''}
             ${(s.audit_log || []).map(ev => `<div>• <b>${ev.event}</b> (${fmtTimeUtc7(ev.ts)})${ev.price != null ? ` @ ${fmtP(ev.price, s.sym)}` : ''}${ev.reason ? ` — ${ev.reason}` : ''}</div>`).join('')}
           </div>
         </details>
