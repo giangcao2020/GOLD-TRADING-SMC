@@ -99,8 +99,9 @@
   },
   "cancelledSent": {
     "xaufib_XAUUSD_1798016400000": 1798060978500,
-    "fibm15_XAUUSD_1798124400000": 1798144678744
+    "fibm15_XAUUSD_1798124400000": 1798144678744,
+    "xaufib_XAUUSD_1798156800000": 1798176177004
   },
   "slSent": {},
-  "lastReportAt": 1798175295177
+  "lastReportAt": 1798176177004
 }
