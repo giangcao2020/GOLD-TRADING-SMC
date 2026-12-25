@@ -9875,6 +9875,10 @@
       if (e20[n] < e50[n]) return 'short';
       return 'neutral';
     };
+    // V12.6: H1/H4 tự lấy bias từ chính timeframe của nó.
+    // Chỉ M15 mới dùng H4 rồi H1 làm bối cảnh; H4 không được phủ quyết cấu trúc H1.
+    if (tfKey === '1h') return checkTf('1h', 3600000);
+    if (tfKey === '4h') return checkTf('4h', 14400000);
     const b4 = checkTf('4h', 14400000);
     if (b4 !== 'neutral') return b4;
     if (tfKey === '15m') return checkTf('1h', 3600000);
@@ -10148,19 +10152,30 @@
       const aVal = atrArr[C.idx] || (C.price * 0.002);
       if (Math.abs(B.price - A.price) < aVal * 0.8) continue;
 
-      // V11.8: H1/H4 vẫn lọc theo hướng H4; M15 ĐƯỢC phép đi ngược khung lớn nhưng gắn nhãn 'Hồi tăng' / 'Hồi giảm'
+      // V12.6: H1/H4 được xác nhận bởi BOS/CHoCH cùng khung (đã kiểm tra ở trên).
+      // Chỉ M15 mới gắn nhãn hồi theo bias HTF; không dùng bias H4 để loại tín hiệu H1.
       const htfBias = getFibHtfBiasAt(sym, tfKey, arr[cConf].t);
-      const isCounterTrend = (htfBias !== 'neutral' && ((isLong && htfBias === 'short') || (!isLong && htfBias === 'long')));
-      if (tfKey !== '15m' && isCounterTrend) {
-        continue;
-      }
-      const pullbackLabel = (tfKey === '15m' && isCounterTrend) ? (isLong ? 'Hồi tăng' : 'Hồi giảm') : '';
+      const isCounterTrend = (tfKey === '15m' && htfBias !== 'neutral' &&
+        ((isLong && htfBias === 'short') || (!isLong && htfBias === 'long')));
+      const pullbackLabel = isCounterTrend ? (isLong ? 'Hồi tăng' : 'Hồi giảm') : '';
 
       const extTypeTxt = pick.extType || (isLong ? `BUY · Bullish Ext (${pattern})` : `SELL · Bearish Ext (${pattern})`);
       const m = makeOrderFromWave(A, B, C, isLong, pattern, extTypeTxt, cConf);
-      if (!m || m.cancelReason) continue;
+      if (!m) continue;
 
       const id = `fib${tfKey}_${sym}_${C.t}`;
+      if (m.cancelReason) {
+        out.push({
+          id, sym, tf: tfKey, setup: tfKey === '15m' ? 'fib_ext_m15' : `fib_ext_${tfKey}`, atrTf: tfKey,
+          side: isLong ? 'long' : 'short', pattern, status: 'cancelled',
+          time: arr[cConf].t, signalTime: C.t,
+          entry: m.entry, sl: m.sl, tp1: m.tp1, tp2: m.tp2, tp3: m.tp3,
+          closeTime: arr[Math.min(arr.length - 1, cConf + 1)]?.t || arr[cConf].t,
+          closeReason: `Huỷ trước khi khớp: ${m.cancelReason}`,
+          entryTrigger: `${extTypeTxt} · Limit 0.705 (A↔B)`
+        });
+        continue;
+      }
       usedCTs.add(C.t);
       lockCIdx = C.idx; lockSl = m.sl; lockSide = isLong ? 'long' : 'short';
       const wantTag = isLong ? 'HH' : 'LL';
@@ -10168,8 +10183,13 @@
       for (let p = cPos + 1; p < confirmedPivs.length; p++) {
         if (confirmedPivs[p].tag === wantTag) { extPos = p; break; }
       }
+      // V12.6: Không dùng arr.length + 10 vì arr tăng theo mỗi lần nạp nến,
+      // khiến mốc khóa bị đẩy liên tục và H1/H4 có thể không bao giờ mở khóa.
+      // Nếu chưa đủ 2 swing sau breakout, dùng mốc cố định theo dữ liệu hiện tại.
       holdUntilIdx = extPos >= 0
-        ? (confirmedPivs.length - 1 < extPos + 2 ? (arr.length + 10) : (confirmedPivs[extPos + 2].idx + swingLen))
+        ? (confirmedPivs.length - 1 < extPos + 2
+            ? Math.max(cConf + 10, confirmedPivs[extPos].idx + swingLen)
+            : (confirmedPivs[extPos + 2].idx + swingLen))
         : (cConf + 10);
 
       const rr = +(m.tp1Dist / Math.max(1e-6, m.slDist)).toFixed(2);
@@ -10180,7 +10200,21 @@
       const trigTxt = `${extTypeTxt}${pbTag} · Limit 0.705 (A↔B) · SL sau A (HH/LL)${wideSlNote}`;
 
       if (m.filledIdx < 0) {
-        if (m.isExpired) continue;
+        if (m.isExpired) {
+          out.push({
+            id, sym, tf: tfKey, setup: tfKey === '15m' ? 'fib_ext_m15' : `fib_ext_${tfKey}`, atrTf: tfKey,
+            side: isLong ? 'long' : 'short', pattern, status: 'expired',
+            time: arr[cConf].t, signalTime: C.t,
+            entry: m.entry, sl: m.sl, tp1: m.tp1, tp2: m.tp2, tp3: m.tp3, rr,
+            oteLo: +m.ote.lo.toFixed(dec), oteHi: +m.ote.hi.toFixed(dec),
+            suggestedLotScale: m.suggestedLotScale, htfBias, isCounterTrend, pullbackLabel,
+            grade, intradayScore: baseScore, entryTrigger: trigTxt,
+            closeTime: arr[arr.length - 1]?.t || arr[cConf].t,
+            closeReason: `Hết hạn: không chạm Entry 0.705 trong ${maxScanBars} nến ${tfLbl}`,
+            hitTp1: false, hitTp2: false, hitTp3: false
+          });
+          continue;
+        }
         out.push({
           id, sym, tf: tfKey, setup: tfKey === '15m' ? 'fib_ext_m15' : `fib_ext_${tfKey}`, atrTf: tfKey,
           side: isLong ? 'long' : 'short', pattern, status: 'pending',
@@ -10219,8 +10253,9 @@
     // Đồng bộ 1-1 sóng đang kẻ trên biểu đồ cho khung này (BẮT BUỘC xét SL/TP/hết hạn)
     if (typeof detectH1FibExtension === 'function') {
       const drawn = detectH1FibExtension(arr, 5, sym, tfKey);
+      // Đối chiếu cả cấu trúc mới nhất tại nến đã đóng, không chỉ tại thời điểm C.
       const drawnDirectionAllowed = Boolean(drawn && drawn.C && !conflictsWithLatestBosChoch(
-        drawn.side === 'long', Math.min(arr.length - 1, drawn.C.idx + swingLen)
+        drawn.side === 'long', arr.length - 1
       ));
       if (drawn && drawn.C && drawnDirectionAllowed) {
         for (const ox of out) {
@@ -10317,6 +10352,45 @@
                 });
               }
             }
+          }
+        }
+      }
+    }
+
+    // V12.6: Vô hiệu hóa lệnh CHỜ nếu sau thời điểm xác nhận C đã có BOS/CHoCH
+    // ngược chiều trên chính timeframe. Lệnh đã khớp không tự đóng; chỉ gắn cảnh báo cấu trúc.
+    const idxByTs = new Map(arr.map((b, i) => [b.t, i]));
+    const latestStructureNow = latestBosChochAt(arr.length - 1);
+    if (latestStructureNow) {
+      for (const order of out) {
+        if (order.status !== 'pending' && order.status !== 'open') continue;
+        const sigTs = order.signalTime || order.time || 0;
+        let sigIdx = idxByTs.get(sigTs);
+        if (sigIdx == null) {
+          sigIdx = arr.findIndex(b => b.t >= sigTs);
+          if (sigIdx < 0) continue;
+        }
+        const opposite = latestStructureNow.dir !== (order.side === 'long' ? 'up' : 'dn');
+        if (!opposite || latestStructureNow.breakIdx <= sigIdx) continue;
+        const eventBar = arr[latestStructureNow.breakIdx];
+        const eventTime = eventBar?.t || order.time;
+        const eventLabel = latestStructureNow.type === 'choch' ? 'CHoCH' : 'BOS';
+        if (order.status === 'pending') {
+          order.status = 'cancelled';
+          order.earlyCut = true;
+          order.closeTime = eventTime;
+          order.closePrice = Number(eventBar?.c ?? arr[arr.length - 1]?.c ?? order.entry);
+          order.invalidatedByStructure = true;
+          order.structureEvent = eventLabel;
+          order.structureBreakIdx = latestStructureNow.breakIdx;
+          order.closeReason = `Huỷ lệnh chờ: ${eventLabel} ${latestStructureNow.dir === 'up' ? 'tăng' : 'giảm'} mới trên ${tfLbl}, ngược hướng setup`;
+        } else {
+          const fillIdx = idxByTs.get(order.time) ?? sigIdx;
+          if (latestStructureNow.breakIdx > fillIdx) {
+            order.structureWarning = true;
+            order.structureEvent = eventLabel;
+            order.structureBreakIdx = latestStructureNow.breakIdx;
+            order.structureWarningText = `${eventLabel} ${latestStructureNow.dir === 'up' ? 'tăng' : 'giảm'} ngược hướng sau khi khớp`;
           }
         }
       }
