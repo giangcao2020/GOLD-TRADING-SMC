@@ -94,6 +94,20 @@
   .fx-tbl tr:last-child td { border-bottom:none; }
   .fx-tbl .fx-c-sl { color:#dc2626; font-weight:600; }
   .fx-tbl .fx-c-tp { color:#059669; font-weight:600; }
+
+  .sym-page-bar {
+    display:grid; grid-template-columns:1fr 1fr; gap:5px;
+    padding:6px 8px 4px; background:var(--bg, #fff); border-bottom:1px solid var(--border, #e2e8f0);
+  }
+  .sym-page-btn {
+    border:1px solid var(--border, #cbd5e1); background:var(--bg-2, #f8fafc); color:var(--text-2, #475569);
+    font-size:11px; font-weight:800; padding:5px 8px; border-radius:8px; cursor:pointer;
+    display:flex; align-items:center; justify-content:center; gap:5px; transition:.15s;
+  }
+  .sym-page-btn.active {
+    background:var(--gold, #d97706); color:#fff; border-color:var(--gold, #d97706);
+    box-shadow:0 1px 4px rgba(217,119,6,.28);
+  }
 </style>
 </head>
 <body>
@@ -107,6 +121,7 @@
     <div class="sep"></div>
 
     <button class="tb-btn sym" id="btnSymXau" title="Vàng XAU/USD (Twelve Data duy nhất)">🥇 XAUUSD</button>
+    <button class="tb-btn sym" id="btnSymBtc" title="Bitcoin BTC/USDT (Binance Live · logic SMC giống XAU)">₿ BTC/USDT</button>
     <div class="sep"></div>
     <div class="mode-pill" title="Chuyển giữa TradingView Live và Canvas SMC tự vẽ">
       <button class="mode-btn" id="btnModeTV">TV Live</button>
@@ -318,6 +333,7 @@
 
   <!-- RIGHT SIDEBAR -->
   <aside class="sidebar">
+    <div class="sym-page-bar" id="symPageBar"><button type="button" class="sym-page-btn active" data-sympage="PAXGUSDT">🥇 Trang XAUUSD</button><button type="button" class="sym-page-btn" data-sympage="BTCUSDT">₿ Trang BTC/USDT</button></div>
     <nav class="side-tabs">
       <button class="side-tab active" data-tab="signals">Tín hiệu</button>
       <button class="side-tab" data-tab="watch">Danh sách</button>
@@ -440,6 +456,7 @@
           </div>
           <div class="sh-sym-tabs" id="shSymTabs">
             <button class="sh-sym-btn active" data-shsym="PAXGUSDT">XAUUSD<small id="wrSymXau">--%</small></button>
+            <button class="sh-sym-btn" data-shsym="BTCUSDT">BTC/USDT<small id="wrSymBtc">--%</small></button>
           </div>
           <div id="shSummary"></div>
           <div class="sh-time-filter-row">
@@ -527,7 +544,7 @@
       <section class="side-pane" id="pane-paper">
         <div class="card" id="paperAllSummaryCard">
           <div class="card-hd">
-            <span>📊 Tổng hợp Giả lập (Toàn bộ danh sách)</span>
+            <span>📊 Tổng hợp Giả lập (<span id="ptAllSymLbl">XAUUSD</span>)</span>
             <span id="ptAllWrBadge" class="acc-pill">--%</span>
           </div>
           <div class="setup-report-tabs cols-4" style="margin-bottom:6px">
@@ -558,7 +575,7 @@
         </div>
 
         <div class="card">
-          <div class="card-hd"><span>Lịch sử theo tuần (XAUUSD · chạm để xem lệnh)</span><span id="ptHistCnt" class="mono">0</span></div>
+          <div class="card-hd"><span>Lịch sử theo tuần (<span id="ptHistSymLbl">XAUUSD</span> · chạm để xem lệnh)</span><span id="ptHistCnt" class="mono">0</span></div>
           <div id="ptHistList" style="display:block"></div>
         </div>
       </section>
@@ -757,6 +774,6 @@
 
 <div id="toast"></div>
 
-<script src="app.js?v=190"></script>
+<script src="app.js?v=191"></script>
 </body>
 </html>
