@@ -1897,28 +1897,35 @@
     if (!arr || arr.length < L + R + 1) return { highs, lows, all: [] };
 
     for (let i = L; i < arr.length - R; i++) {
+      // V12.3: Xác định SWING & nhãn HH/LH/LL/HL hoàn toàn theo thân nến (body = open/close);
+      // không tính râu nến quét qua — chỉ lưu râu (h/l) ở .price để kéo Fibonacci / vẽ chấm mốc.
+      const _bHi = (b) => Math.max(Number(b.o), Number(b.c));
+      const _bLo = (b) => Math.min(Number(b.o), Number(b.c));
+      const curBHi = _bHi(arr[i]), curBLo = _bLo(arr[i]);
       let isH = true, isL = true;
-      let winMin = arr[i].l, winMax = arr[i].h;
+      let winMin = curBLo, winMax = curBHi;
       for (let k = 1; k <= L; k++) {
-        if (arr[i].h <= arr[i - k].h) isH = false;
-        if (arr[i].l >= arr[i - k].l) isL = false;
-        if (arr[i - k].l < winMin) winMin = arr[i - k].l;
-        if (arr[i - k].h > winMax) winMax = arr[i - k].h;
+        const lHi = _bHi(arr[i - k]), lLo = _bLo(arr[i - k]);
+        if (curBHi <= lHi) isH = false;
+        if (curBLo >= lLo) isL = false;
+        if (lLo < winMin) winMin = lLo;
+        if (lHi > winMax) winMax = lHi;
       }
       for (let k = 1; k <= R; k++) {
-        if (arr[i].h < arr[i + k].h) isH = false;
-        if (arr[i].l > arr[i + k].l) isL = false;
-        if (arr[i + k].l < winMin) winMin = arr[i + k].l;
-        if (arr[i + k].h > winMax) winMax = arr[i + k].h;
+        const rHi = _bHi(arr[i + k]), rLo = _bLo(arr[i + k]);
+        if (curBHi < rHi) isH = false;
+        if (curBLo > rLo) isL = false;
+        if (rLo < winMin) winMin = rLo;
+        if (rHi > winMax) winMax = rHi;
       }
       const atr = (atrArr && atrArr[i]) || (arr[i].c * 0.004);
       const confirmIdx = i + R;
       const pivotTime = arr[i].t ?? i;
       const confirmedAtTime = arr[confirmIdx]?.t ?? confirmIdx;
 
-      if (isH && ((arr[i].h - winMin) >= minAtrMult * atr)) {
+      if (isH && ((curBHi - winMin) >= minAtrMult * atr)) {
         const prev = highs[highs.length - 1] || null;
-        const swingType = !prev ? 'SH' : (arr[i].h > prev.price ? 'HH' : 'LH');
+        const swingType = !prev ? 'SH' : (curBHi > (prev.bodyPrice ?? prev.price) ? 'HH' : 'LH');
         highs.push({
           swingId: `${levelName}_H_${pivotTime}_${i}`,
           symbol,
@@ -1927,6 +1934,7 @@
           kind: 'H',
           idx: i,
           price: arr[i].h,
+          bodyPrice: curBHi,
           pivotTime,
           confirmedAt: confirmIdx,
           confirmIdx,
@@ -1940,9 +1948,9 @@
           broken: false
         });
       }
-      if (isL && ((winMax - arr[i].l) >= minAtrMult * atr)) {
+      if (isL && ((winMax - curBLo) >= minAtrMult * atr)) {
         const prev = lows[lows.length - 1] || null;
-        const swingType = !prev ? 'SL' : (arr[i].l < prev.price ? 'LL' : 'HL');
+        const swingType = !prev ? 'SL' : (curBLo < (prev.bodyPrice ?? prev.price) ? 'LL' : 'HL');
         lows.push({
           swingId: `${levelName}_L_${pivotTime}_${i}`,
           symbol,
@@ -1951,6 +1959,7 @@
           kind: 'L',
           idx: i,
           price: arr[i].l,
+          bodyPrice: curBLo,
           pivotTime,
           confirmedAt: confirmIdx,
           confirmIdx,
