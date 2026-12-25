@@ -9850,7 +9850,53 @@
       );
       if (!dup) kept.push(cand);
     }
+    capPullbackTpAgainstHtfPending(kept, 2);
     return kept.sort((a, b) => (b.time || 0) - (a.time || 0));
+  }
+
+  // V11.8: Nếu khung lớn (H1/H4) có lệnh chờ ngược chiều, chặn TP sóng hồi M15 không vượt qua Entry lệnh chờ khung lớn
+  // V12.0: Xác nhận CHoCH/BOS/MSS đảo chiều bằng giá đóng cửa phá qua mốc cấu trúc B (giữ lệnh sớm M15 hồi tăng/hồi giảm)
+  function hasChochBosMssReversal(arr, startIdx, isLong, breakLevel) {
+    if (!Array.isArray(arr) || !Number.isFinite(breakLevel)) return false;
+    const s = Math.max(0, Math.floor(startIdx || 0));
+    for (let i = s; i < arr.length; i++) {
+      const c = Number(arr[i]?.c);
+      if (!Number.isFinite(c)) continue;
+      if (isLong ? (c > breakLevel) : (c < breakLevel)) return true;
+    }
+    return false;
+  }
+
+  function capPullbackTpAgainstHtfPending(list, dec = 2) {
+    const items = (list || []).filter(Boolean);
+    const htfPending = items.filter(x => (x.tf === '1h' || x.tf === '4h') && x.status === 'pending' && Number.isFinite(x.entry));
+    if (!htfPending.length) return items;
+    for (const s of items) {
+      if (s.tf !== '15m' || !s.isCounterTrend) continue;
+      if (!Number.isFinite(s.entry) || !Number.isFinite(s.sl)) continue;
+      const isLong = s.side === 'long';
+      const blockers = htfPending
+        .filter(h => h.side !== s.side && (isLong ? (h.entry > s.entry) : (h.entry < s.entry)))
+        .map(h => ({ entry: h.entry, tf: h.tf }));
+      if (!blockers.length) continue;
+      blockers.sort((a, b) => isLong ? (a.entry - b.entry) : (b.entry - a.entry));
+      const cap = +blockers[0].entry.toFixed(dec);
+      const capTf = blockers[0].tf === '4h' ? 'H4' : 'H1';
+      let changed = false;
+      if (Number.isFinite(s.tp1) && (isLong ? s.tp1 > cap : s.tp1 < cap)) { s.tp1 = cap; changed = true; }
+      if (Number.isFinite(s.tp2) && (isLong ? s.tp2 > cap : s.tp2 < cap)) { s.tp2 = cap; changed = true; }
+      if (Number.isFinite(s.tp3) && (isLong ? s.tp3 > cap : s.tp3 < cap)) { s.tp3 = cap; changed = true; }
+      if (changed) {
+        const slDist = Math.abs(s.entry - s.sl);
+        s.rr = slDist > 0 ? +(Math.abs(s.tp1 - s.entry) / slDist).toFixed(2) : s.rr;
+        s.tpCappedByHtfPending = cap;
+        s.tpCappedByTf = capTf;
+        if (s.entryTrigger && !s.entryTrigger.includes('TP chặn lệnh chờ')) {
+          s.entryTrigger += ` · TP chặn lệnh chờ ${capTf} ${cap}`;
+        }
+      }
+    }
+    return items;
   }
 
   function buildFibExtForTfSignals(sym, tfKey = '15m', tfLbl = 'M15', limit = 100) {
@@ -10015,7 +10061,8 @@
       const pick = { side, pattern, A, B, C, extType: side === 'long' ? `BUY · Fib 0.705 (${pattern})` : `SELL · Fib 0.705 (${pattern})` };
       const cConf = C.idx + swingLen;
       if (cConf >= arr.length) continue;
-      if (holdUntilIdx >= 0 && lockSl != null) {
+      // V11.9: Mở toàn bộ cơ chế cho M15 — không khoá sóng holdUntilIdx, M15 đi theo toàn bộ sóng chỉ báo
+      if (tfKey !== '15m' && holdUntilIdx >= 0 && lockSl != null) {
         let broken = false;
         for (let h = Math.max(lockCIdx + 1, 0); h <= cConf; h++) {
           if (lockSide === 'long' ? (arr[h].c <= lockSl) : (arr[h].c >= lockSl)) { broken = true; break; }
@@ -10029,11 +10076,13 @@
       const aVal = atrArr[C.idx] || (C.price * 0.002);
       if (Math.abs(B.price - A.price) < aVal * 0.8) continue;
 
-      // V11.6 Audit: áp dụng lọc hướng H4 (CHoCH/BOS + EMA) cho TẤT CẢ khung M15, H1, H4
+      // V11.8: H1/H4 vẫn lọc theo hướng H4; M15 ĐƯỢC phép đi ngược khung lớn nhưng gắn nhãn 'Hồi tăng' / 'Hồi giảm'
       const htfBias = getFibHtfBiasAt(sym, tfKey, arr[cConf].t);
-      if (htfBias !== 'neutral' && ((isLong && htfBias === 'short') || (!isLong && htfBias === 'long'))) {
+      const isCounterTrend = (htfBias !== 'neutral' && ((isLong && htfBias === 'short') || (!isLong && htfBias === 'long')));
+      if (tfKey !== '15m' && isCounterTrend) {
         continue;
       }
+      const pullbackLabel = (tfKey === '15m' && isCounterTrend) ? (isLong ? 'Hồi tăng' : 'Hồi giảm') : '';
 
       const extTypeTxt = pick.extType || (isLong ? `BUY · Bullish Ext (${pattern})` : `SELL · Bearish Ext (${pattern})`);
       const m = makeOrderFromWave(A, B, C, isLong, pattern, extTypeTxt, cConf);
@@ -10055,7 +10104,8 @@
       const baseScore = Math.min(96, Math.round(74 + (rr >= 1.5 ? 12 : (rr >= 1.2 ? 7 : 3)) + (tfKey === '4h' ? 8 : (tfKey === '1h' ? 5 : 2))));
       const grade = baseScore >= 88 ? 'A+' : (baseScore >= 80 ? 'A' : 'B');
       const wideSlNote = m.slDist > 60 ? ` · SL rộng (${m.slDist.toFixed(1)} giá, giảm vol x${m.suggestedLotScale})` : '';
-      const trigTxt = `${extTypeTxt} · Limit 0.705 (A↔B) · SL sau A (HH/LL)${wideSlNote}`;
+      const pbTag = pullbackLabel ? ` · ${pullbackLabel}` : '';
+      const trigTxt = `${extTypeTxt}${pbTag} · Limit 0.705 (A↔B) · SL sau A (HH/LL)${wideSlNote}`;
 
       if (m.filledIdx < 0) {
         if (m.isExpired) continue;
@@ -10065,9 +10115,9 @@
           time: arr[cConf].t, signalTime: C.t,
           entry: m.entry, sl: m.sl, tp1: m.tp1, tp2: m.tp2, tp3: m.tp3, rr,
           oteLo: +m.ote.lo.toFixed(dec), oteHi: +m.ote.hi.toFixed(dec),
-          suggestedLotScale: m.suggestedLotScale, htfBias,
+          suggestedLotScale: m.suggestedLotScale, htfBias, isCounterTrend, pullbackLabel, waveRole: isCounterTrend ? 'pullback' : 'trend',
           grade, intradayScore: baseScore,
-          ictTag: `Fib Ext ${tfLbl}`, srcSetupLbl: `Fib ${tfLbl}`,
+          ictTag: pullbackLabel ? `Fib Ext ${tfLbl} · ${pullbackLabel}` : `Fib Ext ${tfLbl}`, srcSetupLbl: pullbackLabel ? `Fib ${tfLbl} (${pullbackLabel})` : `Fib ${tfLbl}`,
           entryTrigger: trigTxt,
           tpLabel: 'Ext 0.85 / 1.272 / 1.886',
           hitTp1: false, hitTp2: false, hitTp3: false,
@@ -10084,7 +10134,7 @@
         oteLo: +m.ote.lo.toFixed(dec), oteHi: +m.ote.hi.toFixed(dec),
         suggestedLotScale: m.suggestedLotScale, htfBias,
         grade, intradayScore: baseScore,
-        ictTag: `Fib Ext ${tfLbl}`, srcSetupLbl: `Fib ${tfLbl}`,
+        ictTag: pullbackLabel ? `Fib Ext ${tfLbl} · ${pullbackLabel}` : `Fib Ext ${tfLbl}`, srcSetupLbl: pullbackLabel ? `Fib ${tfLbl} (${pullbackLabel})` : `Fib ${tfLbl}`,
         entryTrigger: trigTxt,
         tpLabel: 'Ext 0.85 / 1.272 / 1.886',
         hitTp1: ev.hitTp1, hitTp2: ev.hitTp2, hitTp3: ev.hitTp3,
@@ -10117,47 +10167,63 @@
         if (!out.some(x => x.signalTime === drawn.C.t && x.side === drawn.side)) {
           const dLong = drawn.side === 'long';
           const dConf = Math.min(arr.length - 1, drawn.C.idx + 5);
-          const dm = makeOrderFromWave(drawn.A, drawn.B, drawn.C, dLong, drawn.pattern, `${dLong ? 'BUY · Bullish Ext' : 'SELL · Bearish Ext'} (${drawn.pattern})`, dConf);
-          if (dm && !dm.cancelReason && !dm.isExpired) {
-            const rr = +(dm.tp1Dist / Math.max(1e-6, dm.slDist)).toFixed(2);
-            const wideSlNote = dm.slDist > 60 ? ` · SL rộng (${dm.slDist.toFixed(1)} giá, giảm vol x${dm.suggestedLotScale})` : '';
-            const trigTxt = `${dm.extTypeTxt} · Limit 0.705 (A↔B) · SL sau A (HH/LL)${wideSlNote}`;
-            if (dm.filledIdx >= 0) {
-              const dev = evalOutcomeFromFill(dLong, dm.entry, dm.sl, dm.tp1, dm.tp2, dm.tp3, dm.filledIdx, dm.filledThenSlSameBar);
-              out.push({
-                id: `fib${tfKey}_${sym}_${drawn.C.t}`,
-                sym, tf: tfKey, setup: tfKey === '15m' ? 'fib_ext_m15' : `fib_ext_${tfKey}`, atrTf: tfKey,
-                side: drawn.side, pattern: drawn.pattern, status: dev.status,
-                time: arr[dm.filledIdx].t, signalTime: drawn.C.t,
-                entry: dm.entry, sl: dm.sl, tp1: dm.tp1, tp2: dm.tp2, tp3: dm.tp3, rr,
-                oteLo: +dm.ote.lo.toFixed(dec), oteHi: +dm.ote.hi.toFixed(dec),
-                suggestedLotScale: dm.suggestedLotScale,
-                grade: 'A', intradayScore: tfKey === '4h' ? 88 : (tfKey === '1h' ? 86 : 84),
-                ictTag: `Fib Ext ${tfLbl}`, srcSetupLbl: `Fib ${tfLbl}`,
-                entryTrigger: trigTxt,
-                tpLabel: 'Ext 0.85 / 1.272 / 1.886',
-                hitTp1: dev.hitTp1, hitTp2: dev.hitTp2, hitTp3: dev.hitTp3,
-                slHitAfterTp1: dev.slHitAfterTp1,
-                closePrice: dev.closePrice, closeTime: dev.closeTime, closeReason: dev.closeReason,
-                priceDelta: dev.priceDelta, realizedR: dev.realizedR,
-                syncedFromChart: true
-              });
-            } else {
-              out.push({
-                id: `fib${tfKey}_${sym}_${drawn.C.t}`,
-                sym, tf: tfKey, setup: tfKey === '15m' ? 'fib_ext_m15' : `fib_ext_${tfKey}`, atrTf: tfKey,
-                side: drawn.side, pattern: drawn.pattern, status: 'pending',
-                time: arr[dConf].t, signalTime: drawn.C.t,
-                entry: dm.entry, sl: dm.sl, tp1: dm.tp1, tp2: dm.tp2, tp3: dm.tp3, rr,
-                oteLo: +dm.ote.lo.toFixed(dec), oteHi: +dm.ote.hi.toFixed(dec),
-                suggestedLotScale: dm.suggestedLotScale,
-                grade: 'A', intradayScore: tfKey === '4h' ? 88 : (tfKey === '1h' ? 86 : 84),
-                ictTag: `Fib Ext ${tfLbl}`, srcSetupLbl: `Fib ${tfLbl}`,
-                entryTrigger: trigTxt,
-                tpLabel: 'Ext 0.85 / 1.272 / 1.886',
-                hitTp1: false, hitTp2: false, hitTp3: false,
-                syncedFromChart: true
-              });
+          const dHtfBias = getFibHtfBiasAt(sym, tfKey, arr[dConf]?.t || drawn.C.t);
+          const dIsCounter = (dHtfBias !== 'neutral' && ((dLong && dHtfBias === 'short') || (!dLong && dHtfBias === 'long')));
+          const dHasChoch = hasChochBosMssReversal(arr, Math.max(drawn.B.idx, drawn.C.idx), dLong, drawn.B.price);
+          const dPullbackLbl = (tfKey === '15m' && dIsCounter) ? (dLong ? 'Hồi tăng' : 'Hồi giảm') : '';
+          const dEarlyTag = (tfKey === '15m' && dHasChoch) ? ' · CHoCH/MSS sớm' : '';
+          // V12.0: Với sóng hồi sớm trên M15 ngược HTF, yêu cầu có CHoCH/BOS/MSS đóng cửa phá B mới giữ lệnh chờ
+          const allowSynced = (tfKey !== '15m' || !dIsCounter || dHasChoch);
+          if (allowSynced) {
+            const dm = makeOrderFromWave(drawn.A, drawn.B, drawn.C, dLong, drawn.pattern, `${dLong ? 'BUY · Fib 0.705' : 'SELL · Fib 0.705'} (${drawn.pattern})`, dConf);
+            if (dm && !dm.cancelReason && !dm.isExpired) {
+              const rr = +(dm.tp1Dist / Math.max(1e-6, dm.slDist)).toFixed(2);
+              const wideSlNote = dm.slDist > 60 ? ` · SL rộng (${dm.slDist.toFixed(1)} giá, giảm vol x${dm.suggestedLotScale})` : '';
+              const dPbSeg = dPullbackLbl ? ` · ${dPullbackLbl}` : '';
+              const trigTxt = `${dm.extTypeTxt}${dPbSeg}${dEarlyTag} · Limit 0.705 (A↔B) · SL sau A (HH/LL)${wideSlNote}`;
+              const dIct = dPullbackLbl ? `Fib Ext ${tfLbl} · ${dPullbackLbl}` : `Fib Ext ${tfLbl}`;
+              const dSrc = dPullbackLbl ? `Fib ${tfLbl} (${dPullbackLbl})` : `Fib ${tfLbl}`;
+              if (dm.filledIdx >= 0) {
+                const dev = evalOutcomeFromFill(dLong, dm.entry, dm.sl, dm.tp1, dm.tp2, dm.tp3, dm.filledIdx, dm.filledThenSlSameBar);
+                out.push({
+                  id: `fib${tfKey}_${sym}_${drawn.C.t}`,
+                  sym, tf: tfKey, setup: tfKey === '15m' ? 'fib_ext_m15' : `fib_ext_${tfKey}`, atrTf: tfKey,
+                  side: drawn.side, pattern: drawn.pattern, status: dev.status,
+                  time: arr[dm.filledIdx].t, signalTime: drawn.C.t,
+                  entry: dm.entry, sl: dm.sl, tp1: dm.tp1, tp2: dm.tp2, tp3: dm.tp3, rr,
+                  oteLo: +dm.ote.lo.toFixed(dec), oteHi: +dm.ote.hi.toFixed(dec),
+                  suggestedLotScale: dm.suggestedLotScale, htfBias: dHtfBias,
+                  isCounterTrend: dIsCounter, pullbackLabel: dPullbackLbl,
+                  hasChochReversal: dHasChoch, waveRole: dIsCounter ? 'pullback' : 'trend',
+                  grade: 'A', intradayScore: tfKey === '4h' ? 88 : (tfKey === '1h' ? 86 : 84),
+                  ictTag: dIct, srcSetupLbl: dSrc,
+                  entryTrigger: trigTxt,
+                  tpLabel: 'Ext 0.85 / 1.272 / 1.886',
+                  hitTp1: dev.hitTp1, hitTp2: dev.hitTp2, hitTp3: dev.hitTp3,
+                  slHitAfterTp1: dev.slHitAfterTp1,
+                  closePrice: dev.closePrice, closeTime: dev.closeTime, closeReason: dev.closeReason,
+                  priceDelta: dev.priceDelta, realizedR: dev.realizedR,
+                  syncedFromChart: true
+                });
+              } else {
+                out.push({
+                  id: `fib${tfKey}_${sym}_${drawn.C.t}`,
+                  sym, tf: tfKey, setup: tfKey === '15m' ? 'fib_ext_m15' : `fib_ext_${tfKey}`, atrTf: tfKey,
+                  side: drawn.side, pattern: drawn.pattern, status: 'pending',
+                  time: arr[dConf].t, signalTime: drawn.C.t,
+                  entry: dm.entry, sl: dm.sl, tp1: dm.tp1, tp2: dm.tp2, tp3: dm.tp3, rr,
+                  oteLo: +dm.ote.lo.toFixed(dec), oteHi: +dm.ote.hi.toFixed(dec),
+                  suggestedLotScale: dm.suggestedLotScale, htfBias: dHtfBias,
+                  isCounterTrend: dIsCounter, pullbackLabel: dPullbackLbl,
+                  hasChochReversal: dHasChoch, waveRole: dIsCounter ? 'pullback' : 'trend',
+                  grade: 'A', intradayScore: tfKey === '4h' ? 88 : (tfKey === '1h' ? 86 : 84),
+                  ictTag: dIct, srcSetupLbl: dSrc,
+                  entryTrigger: trigTxt,
+                  tpLabel: 'Ext 0.85 / 1.272 / 1.886',
+                  hitTp1: false, hitTp2: false, hitTp3: false,
+                  syncedFromChart: true
+                });
+              }
             }
           }
         }
