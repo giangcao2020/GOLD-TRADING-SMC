@@ -1315,17 +1315,13 @@ function analyzeXauFibExtM15(symLabel, m15, h1 = [], dec = 2) {
 
     const buf = Math.max(aVal * 0.25, C.price * 0.0004);
     // Entry Limit tại biên điểm C (nếu quanh C có OB thì lấy giá mở cửa OB)
-    let entry = +C.price.toFixed(dec);
-    let hasOb = false;
-    const obStart = Math.max(0, C.idx - 2);
-    const obEnd = Math.min(m15.length - 1, C.idx + 1);
-    for (let k = obEnd; k >= obStart; k--) {
-      const b = m15[k];
-      const isObCandle = isLong ? (b.c < b.o) : (b.c > b.o);
-      if (!isObCandle) continue;
-      const okPos = isLong ? (b.o <= C.price + aVal * 0.1) : (b.o >= C.price - aVal * 0.1);
-      if (okPos) { entry = +b.o.toFixed(dec); hasOb = true; break; }
-    }
+    // V11.4: Lệnh chờ Limit tại 0.705 (đo sóng B->C), cho phép khớp trong vùng 0.618-0.705
+    const bcLeg = C.price - B.price;
+    const z618 = B.price + bcLeg * 0.618;
+    const z705 = B.price + bcLeg * 0.705;
+    const oteLo = Math.min(z618, z705), oteHi = Math.max(z618, z705);
+    const entry = +z705.toFixed(dec);
+    const hasOb = false;
 
     // TP1 / TP2 / TP3: Ext 0.85 / 1.272 / 1.886
     const tp1 = +(isLong ? (C.price + leg * 0.85) : (C.price - leg * 0.85)).toFixed(dec);
@@ -1360,7 +1356,7 @@ function analyzeXauFibExtM15(symLabel, m15, h1 = [], dec = 2) {
       const b = m15[j];
       if ((isLong && b.l <= sl) || (!isLong && b.h >= sl)) { cancelReason = `Phá SL ${sl} trước khi khớp`; break; }
       if ((isLong && b.h >= tp1) || (!isLong && b.l <= tp1)) { cancelReason = `Chạm TP1 ${tp1} trước khi khớp`; break; }
-      if (isLong ? (b.l <= entry) : (b.h >= entry)) { filledIdx = j; break; }
+      if (b.l <= oteHi && b.h >= oteLo) { filledIdx = j; break; }
     }
     const id = `fibm15_${symLabel}_${C.t}`;
     usedCTs.add(C.t);
