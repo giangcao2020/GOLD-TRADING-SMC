@@ -551,9 +551,26 @@
     if (dow === 0 && hr < 22) return true;
     return false;
   }
+  // V12.4: Bỏ qua nến cuối tuần, ngày lễ không giao dịch (25/12, 01/01 UTC) và nến chết/phẳng không có thanh khoản
+  function isXauHolidayOrFlatBar(b) {
+    if (!b || !Number.isFinite(b.t)) return true;
+    if (isXauWeekendTs(b.t)) return true;
+    const d = new Date(b.t);
+    const mo = d.getUTCMonth() + 1;
+    const dy = d.getUTCDate();
+    if ((mo === 12 && dy === 25) || (mo === 1 && dy === 1)) return true;
+    const h = Number(b.h), l = Number(b.l), o = Number(b.o), c = Number(b.c);
+    if (!Number.isFinite(h) || !Number.isFinite(l) || !Number.isFinite(o) || !Number.isFinite(c) || c <= 0) return true;
+    const rng = h - l;
+    const body = Math.abs(c - o);
+    if (rng <= 0.00001) return true;
+    if (rng <= c * 0.00022 && body <= c * 0.00009) return true;
+    return false;
+  }
+
   function stripWeekendBarsForXau(sym, arr) {
     if (sym !== 'PAXGUSDT' || !Array.isArray(arr)) return arr;
-    return arr.filter(b => b && Number.isFinite(b.t) && !isXauWeekendTs(b.t));
+    return arr.filter(b => !isXauHolidayOrFlatBar(b));
   }
 
   const utc7DayKey = (ms) => {
@@ -9161,8 +9178,8 @@
     const pv = detectPivots(arr, L);
     const atrArr = calcATR(arr, 14);
     const raw = [
-      ...pv.highs.map(p => ({ idx: p.idx, price: p.price, kind: 'H', t: arr[p.idx]?.t || 0 })),
-      ...pv.lows.map(p => ({ idx: p.idx, price: p.price, kind: 'L', t: arr[p.idx]?.t || 0 }))
+      ...pv.highs.map(p => ({ idx: p.idx, price: p.price, bodyPrice: p.bodyPrice ?? Math.max(Number(arr[p.idx].o), Number(arr[p.idx].c)), kind: 'H', t: arr[p.idx]?.t || 0 })),
+      ...pv.lows.map(p => ({ idx: p.idx, price: p.price, bodyPrice: p.bodyPrice ?? Math.min(Number(arr[p.idx].o), Number(arr[p.idx].c)), kind: 'L', t: arr[p.idx]?.t || 0 }))
     ].sort((a, b) => a.idx - b.idx);
 
     const alt = [];
@@ -9170,7 +9187,7 @@
       const last = alt[alt.length - 1];
       if (!last) { alt.push({ ...p }); continue; }
       if (last.kind === p.kind) {
-        if (p.kind === 'H' ? p.price > last.price : p.price < last.price) alt[alt.length - 1] = { ...p };
+        if (p.kind === 'H' ? p.bodyPrice > last.bodyPrice : p.bodyPrice < last.bodyPrice) alt[alt.length - 1] = { ...p };
       } else {
         alt.push({ ...p });
       }
@@ -9181,13 +9198,13 @@
       const last = filt[filt.length - 1];
       if (!last) { filt.push({ ...p }); continue; }
       if (last.kind === p.kind) {
-        if (p.kind === 'H' ? p.price > last.price : p.price < last.price) filt[filt.length - 1] = { ...p };
+        if (p.kind === 'H' ? p.bodyPrice > last.bodyPrice : p.bodyPrice < last.bodyPrice) filt[filt.length - 1] = { ...p };
         continue;
       }
-      const atrNow = atrArr[p.idx] || (p.price * 0.004);
-      if (Math.abs(p.price - last.price) < atrNow * atrMult) {
+      const atrNow = atrArr[p.idx] || (p.bodyPrice * 0.004);
+      if (Math.abs(p.bodyPrice - last.bodyPrice) < atrNow * atrMult) {
         const prevSame = filt.length >= 2 ? filt[filt.length - 2] : null;
-        if (prevSame && prevSame.kind === p.kind && (p.kind === 'H' ? p.price > prevSame.price : p.price < prevSame.price)) {
+        if (prevSame && prevSame.kind === p.kind && (p.kind === 'H' ? p.bodyPrice > prevSame.bodyPrice : p.bodyPrice < prevSame.bodyPrice)) {
           filt[filt.length - 2] = { ...p };
         }
         continue;
