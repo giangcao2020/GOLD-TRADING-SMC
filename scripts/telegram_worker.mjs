@@ -708,10 +708,22 @@ async function sendTelegram(msg, replyToMessageId = null) {
 }
 
 // ===== Strategy BTC-only: Fibonacci Extension H1 + M15 Swing OB (tối đa 1 lệnh, chờ Đáy+Đỉnh xác nhận sau sóng cũ/HH/LL) =====
+function isXauHolidayOrFlatBarTw(b) {
+  if (!b || !Number.isFinite(b.t)) return true;
+  const d = new Date(b.t);
+  const dow = d.getUTCDay(), hr = d.getUTCHours(), mo = d.getUTCMonth() + 1, dy = d.getUTCDate();
+  if (dow === 6 || (dow === 0 && hr < 22) || (dow === 5 && hr >= 22)) return true;
+  if ((mo === 12 && dy === 25) || (mo === 1 && dy === 1)) return true;
+  const rng = Number(b.h) - Number(b.l), body = Math.abs(Number(b.c) - Number(b.o)), c = Number(b.c);
+  if (!Number.isFinite(rng) || c <= 0 || rng <= 0.00001) return true;
+  if (rng <= c * 0.00022 && body <= c * 0.00009) return true;
+  return false;
+}
 function _detectPivotsTw(arr, len = 5, atrMult = 1.0) {
   const L = Math.max(2, Math.min(20, (len || 5) | 0));
   const atrArr = _calcAtrTw(arr, 14);
   const raw = [];
+  arr = (arr || []).filter(b => !isXauHolidayOrFlatBarTw(b));
   const _bHi = (b) => Math.max(Number(b.o), Number(b.c));
   const _bLo = (b) => Math.min(Number(b.o), Number(b.c));
   for (let i = L; i < arr.length - L; i++) {
