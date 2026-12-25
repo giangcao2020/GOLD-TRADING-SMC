@@ -777,61 +777,25 @@
     '1d': 'D', '3d': 'D', '1w': 'W', '1M': 'M'
   };
 
-  // V12.6 API GUARD: cache + dedupe + shared cross-tab Twelve Data request limiter.
-  // Safety margin: at most 5 requests per rolling 60s window, spaced by 12.5s.
+  // V5.9: Cache Twelve Data vào bộ nhớ + localStorage và gộp request trùng để tránh vượt quota 8 req/phút
   const _TD_LS_KEY = 't49_td_cache_v59';
-  const _TD_GUARD_KEY = 't49_td_quota_guard_v126';
-  const _TD_MAX_PER_MINUTE = 5;
-  const _TD_WINDOW_MS = 60000;
-  const _TD_MIN_GAP_MS = 12500;
-  const _tdCache = (() => { try { return storage.get(_TD_LS_KEY, {}) || {}; } catch { return {}; } })();
+  const _tdCache = (() => {
+    try { return storage.get(_TD_LS_KEY, {}) || {}; } catch { return {}; }
+  })();
   const _tdInflight = {};
-  let _tdLocalQueue = Promise.resolve();
   function _tdTtlMs(tf) {
     if (tf === '1m' || tf === '3m' || tf === '5m') return 120000;
     if (tf === '15m' || tf === '30m' || tf === '45m') return 180000;
     if (tf === '1h' || tf === '2h') return 600000;
-    return 1800000;
-  }
-  function _tdReadGuard() {
-    try { const v = JSON.parse(localStorage.getItem(_TD_GUARD_KEY) || '{}'); return v && typeof v === 'object' ? v : {}; }
-    catch { return {}; }
-  }
-  function _tdWriteGuard(v) { try { localStorage.setItem(_TD_GUARD_KEY, JSON.stringify(v)); } catch {} }
-  async function _tdReserveRequestSlot() {
-    const task = async () => {
-      while (true) {
-        const now = Date.now(), guard = _tdReadGuard();
-        const slots = (Array.isArray(guard.slots) ? guard.slots : []).filter(t => Number.isFinite(t) && now - t < _TD_WINDOW_MS);
-        let waitMs = Math.max(0, (Number(guard.cooldownUntil) || 0) - now);
-        if (slots.length >= _TD_MAX_PER_MINUTE) waitMs = Math.max(waitMs, slots[0] + _TD_WINDOW_MS - now + 150);
-        if (slots.length && now - slots[slots.length - 1] < _TD_MIN_GAP_MS) waitMs = Math.max(waitMs, slots[slots.length - 1] + _TD_MIN_GAP_MS - now);
-        if (waitMs > 0) { await new Promise(resolve => setTimeout(resolve, Math.min(waitMs, 30000))); continue; }
-        slots.push(now);
-        _tdWriteGuard({ slots, cooldownUntil: Number(guard.cooldownUntil) || 0 });
-        return;
-      }
-    };
-    const pending = _tdLocalQueue.then(task, task);
-    _tdLocalQueue = pending.catch(() => {});
-    return pending;
-  }
-  async function _tdFetch(url, options = {}) {
-    await _tdReserveRequestSlot();
-    const res = await fetch(url, options);
-    if (res.status === 429) {
-      const guard = _tdReadGuard();
-      guard.cooldownUntil = Math.max(Number(guard.cooldownUntil) || 0, Date.now() + 60000);
-      _tdWriteGuard(guard);
-      throw new Error('Twelve Data HTTP 429 — tạm dừng request 60 giây và dùng cache');
-    }
-    return res;
+    return 1800000; // 4h / 1d / 1w
   }
   function _saveTdCache() {
     try {
       const compact = {};
       for (const [iv, entry] of Object.entries(_tdCache)) {
-        if (entry && Array.isArray(entry.data) && entry.data.length >= 30) compact[iv] = { ts: entry.ts, data: entry.data.slice(-1000) };
+        if (entry && Array.isArray(entry.data) && entry.data.length >= 30) {
+          compact[iv] = { ts: entry.ts, data: entry.data.slice(-1000) };
+        }
       }
       storage.set(_TD_LS_KEY, compact);
     } catch {}
@@ -1225,7 +1189,7 @@
       const timer = setTimeout(() => ctrl.abort(), 9000);
       try {
         const url = `https://api.twelvedata.com/time_series?symbol=XAU/USD&interval=${encodeURIComponent(interval)}&outputsize=${outSize}&timezone=UTC&apikey=${encodeURIComponent(key)}`;
-        const res = await _tdFetch(url, { signal: ctrl.signal });
+        const res = await fetch(url, { signal: ctrl.signal });
         clearTimeout(timer);
         if (!res.ok) throw new Error('HTTP ' + res.status);
         const data = await res.json();
@@ -1269,7 +1233,7 @@
     }
     msgEl.innerHTML = '⏳ Đang kiểm tra kết nối Twelve Data XAU/USD...';
     try {
-      const res = await _tdFetch(`https://api.twelvedata.com/price?symbol=XAU/USD&apikey=${encodeURIComponent(key)}`);
+      const res = await fetch(`https://api.twelvedata.com/price?symbol=XAU/USD&apikey=${encodeURIComponent(key)}`);
       const d = await res.json();
       if (d && d.price) {
         msgEl.innerHTML = `<span class="up">✓ Kết nối Twelve Data OK · <b>XAU/USD = ${(+d.price).toFixed(2)}</b> (bấm Lưu &amp; Tải lại để vẽ biểu đồ).</span>`;
