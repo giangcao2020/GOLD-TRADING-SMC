@@ -1732,22 +1732,37 @@
     return { bias, label, score, dailyOpen, dailyOpenIdx, pdh, pdl, reasons: reasons.slice(0, 3) };
   }
 
+  // V12.2: Toàn bộ hệ thống (Auto Pivot, SMC, Fib Ext, H1/H4/M15/D1) xác định nến tạo SWING High/Low & nhãn HH/HL/LL/LH
+  // bằng thân nến (body = giá đóng/mở cửa); chỉ lưu râu nến (h/l) ở .price để kéo Fibonacci/vẽ mốc.
   function detectPivots(arr, len = 5) {
     const highs = [], lows = [];
     const L = Math.max(2, Math.min(20, len | 0));
+    const bHi = (b) => Math.max(Number(b.o), Number(b.c));
+    const bLo = (b) => Math.min(Number(b.o), Number(b.c));
     for (let i = L; i < arr.length - L; i++) {
+      const curH = bHi(arr[i]), curL = bLo(arr[i]);
       let isH = true, isL = true;
       for (let k = 1; k <= L; k++) {
-        if (arr[i].h <= arr[i - k].h || arr[i].h < arr[i + k].h) isH = false;
-        if (arr[i].l >= arr[i - k].l || arr[i].l > arr[i + k].l) isL = false;
+        if (curH <= bHi(arr[i - k]) || curH < bHi(arr[i + k])) isH = false;
+        if (curL >= bLo(arr[i - k]) || curL > bLo(arr[i + k])) isL = false;
       }
       if (isH) {
         const prev = highs[highs.length - 1];
-        highs.push({ idx: i, price: arr[i].h, tag: !prev ? 'SH' : (arr[i].h > prev.price ? 'HH' : 'LH') });
+        highs.push({
+          idx: i,
+          price: arr[i].h,         // Râu nến CHỈ dùng khi kéo Fibonacci / vẽ mốc
+          bodyPrice: curH,         // Thân nến (open/close) dùng xác định SWING & HH/LH
+          tag: !prev ? 'SH' : (curH > (prev.bodyPrice ?? prev.price) ? 'HH' : 'LH')
+        });
       }
       if (isL) {
         const prev = lows[lows.length - 1];
-        lows.push({ idx: i, price: arr[i].l, tag: !prev ? 'SL' : (arr[i].l < prev.price ? 'LL' : 'HL') });
+        lows.push({
+          idx: i,
+          price: arr[i].l,         // Râu nến CHỈ dùng khi kéo Fibonacci / vẽ mốc
+          bodyPrice: curL,         // Thân nến (open/close) dùng xác định SWING & HL/LL
+          tag: !prev ? 'SL' : (curL < (prev.bodyPrice ?? prev.price) ? 'LL' : 'HL')
+        });
       }
     }
     return { highs, lows };
@@ -9174,60 +9189,61 @@
     let prevH = null, prevL = null;
     return filt.map(p => {
       if (p.kind === 'H') {
-        const tag = prevH == null ? 'SH' : (p.price > prevH ? 'HH' : 'LH');
-        prevH = p.price;
+        const bp = p.bodyPrice ?? p.price;
+        const tag = prevH == null ? 'SH' : (bp > prevH ? 'HH' : 'LH');
+        prevH = bp;
         return { ...p, tag };
       }
-      const tag = prevL == null ? 'SL' : (p.price < prevL ? 'LL' : 'HL');
-      prevL = p.price;
+      const bp = p.bodyPrice ?? p.price;
+      const tag = prevL == null ? 'SL' : (bp < prevL ? 'LL' : 'HL');
+      prevL = bp;
       return { ...p, tag };
     });
   }
 
-  // V10.8 (M15): Râu nến dùng để kéo SWING, nhưng xác nhận vị trí đỉnh/đáy & nhãn HH/HL/LL/LH DỰA TRÊN GIÁ ĐÓNG CỬA (close) so với nến bên cạnh
+  // V12.1: Xác định nến hình thành SWING & nhãn HH/HL/LL/LH HOÀN TOÀN bằng thân nến (body = open/close);
+  // CHỈ khi kéo Fibonacci mới dùng râu nến (price = high/low).
   function _getSmcCloseConfirmedPivotsM15(arr, swingLen = 5, atrMult = 1.0) {
     const L = Math.max(2, Math.min(20, (swingLen || 5) | 0));
     if (!arr || arr.length < Math.max(15, L * 3)) return [];
-    const pv = detectPivots(arr, L);
     const atrArr = calcATR(arr, 14);
+    const bodyHi = (b) => Math.max(Number(b.o), Number(b.c));
+    const bodyLo = (b) => Math.min(Number(b.o), Number(b.c));
 
-    const shiftByClose = (idx, kind) => {
-      const start = Math.max(0, idx - 1);
-      const end = Math.min(arr.length - 1, idx + 1);
-      let bestIdx = idx;
-      for (let k = start; k <= end; k++) {
-        if (kind === 'L' ? (arr[k].c < arr[bestIdx].c) : (arr[k].c > arr[bestIdx].c)) {
-          bestIdx = k;
-        }
+    const raw = [];
+    for (let i = L; i < arr.length - L; i++) {
+      const bHi = bodyHi(arr[i]);
+      const bLo = bodyLo(arr[i]);
+      let isHi = true, isLo = true;
+      for (let j = i - L; j <= i + L; j++) {
+        if (j === i) continue;
+        if (bodyHi(arr[j]) > bHi) isHi = false;
+        if (bodyLo(arr[j]) < bLo) isLo = false;
       }
-      // Nếu nến liền sau vẫn đóng cửa thấp hơn (Low) / cao hơn (High) thì dời tiếp về nến đó (tối đa 3 bước)
-      let steps = 0;
-      while (steps < 3 && bestIdx + 1 < arr.length) {
-        const nxt = arr[bestIdx + 1];
-        if (kind === 'L' ? (nxt.c < arr[bestIdx].c) : (nxt.c > arr[bestIdx].c)) {
-          bestIdx++;
-          steps++;
-        } else {
-          break;
-        }
+      if (isHi) {
+        raw.push({
+          idx: i,
+          t: arr[i]?.t || 0,
+          price: Number(arr[i].h),   // Râu nến CHỈ dùng khi kéo Fibonacci
+          bodyPrice: bHi,            // Thân nến (open/close) dùng xác định SWING & HH/LH
+          closePrice: Number(arr[i].c),
+          wickIdx: i,
+          kind: 'H'
+        });
       }
-      const wickPrice = kind === 'L'
-        ? Math.min(arr[idx].l, arr[bestIdx].l)
-        : Math.max(arr[idx].h, arr[bestIdx].h);
-      return {
-        idx: bestIdx,
-        t: arr[bestIdx]?.t || 0,
-        price: wickPrice,             // Râu nến để kéo đường SWING
-        closePrice: arr[bestIdx].c,   // Giá đóng cửa để xác nhận HH/HL/LL/LH
-        wickIdx: idx,
-        kind
-      };
-    };
-
-    const raw = [
-      ...pv.highs.map(p => shiftByClose(p.idx, 'H')),
-      ...pv.lows.map(p => shiftByClose(p.idx, 'L'))
-    ].sort((a, b) => a.idx - b.idx);
+      if (isLo) {
+        raw.push({
+          idx: i,
+          t: arr[i]?.t || 0,
+          price: Number(arr[i].l),   // Râu nến CHỈ dùng khi kéo Fibonacci
+          bodyPrice: bLo,            // Thân nến (open/close) dùng xác định SWING & HL/LL
+          closePrice: Number(arr[i].c),
+          wickIdx: i,
+          kind: 'L'
+        });
+      }
+    }
+    raw.sort((a, b) => a.idx - b.idx);
 
     const alt = [];
     for (const p of raw) {
@@ -9235,8 +9251,8 @@
       if (!last) { alt.push({ ...p }); continue; }
       if (last.kind === p.kind) {
         const better = p.kind === 'H'
-          ? (p.closePrice > last.closePrice || (p.closePrice === last.closePrice && p.price > last.price))
-          : (p.closePrice < last.closePrice || (p.closePrice === last.closePrice && p.price < last.price));
+          ? (p.bodyPrice > last.bodyPrice || (p.bodyPrice === last.bodyPrice && p.price > last.price))
+          : (p.bodyPrice < last.bodyPrice || (p.bodyPrice === last.bodyPrice && p.price < last.price));
         if (better) alt[alt.length - 1] = { ...p };
       } else {
         alt.push({ ...p });
@@ -9249,15 +9265,15 @@
       if (!last) { filt.push({ ...p }); continue; }
       if (last.kind === p.kind) {
         const better = p.kind === 'H'
-          ? (p.closePrice > last.closePrice)
-          : (p.closePrice < last.closePrice);
+          ? (p.bodyPrice > last.bodyPrice)
+          : (p.bodyPrice < last.bodyPrice);
         if (better) filt[filt.length - 1] = { ...p };
         continue;
       }
-      const atrNow = atrArr[p.idx] || (p.price * 0.004);
-      if (Math.abs(p.price - last.price) < atrNow * atrMult) {
+      const atrNow = atrArr[p.idx] || (p.bodyPrice * 0.004);
+      if (Math.abs(p.bodyPrice - last.bodyPrice) < atrNow * atrMult) {
         const prevSame = filt.length >= 2 ? filt[filt.length - 2] : null;
-        if (prevSame && prevSame.kind === p.kind && (p.kind === 'H' ? p.closePrice > prevSame.closePrice : p.closePrice < prevSame.closePrice)) {
+        if (prevSame && prevSame.kind === p.kind && (p.kind === 'H' ? p.bodyPrice > prevSame.bodyPrice : p.bodyPrice < prevSame.bodyPrice)) {
           filt[filt.length - 2] = { ...p };
         }
         continue;
@@ -9265,15 +9281,15 @@
       filt.push({ ...p });
     }
 
-    let prevHClose = null, prevLClose = null;
+    let prevH = null, prevL = null;
     return filt.map(p => {
       if (p.kind === 'H') {
-        const tag = prevHClose == null ? 'SH' : (p.closePrice > prevHClose ? 'HH' : 'LH');
-        prevHClose = p.closePrice;
+        const tag = prevH == null ? 'SH' : (p.bodyPrice > prevH ? 'HH' : 'LH');
+        prevH = p.bodyPrice;
         return { ...p, tag };
       }
-      const tag = prevLClose == null ? 'SL' : (p.closePrice < prevLClose ? 'LL' : 'HL');
-      prevLClose = p.closePrice;
+      const tag = prevL == null ? 'SL' : (p.bodyPrice < prevL ? 'LL' : 'HL');
+      prevL = p.bodyPrice;
       return { ...p, tag };
     });
   }
@@ -10175,7 +10191,24 @@
           // V12.0: Với sóng hồi sớm trên M15 ngược HTF, yêu cầu có CHoCH/BOS/MSS đóng cửa phá B mới giữ lệnh chờ
           const allowSynced = (tfKey !== '15m' || !dIsCounter || dHasChoch);
           if (allowSynced) {
-            const dm = makeOrderFromWave(drawn.A, drawn.B, drawn.C, dLong, drawn.pattern, `${dLong ? 'BUY · Fib 0.705' : 'SELL · Fib 0.705'} (${drawn.pattern})`, dConf);
+            // V12.1: Khi có CHoCH/MSS đảo chiều trên M15, neo điểm B vào râu cực trị thật sau A (LL cho SELL, HH cho BUY) để khớp đúng vùng 0.705
+            let syncA = drawn.A, syncB = drawn.B;
+            if (tfKey === '15m' && dHasChoch && drawn.A && drawn.B) {
+              let extIdx = drawn.B.idx, extPx = dLong ? Number(arr[drawn.B.idx]?.h ?? drawn.B.price) : Number(arr[drawn.B.idx]?.l ?? drawn.B.price);
+              for (let k = Math.max(0, drawn.B.idx); k < arr.length; k++) {
+                const v = dLong ? Number(arr[k].h) : Number(arr[k].l);
+                if (dLong ? (v > extPx) : (v < extPx)) { extPx = v; extIdx = k; }
+              }
+              syncB = { ...drawn.B, idx: extIdx, t: arr[extIdx]?.t || drawn.B.t, price: extPx };
+              let aExtIdx = drawn.A.idx, aExtPx = dLong ? Number(arr[drawn.A.idx]?.l ?? drawn.A.price) : Number(arr[drawn.A.idx]?.h ?? drawn.A.price);
+              const aEnd = Math.min(arr.length - 1, extIdx);
+              for (let k = Math.max(0, drawn.A.idx - 2); k <= aEnd; k++) {
+                const v = dLong ? Number(arr[k].l) : Number(arr[k].h);
+                if (dLong ? (v < aExtPx) : (v > aExtPx)) { aExtPx = v; aExtIdx = k; }
+              }
+              syncA = { ...drawn.A, idx: aExtIdx, t: arr[aExtIdx]?.t || drawn.A.t, price: aExtPx };
+            }
+            const dm = makeOrderFromWave(syncA, syncB, drawn.C, dLong, drawn.pattern, `${dLong ? 'BUY · Fib 0.705' : 'SELL · Fib 0.705'} (${drawn.pattern})`, dConf);
             if (dm && !dm.cancelReason && !dm.isExpired) {
               const rr = +(dm.tp1Dist / Math.max(1e-6, dm.slDist)).toFixed(2);
               const wideSlNote = dm.slDist > 60 ? ` · SL rộng (${dm.slDist.toFixed(1)} giá, giảm vol x${dm.suggestedLotScale})` : '';
