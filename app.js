@@ -10713,7 +10713,7 @@
   }
 
 
-  // V12.6: Ba bang theo doi Fib Extension doc lap, dong bo truc tiep tu bo tao lenh M15/H1/H4.
+  // V12.7: Ba bang theo doi Fib Extension doc lap, dong bo truc tiep tu bo tao lenh M15/H1/H4.
   function renderFibExtWatchBoxes() {
     const defs = [
       { id: 'fibExtWatchM15', tf: '15m', label: 'M15', build: buildFibExtM15SignalsForSym },
@@ -10787,7 +10787,6 @@
     if (!listBox || !sumBox || !badge) return;
 
     updateLiveSignalHistoryOutcomes();
-    renderFibExtWatchBoxes();
     // Compute Winrate individually for each symbol tab
     $$('.sh-setup-btn').forEach(b => b.classList.toggle('active', b.dataset.shsetup === state.shSetup));
     if (state.shSetup === 'fvg_h1') state.shSetup = 'intraday';
@@ -10855,7 +10854,7 @@
     badge.textContent = closed > 0 ? `${symMeta(state.shSym).label} ${wr}% WR` : '--% WR';
 
     const tpr = calcTpRates(all);
-    const atrUseLbl = state.shSetup === 'intraday' ? 'Intraday (Gom: H4/M15 + 1H PK kép + SMC + Fib Ext M15/H1/H4)' : (state.shSetup === 'h1_div' ? '1H PK kép RSI+MACD · Fib ≥ 0.5' : (state.shSetup === 'fvg_h1' ? 'FVG H1 (CHoCH/BOS · OB→FVG 100% chưa lấp · biên ≤ 0.25 ATR14 · chặn OB đối nghịch RR ≥ 1:1.5)' : (state.shSetup === 'smc' ? 'SMC (H4→H1→M15 · BOS đóng thân · OB/Breaker · Wyckoff A–D · Liquidity/FVG · 3 kiểu Entry)' : (state.shSetup === 'smc_m15' ? 'SMC M15 (TV: Swing 25 · MSS 3 Close) · đóng khi xong BSL/SSL' : (state.shSetup === 'fib_ext' ? 'Fib Ext M15 + H1 + H4 (Pivot 5 · Chờ 0.705 / khớp 0.618–0.705 B→C · SL Fib 0.79 A→B · TP 0.85 / 1.272 / 1.886)' : 'H4/M15 · ATR H4 · H1 EMA14 + RSI 50')))));
+    const atrUseLbl = state.shSetup === 'intraday' ? 'Intraday (Gom: H4/M15 + 1H PK kép + SMC + Fib Ext M15/H1/H4)' : (state.shSetup === 'h1_div' ? '1H PK kép RSI+MACD · Fib ≥ 0.5' : (state.shSetup === 'fvg_h1' ? 'FVG H1 (CHoCH/BOS · OB→FVG 100% chưa lấp · biên ≤ 0.25 ATR14 · chặn OB đối nghịch RR ≥ 1:1.5)' : (state.shSetup === 'smc' ? 'SMC (H4→H1→M15 · BOS đóng thân · OB/Breaker · Wyckoff A–D · Liquidity/FVG · 3 kiểu Entry)' : (state.shSetup === 'smc_m15' ? 'SMC M15 (TV: Swing 25 · MSS 3 Close) · đóng khi xong BSL/SSL' : (state.shSetup === 'fib_ext' ? 'Fib Ext M15 + H1 + H4 (Pivot 5 · Chờ nến rejection đóng trong vùng 0.618–0.786 · SL Fib 0.79 A→B · TP 0.85 / 1.272 / 1.886)' : 'H4/M15 · ATR H4 · H1 EMA14 + RSI 50')))));
     const _dailyPnlClosed = all
       .filter(x => (x.status === 'win' || x.status === 'loss') && utc7DayKey(x.time || 0) === _todayKey)
       .reduce((acc, x) => {
@@ -10884,7 +10883,7 @@
         <div class="tp-rate-box"><span>TP Mục tiêu (0.005)</span><b class="gold">$${BOT_TP_USD[state.shSym] || 10}</b><small>${symMeta(state.shSym).label}</small></div>
         <div class="tp-rate-box"><span>Đạt TP2 / TP3</span><b style="color:#0ea5e9">${tpr.p2}% / ${tpr.p3}%</b><small>${tpr.t2}/${tpr.t3}</small></div>
       </div>
-      <div style="font-size:9.3px;color:var(--text-3);margin-bottom:4px">Vào lệnh: <b>${state.shSetup === 'intraday' ? 'M15 / 1H' : ((state.shSetup === 'h1_div' || state.shSetup === 'fvg_h1') ? '1H' : (state.shSetup === 'fib_ext' ? 'M15 / H1 / H4 (Limit 0.705 · khớp 0.618–0.705 B→C)' : 'M15'))}</b> · Biên độ SL/TP theo <b>${atrUseLbl}</b></div>
+      <div style="font-size:9.3px;color:var(--text-3);margin-bottom:4px">Vào lệnh: <b>${state.shSetup === 'intraday' ? 'M15 / 1H' : ((state.shSetup === 'h1_div' || state.shSetup === 'fvg_h1') ? '1H' : (state.shSetup === 'fib_ext' ? 'M15 / H1 / H4 (Rejection trong vùng Fib 0.618–0.786 theo khung xác nhận)' : 'M15'))}</b> · Biên độ SL/TP theo <b>${atrUseLbl}</b></div>
       <div style="display:flex;flex-wrap:wrap;gap:6px;margin:4px 0 5px;padding:5px 7px;border-radius:6px;background:var(--bg-2);border:1px solid var(--border);font-size:9.3px;line-height:1.35">
         <span><b>V8.1</b></span>
         <span>Setup WR: <b class="gold">${_v81.closedSetups > 0 ? _v81.setupWr + '% (' + _v81.setupWins + '/' + _v81.closedSetups + ')' : '—'}</b></span>
@@ -10967,6 +10966,14 @@
         }
         return (b.time || 0) - (a.time || 0);
       });
+    // V12.7 FIX: render Fib Ext even when the main list filter returns zero rows.
+    try { renderFibExtWatchBoxes(); } catch (e) {
+      ['fibExtWatchM15','fibExtWatchH1','fibExtWatchH4'].forEach(id => {
+        const el = $('#' + id);
+        const body = el?.querySelector('.fibext-watch-body');
+        if (body) body.textContent = 'Lỗi đồng bộ: ' + (e?.message || 'không xác định');
+      });
+    }
     if (!flt.length) {
       listBox.innerHTML = '<div class="liq-tag" style="text-align:center;padding:8px">Không có tín hiệu khớp bộ lọc.</div>';
       return;
@@ -11020,6 +11027,16 @@
         ${(s.status === 'pending') ? `<div class="sh-cancel-hint">⚠ Huỷ lệnh chờ khi: ${s.cancelCond || (s.side === 'long' ? `phá SL ${fmtP(s.sl, s.sym)} · chạm TP1 trước Entry · CHoCH Giảm` : `phá SL ${fmtP(s.sl, s.sym)} · chạm TP1 trước Entry · CHoCH Tăng`)}</div>` : (s.cancelReason ? `<div class="sh-cancel-hint">ℹ Lý do huỷ: ${s.cancelReason}</div>` : '')}
       </div>`;
     }).join('');
+    // V12.7 FIX: đồng bộ lại sau khi DOM danh sách chính đã render.
+    try { renderFibExtWatchBoxes(); } catch (e) {
+      ['fibExtWatchM15','fibExtWatchH1','fibExtWatchH4'].forEach(id => {
+        const el = $('#' + id);
+        if (el) {
+          const body = el.querySelector('.fibext-watch-body');
+          if (body) body.textContent = 'Lỗi đồng bộ: ' + (e?.message || 'không xác định');
+        }
+      });
+    }
   }
 
   // ==================== PAPER TRADING ====================
