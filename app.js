@@ -304,6 +304,8 @@
       ...(typeof buildSmcSignalsForSym === 'function' ? buildSmcSignalsForSym(sym, 100) : []),
       ...(typeof buildFibExtSignalsForSym === 'function' ? buildFibExtSignalsForSym(sym, 100) : []),
       ...(typeof buildFibExtM15SignalsForSym === 'function' ? buildFibExtM15SignalsForSym(sym, 100) : []),
+      ...(typeof buildFibExtH1NewSignalsForSym === 'function' ? buildFibExtH1NewSignalsForSym(sym, 100) : []),
+      ...(typeof buildFibExtH4NewSignalsForSym === 'function' ? buildFibExtH4NewSignalsForSym(sym, 100) : []),
       ...(typeof buildH1DivSignalsForSym === 'function' ? buildH1DivSignalsForSym(sym, 100) : [])
     ].filter(x => x && x.status !== 'expired' && isSignalPriceSane(x));
 
@@ -8594,7 +8596,8 @@
     </div>`;
   }
 
-  function buildFvgH1SignalsForSym(sym, limit = 100) {
+  function buildFvgH1SignalsForSym(sym, limit = 100) { return []; } // V11.4: Đã gỡ toàn bộ tín hiệu FVG H1
+  function _removedFvgH1(sym, limit = 100) {
     if (typeof state !== 'undefined' && state.fvgH1V96Enabled !== false) {
       return buildFvgH1AuditV96(sym).signals.slice(0, limit);
     }
@@ -9308,9 +9311,9 @@
   }
 
   function detectH1FibExtension(h1Arr, swingLen = 5, sym = '', tfKey = '1h') {
-    const L = tfKey === '15m' ? 5 : Math.max(2, Math.min(20, (swingLen || 5) | 0));
+    const L = (tfKey === '15m' || tfKey === '1h' || tfKey === '4h' || tfKey === '1d') ? 5 : Math.max(2, Math.min(20, (swingLen || 5) | 0));
     if (!h1Arr || h1Arr.length < Math.max(20, L * 3)) return null;
-    const pivs = (tfKey === '15m' && typeof _getSmcCloseConfirmedPivotsM15 === 'function') ? _getSmcCloseConfirmedPivotsM15(h1Arr, L) : _getSmcTaggedPivots(h1Arr, L);
+    const pivs = (['15m', '1h', '4h', '1d'].includes(tfKey) && typeof _getSmcCloseConfirmedPivotsM15 === 'function') ? _getSmcCloseConfirmedPivotsM15(h1Arr, L) : _getSmcTaggedPivots(h1Arr, L);
     if (pivs.length < 3) return null;
     const atrArr = calcATR(h1Arr, 14);
 
@@ -9330,7 +9333,7 @@
       const ext2618 = isLong ? (C.price + leg * 2.618) : (C.price - leg * 2.618);
       // V6.8: Đặt SL sau điểm A (LH/HL đầu tiên) ± 0.25 ATR1H để tránh quét râu quanh C
       const _fib79 = B.price + (A.price - B.price) * 0.79;
-      const sl = tfKey === '15m'
+      const sl = ['15m', '1h', '4h', '1d'].includes(tfKey)
         ? (isLong ? Math.min(_fib79, C.price - buf) : Math.max(_fib79, C.price + buf))
         : (isLong ? (Math.min(C.price, A.price) - buf) : (Math.max(C.price, A.price) + buf));
       return {
@@ -9344,7 +9347,7 @@
     };
 
     // V11.0 (M15): Pivot 5 nến — khóa & giữ Fibonacci khi tạo HH/LL mới cho tới khi đủ 2 đỉnh/đáy xác nhận sau HH/LL đó (giống H1/H4)
-    if (tfKey === '15m') {
+    if (['15m', '1h', '4h', '1d'].includes(tfKey) && sym !== 'BTCUSDT') {
       const confirmedPivs = pivs.filter(p => (p.idx + L) < h1Arr.length);
       if (confirmedPivs.length < 3) return null;
       let heldObj = null;
@@ -9764,304 +9767,209 @@
     return out.sort((a, b) => (b.time || 0) - (a.time || 0)).slice(0, limit);
   }
 
-  // V10.7: Tín hiệu Fibonacci Extension khung M15 (gộp chung với H1 trong danh sách Fib Ext)
-  // - Entry: Limit tại biên điểm C (nếu quanh C có OB thì đặt Limit tại giá mở cửa OB)
-  // - SL: Đặt sau FVG của sóng A->B nằm sau sóng C (fallback: sau điểm A/C)
-  // - TP1 / TP2 / TP3: Ext 0.85 / 1.272 / 1.886
-  function buildFibExtM15SignalsForSym(sym, limit = 100) {
+  // V11.4: Engine thống nhất Fibonacci Extension cho M15 / H1 / H4:
+  // - Pivot 5 nến, râu kéo SWING & giá đóng cửa xác nhận HH/HL/LL/LH
+  // - Giữ sóng Fibonacci sau HH/LL mới cho tới khi đủ 2 đỉnh/đáy xác nhận (holdUntilIdx)
+  // - Lệnh chờ Limit tại 0.705 (đo sóng B->C), cho phép khớp trong vùng 0.618-0.705
+  // - SL = Fib Retracement 0.79 (kéo A->B); TP1/TP2/TP3 = Ext 0.85 / 1.272 / 1.886
+  // - Đồng bộ 1-1 với sóng đang kẻ trên biểu đồ & cắt sớm/huỷ lệnh cũ khi có setup mới phía sau
+  function buildFibExtForTfSignals(sym, tfKey = '15m', tfLbl = 'M15', limit = 100) {
     if (sym === 'BTCUSDT') return [];
     if (sym === 'PAXGUSDT' && !isXauSourceUnified()) return [];
-    const rawM15 = state.candles[keyOf(sym, '15m')] || [];
-    const rawH1 = state.candles[keyOf(sym, '1h')] || [];
-    const m15 = (typeof getClosedCandlesStrict === 'function' ? getClosedCandlesStrict(rawM15, '15m').candles : rawM15);
-    const h1 = (typeof getClosedCandlesStrict === 'function' ? getClosedCandlesStrict(rawH1, '1h').candles : rawH1);
-    const swingLen = 5; // V11.0: Cố định Pivot 5 nến cho M15
-    if (m15.length < Math.max(40, swingLen * 4)) return [];
+    const rawArr = state.candles[keyOf(sym, tfKey)] || [];
+    const arr = (typeof getClosedCandlesStrict === 'function' ? getClosedCandlesStrict(rawArr, tfKey).candles : rawArr);
+    const swingLen = 5;
+    if (arr.length < Math.max(30, swingLen * 4)) return [];
     const dec = symMeta(sym).dec || 2;
-    const atr15 = calcATR(m15, 14);
-    const pivs = _getSmcCloseConfirmedPivotsM15(m15, swingLen);
+    const atrArr = calcATR(arr, 14);
+    const pivs = (typeof _getSmcCloseConfirmedPivotsM15 === 'function' ? _getSmcCloseConfirmedPivotsM15(arr, swingLen) : _getSmcTaggedPivots(arr, swingLen));
     if (pivs.length < 3) return [];
 
-    const confirmedPivs = pivs.filter(p => (p.idx + swingLen) < m15.length);
+    const confirmedPivs = pivs.filter(p => (p.idx + swingLen) < arr.length);
+    const maxScanBars = tfKey === '15m' ? 32 : (tfKey === '1h' ? 24 : 18);
     const out = [];
     const usedCTs = new Set();
     let holdUntilIdx = -1, lockCIdx = -1, lockSl = null, lockSide = null;
+
+    const calcOteBC = (B, C) => {
+      const bc = C.price - B.price;
+      const z618 = B.price + bc * 0.618;
+      const z705 = B.price + bc * 0.705;
+      return { z618, z705, lo: Math.min(z618, z705), hi: Math.max(z618, z705) };
+    };
+
+    const makeOrderFromWave = (A, B, C, isLong, pattern, extTypeTxt, confIdx) => {
+      const leg = Math.abs(B.price - A.price);
+      if (leg <= 0) return null;
+      const aVal = atrArr[C.idx] || (C.price * 0.002);
+      const buf = Math.max(aVal * 0.25, C.price * 0.0004);
+      const ote = calcOteBC(B, C);
+      const entry = +ote.z705.toFixed(dec);
+      const tp1 = +(isLong ? (C.price + leg * 0.85) : (C.price - leg * 0.85)).toFixed(dec);
+      const tp2 = +(isLong ? (C.price + leg * 1.272) : (C.price - leg * 1.272)).toFixed(dec);
+      const tp3 = +(isLong ? (C.price + leg * 1.886) : (C.price - leg * 1.886)).toFixed(dec);
+      const fib79 = B.price + (A.price - B.price) * 0.79;
+      const sl = +(isLong ? Math.min(fib79, C.price - buf, entry - buf) : Math.max(fib79, C.price + buf, entry + buf)).toFixed(dec);
+      const slDist = Math.abs(entry - sl);
+      const tp1Dist = Math.abs(tp1 - entry);
+      if (slDist <= 0 || tp1Dist <= 0) return null;
+      if ((isLong && !(sl < entry && entry < tp1)) || (!isLong && !(sl > entry && entry > tp1))) return null;
+
+      let filledIdx = -1;
+      let cancelReason = '';
+      const scanEnd = Math.min(arr.length, confIdx + maxScanBars);
+      for (let j = confIdx; j < scanEnd; j++) {
+        const b = arr[j];
+        if ((isLong && b.l <= sl) || (!isLong && b.h >= sl)) { cancelReason = `Phá SL ${sl} trước khi khớp`; break; }
+        if ((isLong && b.h >= tp1) || (!isLong && b.l <= tp1)) { cancelReason = `Chạm TP1 ${tp1} trước khi khớp`; break; }
+        // Cho phép khớp trong vùng 0.618–0.705 của sóng B→C (ưu tiên giá lệnh chờ 0.705)
+        if (b.l <= ote.hi && b.h >= ote.lo) { filledIdx = j; break; }
+      }
+      return { entry, sl, tp1, tp2, tp3, slDist, tp1Dist, ote, filledIdx, cancelReason, extTypeTxt, pattern, isLong, A, B, C, confIdx };
+    };
+
     for (let cPos = 2; cPos < confirmedPivs.length; cPos++) {
       const pick = _pickSmc3PointAt(confirmedPivs, cPos, false);
       if (!pick) continue;
       const { side, pattern, A, B, C } = pick;
       const cConf = C.idx + swingLen;
-      if (cConf >= m15.length) continue;
+      if (cConf >= arr.length) continue;
       if (holdUntilIdx >= 0 && lockSl != null) {
         let broken = false;
         for (let h = Math.max(lockCIdx + 1, 0); h <= cConf; h++) {
-          if (lockSide === 'long' ? (m15[h].c <= lockSl) : (m15[h].c >= lockSl)) { broken = true; break; }
+          if (lockSide === 'long' ? (arr[h].c <= lockSl) : (arr[h].c >= lockSl)) { broken = true; break; }
         }
         if (!broken && cConf <= holdUntilIdx) continue;
       }
       if (usedCTs.has(C.t)) continue;
-      if (typeof isDeadHourUtc7 === 'function' && isDeadHourUtc7(C.t)) continue;
+      if (tfKey === '15m' && typeof isDeadHourUtc7 === 'function' && isDeadHourUtc7(C.t)) continue;
 
       const isLong = (C.kind === 'L' || C.tag === 'HL' || C.tag === 'LL') ? true : (C.kind === 'H' || C.tag === 'LH' || C.tag === 'HH') ? false : (side === 'long');
-      const leg = Math.abs(B.price - A.price);
-      if (leg <= 0) continue;
-      const aVal = atr15[C.idx] || (C.price * 0.002);
-      if (leg < aVal * 0.8) continue;
+      const aVal = atrArr[C.idx] || (C.price * 0.002);
+      if (Math.abs(B.price - A.price) < aVal * 0.8) continue;
 
-      // Lọc xu hướng H1 đã đóng trước thời điểm C.t
-      if (h1.length >= 30) {
-        let hi1 = -1;
-        for (let k = h1.length - 1; k >= 0; k--) {
-          if ((h1[k].t + 3600000) <= C.t) { hi1 = k; break; }
-        }
-        if (hi1 >= 25) {
-          const sub1 = h1.slice(Math.max(0, hi1 - 60), hi1 + 1);
-          const e20 = calcEMA(sub1, 20), e50 = calcEMA(sub1, 50), n1 = sub1.length - 1;
-          if (e20[n1] != null && e50[n1] != null) {
-            const up1 = e20[n1] > e50[n1] && sub1[n1].c >= e50[n1] * 0.9985;
-            const dn1 = e20[n1] < e50[n1] && sub1[n1].c <= e50[n1] * 1.0015;
-            // V10.9: Không bỏ sóng Fib Ext đang vẽ chỉ vì EMA H1 trễ — giữ đúng chiều sóng (SELL tại LH / BUY tại HL) và gắn nhãn
-          }
-        }
-      }
+      const extTypeTxt = pick.extType || (isLong ? `BUY · Bullish Ext (${pattern})` : `SELL · Bearish Ext (${pattern})`);
+      const m = makeOrderFromWave(A, B, C, isLong, pattern, extTypeTxt, cConf);
+      if (!m || m.cancelReason) continue;
 
-      const buf = Math.max(aVal * 0.25, C.price * 0.0004);
-
-      // 1) Entry Limit: biên điểm C; nếu có OB tại/quanh C thì lấy giá mở cửa (o) của nến tạo OB
-      let entry = +C.price.toFixed(dec);
-      let entryTag = 'Limit biên C';
-      let hasOb = false;
-      const obStart = Math.max(0, C.idx - 2);
-      const obEnd = Math.min(m15.length - 1, C.idx + 1);
-      for (let k = obEnd; k >= obStart; k--) {
-        const b = m15[k];
-        const isObCandle = isLong ? (b.c < b.o) : (b.c > b.o);
-        if (!isObCandle) continue;
-        // Ưu tiên OB nằm dưới C (BUY) hoặc trên/sát C (SELL)
-        const okPos = isLong ? (b.o <= C.price + aVal * 0.1) : (b.o >= C.price - aVal * 0.1);
-        if (okPos) {
-          entry = +b.o.toFixed(dec);
-          entryTag = 'Limit OB (giá mở) @ C';
-          hasOb = true;
-          break;
-        }
-      }
-
-      // 2) TP1 / TP2 / TP3: Ext 0.85 / 1.272 / 1.886 từ C theo biên độ sóng A->B
-      const tp1 = +(isLong ? (C.price + leg * 0.85) : (C.price - leg * 0.85)).toFixed(dec);
-      const tp2 = +(isLong ? (C.price + leg * 1.272) : (C.price - leg * 1.272)).toFixed(dec);
-      const tp3 = +(isLong ? (C.price + leg * 1.886) : (C.price - leg * 1.886)).toFixed(dec);
-
-      // 3) SL: đặt sau FVG của sóng A->B nằm sau sóng C (fallback: sau A/C)
-      const abLo = Math.max(2, Math.min(A.idx, B.idx) + 2);
-      const abHi = Math.min(m15.length - 1, Math.max(A.idx, B.idx));
-      let bestFvg = null;
-      for (let k = abLo; k <= abHi; k++) {
-        const b0 = m15[k - 2], b2 = m15[k];
-        if (!b0 || !b2) continue;
-        if (isLong && b2.l > b0.h) {
-          const fvgBot = b0.h, fvgTop = b2.l;
-          // Nằm sau sóng C (thấp hơn C / Entry)
-          if (fvgBot < Math.min(C.price, entry)) {
-            if (!bestFvg || fvgBot > bestFvg.bot) bestFvg = { bot: fvgBot, top: fvgTop };
-          }
-        } else if (!isLong && b2.h < b0.l) {
-          const fvgBot = b2.h, fvgTop = b0.l;
-          // Nằm sau sóng C (cao hơn C / Entry)
-          if (fvgTop > Math.max(C.price, entry)) {
-            if (!bestFvg || fvgTop < bestFvg.top) bestFvg = { bot: fvgBot, top: fvgTop };
-          }
-        }
-      }
-      // V11.3: SL đặt ở Fib Retracement 0.79 khi kéo từ A về B (phía trên C cho SELL / dưới C cho BUY)
-      const fib79 = B.price + (A.price - B.price) * 0.79;
-      const sl = +(isLong ? Math.min(fib79, C.price - buf, entry - buf) : Math.max(fib79, C.price + buf, entry + buf)).toFixed(dec);
-      const slSource = 'Fib Ret 0.79 (A→B)';
-
-      const slDist = Math.abs(entry - sl);
-      const tp1Dist = Math.abs(tp1 - entry);
-      if (slDist <= 0 || tp1Dist <= 0) continue;
-      if ((isLong && !(sl < entry && entry < tp1)) || (!isLong && !(sl > entry && entry > tp1))) continue;
-
-      const confIdx = C.idx + swingLen;
-      if (confIdx >= m15.length) continue;
-
-      // Chờ giá hồi về khớp lệnh Limit tại Entry (tối đa 32 nến M15 = 8h)
-      const eBar = m15[confIdx];
-      let filledIdx = -1;
-      let cancelReason = '';
-      const scanEnd = Math.min(m15.length, confIdx + 32);
-      for (let j = confIdx; j < scanEnd; j++) {
-        const b = m15[j];
-        if ((isLong && b.l <= sl) || (!isLong && b.h >= sl)) { cancelReason = `Phá SL ${sl} trước khi khớp`; break; }
-        if ((isLong && b.h >= tp1) || (!isLong && b.l <= tp1)) { cancelReason = `Chạm TP1 ${tp1} trước khi khớp`; break; }
-        const touched = isLong ? (b.l <= entry) : (b.h >= entry);
-        if (touched) { filledIdx = j; break; }
-      }
-      if (cancelReason) continue;
-
-      const id = `fibm15_${sym}_${C.t}`;
+      const id = `fib${tfKey}_${sym}_${C.t}`;
       usedCTs.add(C.t);
-      lockCIdx = C.idx;
-      lockSl = sl;
-      lockSide = isLong ? 'long' : 'short';
+      lockCIdx = C.idx; lockSl = m.sl; lockSide = isLong ? 'long' : 'short';
       const wantTag = isLong ? 'HH' : 'LL';
       let extPos = -1;
       for (let p = cPos + 1; p < confirmedPivs.length; p++) {
         if (confirmedPivs[p].tag === wantTag) { extPos = p; break; }
       }
       holdUntilIdx = extPos >= 0
-        ? (confirmedPivs.length - 1 < extPos + 2 ? (m15.length + 10) : (confirmedPivs[extPos + 2].idx + swingLen))
+        ? (confirmedPivs.length - 1 < extPos + 2 ? (arr.length + 10) : (confirmedPivs[extPos + 2].idx + swingLen))
         : (cConf + 10);
-      const rr = +(tp1Dist / Math.max(1e-6, slDist)).toFixed(2);
-      const baseScore = Math.min(96, Math.round(70 + (hasOb ? 8 : 0) + (bestFvg ? 6 : 0) + (rr >= 1.5 ? 10 : (rr >= 1.2 ? 6 : 2))));
-      const grade = baseScore >= 88 ? 'A+' : (baseScore >= 80 ? 'A' : 'B');
-      const extTypeTxt = pick.extType || (isLong ? `BUY · Bullish Ext (${pattern})` : `SELL · Bearish Ext (${pattern})`);
-      const trigTxt = `${extTypeTxt} · ${entryTag} · SL: ${slSource}`;
 
-      if (filledIdx < 0) {
-        if ((m15.length - 1 - confIdx) <= 32) {
-          out.push({
-            id, sym, tf: '15m', setup: 'fib_ext_m15', atrTf: '15m',
-            side: isLong ? 'long' : 'short', pattern, status: 'pending',
-            time: eBar.t, signalTime: C.t,
-            entry, sl, tp1, tp2, tp3, rr,
-            grade, intradayScore: baseScore,
-            ictTag: hasOb ? 'Fib M15 (OB)' : 'Fib Ext M15', srcSetupLbl: 'Fib M15',
-            entryTrigger: trigTxt,
-            tpLabel: 'Ext 0.85 / 1.272 / 1.886',
-            hitTp1: false, hitTp2: false, hitTp3: false,
-          });
-        }
+      const rr = +(m.tp1Dist / Math.max(1e-6, m.slDist)).toFixed(2);
+      const baseScore = Math.min(96, Math.round(74 + (rr >= 1.5 ? 12 : (rr >= 1.2 ? 7 : 3)) + (tfKey === '4h' ? 8 : (tfKey === '1h' ? 5 : 2))));
+      const grade = baseScore >= 88 ? 'A+' : (baseScore >= 80 ? 'A' : 'B');
+      const trigTxt = `${extTypeTxt} · Chờ 0.705 (0.618–0.705 B→C) · SL: Fib Ret 0.79 (A→B)`;
+
+      if (m.filledIdx < 0) {
+        out.push({
+          id, sym, tf: tfKey, setup: tfKey === '15m' ? 'fib_ext_m15' : `fib_ext_${tfKey}`, atrTf: tfKey,
+          side: isLong ? 'long' : 'short', pattern, status: 'pending',
+          time: arr[cConf].t, signalTime: C.t,
+          entry: m.entry, sl: m.sl, tp1: m.tp1, tp2: m.tp2, tp3: m.tp3, rr,
+          oteLo: +m.ote.lo.toFixed(dec), oteHi: +m.ote.hi.toFixed(dec),
+          grade, intradayScore: baseScore,
+          ictTag: `Fib Ext ${tfLbl}`, srcSetupLbl: `Fib ${tfLbl}`,
+          entryTrigger: trigTxt,
+          tpLabel: 'Ext 0.85 / 1.272 / 1.886',
+          hitTp1: false, hitTp2: false, hitTp3: false,
+        });
         continue;
       }
 
       let status = 'open', hitTp1 = false, hitTp2 = false, hitTp3 = false;
       let closePrice = null, closeTime = null, closeReason = '';
-      for (let j = filledIdx + 1; j < m15.length; j++) {
-        const b = m15[j];
-        const hitSlBar = isLong ? (b.l <= sl) : (b.h >= sl);
-        const h1Bar = isLong ? (b.h >= tp1) : (b.l <= tp1);
-        const h2Bar = isLong ? (b.h >= tp2) : (b.l <= tp2);
-        const h3Bar = isLong ? (b.h >= tp3) : (b.l <= tp3);
+      for (let j = m.filledIdx + 1; j < arr.length; j++) {
+        const b = arr[j];
+        const hitSlBar = isLong ? (b.l <= m.sl) : (b.h >= m.sl);
+        const h1Bar = isLong ? (b.h >= m.tp1) : (b.l <= m.tp1);
+        const h2Bar = isLong ? (b.h >= m.tp2) : (b.l <= m.tp2);
+        const h3Bar = isLong ? (b.h >= m.tp3) : (b.l <= m.tp3);
         if (hitSlBar && (h1Bar || h2Bar || h3Bar) && !hitTp1) {
-          status = 'loss'; closePrice = sl; closeTime = b.t; closeReason = 'AMBIGUOUS_BAR (ưu tiên SL)'; break;
+          status = 'loss'; closePrice = m.sl; closeTime = b.t; closeReason = 'AMBIGUOUS_BAR (ưu tiên SL)'; break;
         }
         if (!hitTp1 && hitSlBar) {
-          status = 'loss'; closePrice = sl; closeTime = b.t; closeReason = `Chạm SL (${slSource})`; break;
+          status = 'loss'; closePrice = m.sl; closeTime = b.t; closeReason = 'Chạm SL (Fib Ret 0.79)'; break;
         }
         if (h1Bar) hitTp1 = true;
         if (h2Bar) hitTp2 = true;
         if (h3Bar) hitTp3 = true;
         if (hitTp1 && status === 'open') {
-          status = 'win'; closePrice = tp1; closeTime = b.t; closeReason = 'Chạm TP1 (Ext 0.85)';
+          status = 'win'; closePrice = m.tp1; closeTime = b.t; closeReason = 'Chạm TP1 (Ext 0.85)';
         }
       }
-      const priceDelta = closePrice != null ? +((isLong ? closePrice - entry : entry - closePrice)).toFixed(dec) : null;
+      const priceDelta = closePrice != null ? +((isLong ? closePrice - m.entry : m.entry - closePrice)).toFixed(dec) : null;
       out.push({
-        id, sym, tf: '15m', setup: 'fib_ext_m15', atrTf: '15m',
+        id, sym, tf: tfKey, setup: tfKey === '15m' ? 'fib_ext_m15' : `fib_ext_${tfKey}`, atrTf: tfKey,
         side: isLong ? 'long' : 'short', pattern, status,
-        time: m15[filledIdx].t, signalTime: C.t,
-        entry, sl, tp1, tp2, tp3, rr,
+        time: arr[m.filledIdx].t, signalTime: C.t,
+        entry: m.entry, sl: m.sl, tp1: m.tp1, tp2: m.tp2, tp3: m.tp3, rr,
+        oteLo: +m.ote.lo.toFixed(dec), oteHi: +m.ote.hi.toFixed(dec),
         grade, intradayScore: baseScore,
-        ictTag: hasOb ? 'Fib M15 (OB)' : 'Fib Ext M15', srcSetupLbl: 'Fib M15',
+        ictTag: `Fib Ext ${tfLbl}`, srcSetupLbl: `Fib ${tfLbl}`,
         entryTrigger: trigTxt,
         tpLabel: 'Ext 0.85 / 1.272 / 1.886',
         hitTp1, hitTp2, hitTp3,
         closePrice, closeTime, closeReason, priceDelta,
       });
     }
-    // V11.2: Đảm bảo 100% sóng M15 đang kẻ trên biểu đồ (detectH1FibExtension) LUÔN có lệnh đúng chiều (SELL/BUY) trong danh sách!
+
+    // Đồng bộ 1-1 sóng đang kẻ trên biểu đồ cho khung này (nếu chưa khớp thì đưa vào lệnh chờ 0.705)
     if (typeof detectH1FibExtension === 'function') {
-      const drawn = detectH1FibExtension(m15, 5, sym, '15m');
+      const drawn = detectH1FibExtension(arr, 5, sym, tfKey);
       if (drawn && drawn.C) {
-        // V11.3: Chặn/đóng mọi lệnh pending hoặc open ngược chiều với chỉ báo đang kẻ trên biểu đồ
         for (const ox of out) {
           if (ox.side !== drawn.side && (ox.status === 'pending' || ox.status === 'open')) {
-            const oLong = ox.side === 'long';
-            const lastPxNow = Number(m15[m15.length - 1]?.c ?? drawn.C.price);
+            const lastPxNow = Number(arr[arr.length - 1]?.c ?? drawn.C.price);
             if (ox.status === 'pending') {
-              ox.status = 'cancelled';
-              ox.earlyCut = true;
-              ox.closeTime = drawn.C.t;
-              ox.closePrice = +lastPxNow.toFixed(dec);
-              ox.closeReason = `✂️ Huỷ: ngược chỉ báo Fib đang kẻ (${drawn.side === 'long' ? 'BUY' : 'SELL'})`;
+              ox.status = 'cancelled'; ox.earlyCut = true; ox.closeTime = drawn.C.t; ox.closePrice = +lastPxNow.toFixed(dec);
+              ox.closeReason = `✂️ Huỷ: ngược chỉ báo Fib ${tfLbl} đang kẻ (${drawn.side === 'long' ? 'BUY' : 'SELL'})`;
             } else {
-              const dPx = oLong ? (lastPxNow - ox.entry) : (ox.entry - lastPxNow);
-              ox.status = dPx >= 0 ? 'win' : 'loss';
-              ox.earlyCut = true;
-              ox.closeTime = drawn.C.t;
-              ox.closePrice = +lastPxNow.toFixed(dec);
-              ox.priceDelta = +dPx.toFixed(dec);
-              ox.closeReason = `✂️ Cắt sớm: ngược chỉ báo Fib đang kẻ (${drawn.side === 'long' ? 'BUY' : 'SELL'})`;
+              const dPx = ox.side === 'long' ? (lastPxNow - ox.entry) : (ox.entry - lastPxNow);
+              ox.status = dPx >= 0 ? 'win' : 'loss'; ox.earlyCut = true; ox.closeTime = drawn.C.t;
+              ox.closePrice = +lastPxNow.toFixed(dec); ox.priceDelta = +dPx.toFixed(dec);
+              ox.closeReason = `✂️ Cắt sớm: ngược chỉ báo Fib ${tfLbl} đang kẻ (${drawn.side === 'long' ? 'BUY' : 'SELL'})`;
             }
           }
         }
-      }
-      if (drawn && drawn.C && !out.some(x => x.signalTime === drawn.C.t && x.side === drawn.side)) {
-        const dLong = drawn.side === 'long';
-        const dLeg = Math.abs(drawn.B.price - drawn.A.price);
-        const dAtr = atr15[drawn.C.idx] || (drawn.C.price * 0.002);
-        const dBuf = Math.max(dAtr * 0.25, drawn.C.price * 0.0004);
-        let dEntry = +drawn.C.price.toFixed(dec);
-        let dHasOb = false;
-        for (let k = Math.min(m15.length - 1, drawn.C.idx + 1); k >= Math.max(0, drawn.C.idx - 2); k--) {
-          const b = m15[k];
-          const isOb = dLong ? (b.c < b.o) : (b.c > b.o);
-          if (isOb && (dLong ? b.o <= drawn.C.price + dAtr * 0.1 : b.o >= drawn.C.price - dAtr * 0.1)) {
-            dEntry = +b.o.toFixed(dec);
-            dHasOb = true;
-            break;
+        if (!out.some(x => x.signalTime === drawn.C.t && x.side === drawn.side)) {
+          const dLong = drawn.side === 'long';
+          const dConf = Math.min(arr.length - 1, drawn.C.idx + 5);
+          const dm = makeOrderFromWave(drawn.A, drawn.B, drawn.C, dLong, drawn.pattern, `${dLong ? 'BUY · Bullish Ext' : 'SELL · Bearish Ext'} (${drawn.pattern})`, dConf);
+          if (dm) {
+            const rr = +(dm.tp1Dist / Math.max(1e-6, dm.slDist)).toFixed(2);
+            out.push({
+              id: `fib${tfKey}_${sym}_${drawn.C.t}`,
+              sym, tf: tfKey, setup: tfKey === '15m' ? 'fib_ext_m15' : `fib_ext_${tfKey}`, atrTf: tfKey,
+              side: drawn.side, pattern: drawn.pattern,
+              status: dm.filledIdx >= 0 ? 'open' : 'pending',
+              time: arr[dm.filledIdx >= 0 ? dm.filledIdx : dConf].t,
+              signalTime: drawn.C.t,
+              entry: dm.entry, sl: dm.sl, tp1: dm.tp1, tp2: dm.tp2, tp3: dm.tp3, rr,
+              oteLo: +dm.ote.lo.toFixed(dec), oteHi: +dm.ote.hi.toFixed(dec),
+              grade: 'A', intradayScore: tfKey === '4h' ? 88 : (tfKey === '1h' ? 86 : 84),
+              ictTag: `Fib Ext ${tfLbl}`, srcSetupLbl: `Fib ${tfLbl}`,
+              entryTrigger: `${dm.extTypeTxt} · Chờ 0.705 (0.618–0.705 B→C) · SL: Fib Ret 0.79 (A→B)`,
+              tpLabel: 'Ext 0.85 / 1.272 / 1.886',
+              hitTp1: false, hitTp2: false, hitTp3: false,
+              syncedFromChart: true
+            });
           }
-        }
-        const dTp1 = +(dLong ? (drawn.C.price + dLeg * 0.85) : (drawn.C.price - dLeg * 0.85)).toFixed(dec);
-        const dTp2 = +(dLong ? (drawn.C.price + dLeg * 1.272) : (drawn.C.price - dLeg * 1.272)).toFixed(dec);
-        const dTp3 = +(dLong ? (drawn.C.price + dLeg * 1.886) : (drawn.C.price - dLeg * 1.886)).toFixed(dec);
-        let dFvg = null;
-        for (let k = Math.max(2, Math.min(drawn.A.idx, drawn.B.idx) + 2); k <= Math.min(m15.length - 1, Math.max(drawn.A.idx, drawn.B.idx)); k++) {
-          const b0 = m15[k - 2], b2 = m15[k];
-          if (!b0 || !b2) continue;
-          if (dLong && b2.l > b0.h && b0.h < Math.min(drawn.C.price, dEntry)) {
-            if (!dFvg || b0.h > dFvg.bot) dFvg = { bot: b0.h, top: b2.l };
-          } else if (!dLong && b2.h < b0.l && b0.l > Math.max(drawn.C.price, dEntry)) {
-            if (!dFvg || b0.l < dFvg.top) dFvg = { bot: b2.h, top: b0.l };
-          }
-        }
-        const dFib79 = drawn.B.price + (drawn.A.price - drawn.B.price) * 0.79;
-        const dSl = +(dLong ? Math.min(dFib79, drawn.C.price - dBuf, dEntry - dBuf) : Math.max(dFib79, drawn.C.price + dBuf, dEntry + dBuf)).toFixed(dec);
-        const dConf = Math.min(m15.length - 1, drawn.C.idx + 5);
-        let dFilledIdx = -1;
-        for (let j = dConf; j < m15.length; j++) {
-          if (dLong ? (m15[j].l <= dEntry) : (m15[j].h >= dEntry)) { dFilledIdx = j; break; }
-        }
-        const dRisk = Math.abs(dEntry - dSl);
-        const dRr = dRisk > 0 ? +(Math.abs(dTp1 - dEntry) / dRisk).toFixed(2) : 1.0;
-        if (dLong ? (dSl < dEntry && dEntry < dTp1) : (dSl > dEntry && dEntry > dTp1)) {
-          out.push({
-            id: `fibm15_${sym}_${drawn.C.t}`,
-            sym, tf: '15m', setup: 'fib_ext_m15', atrTf: '15m',
-            side: drawn.side, pattern: drawn.pattern,
-            status: dFilledIdx >= 0 ? 'open' : 'pending',
-            time: m15[dFilledIdx >= 0 ? dFilledIdx : dConf].t,
-            signalTime: drawn.C.t,
-            entry: dEntry, sl: dSl, tp1: dTp1, tp2: dTp2, tp3: dTp3, rr: dRr,
-            grade: (dHasOb && dFvg) ? 'A+' : 'A',
-            intradayScore: (dHasOb && dFvg) ? 90 : 84,
-            ictTag: dHasOb ? 'Fib M15 (OB)' : 'Fib Ext M15',
-            srcSetupLbl: 'Fib M15',
-            entryTrigger: `${dLong ? 'BUY · Bullish Ext' : 'SELL · Bearish Ext'} (${drawn.pattern}) · ${dHasOb ? 'Limit OB (giá mở) @ C' : 'Limit biên C'} · SL: Fib Ret 0.79 (A→B)`,
-            tpLabel: 'Ext 0.85 / 1.272 / 1.886',
-            hitTp1: false, hitTp2: false, hitTp3: false,
-            syncedFromChart: true
-          });
         }
       }
     }
 
-    // V11.1: Khi có setup Fib Ext M15 mới hơn phía sau (vd: mới tạo LL chuyển sang SELL),
-    // huỷ lệnh chờ cũ và đóng/cắt sớm lệnh đang mở cũ kèm thông báo rõ ràng
+    // Huỷ lệnh chờ / cắt sớm lệnh mở cũ khi có setup mới hơn phía sau cùng khung
     out.sort((a, b) => (a.time || 0) - (b.time || 0));
-    const barByTs = new Map(m15.map(b => [b.t, b]));
+    const barByTs = new Map(arr.map(b => [b.t, b]));
     for (let i = 0; i < out.length; i++) {
       const older = out[i];
       if (older.status !== 'pending' && older.status !== 'open') continue;
@@ -10069,32 +9977,32 @@
         const newer = out[j];
         if ((newer.time || 0) <= (older.time || 0)) continue;
         const nSideLbl = newer.side === 'long' ? 'BUY' : 'SELL';
-        const oLong = older.side === 'long';
         if (older.status === 'pending') {
-          older.status = 'cancelled';
-          older.earlyCut = true;
-          older.earlyCutById = newer.id;
-          older.closeTime = newer.time;
-          older.closePrice = newer.entry;
+          older.status = 'cancelled'; older.earlyCut = true; older.earlyCutById = newer.id;
+          older.closeTime = newer.time; older.closePrice = newer.entry;
           older.closeReason = `✂️ Huỷ lệnh chờ: có setup mới ${nSideLbl} phía sau`;
           break;
         }
-        if (older.status === 'open') {
-          const cutBar = barByTs.get(newer.time);
-          const cutPx = cutBar ? Number(cutBar.c) : Number(newer.entry);
-          const delta = oLong ? (cutPx - older.entry) : (older.entry - cutPx);
-          older.status = delta >= 0 ? 'win' : 'loss';
-          older.earlyCut = true;
-          older.earlyCutById = newer.id;
-          older.closeTime = newer.time;
-          older.closePrice = +cutPx.toFixed(dec);
-          older.priceDelta = +delta.toFixed(dec);
-          older.closeReason = `✂️ Cắt sớm: có setup mới ${nSideLbl} phía sau`;
-          break;
-        }
+        const cutBar = barByTs.get(newer.time);
+        const cutPx = cutBar ? Number(cutBar.c) : Number(newer.entry);
+        const delta = older.side === 'long' ? (cutPx - older.entry) : (older.entry - cutPx);
+        older.status = delta >= 0 ? 'win' : 'loss'; older.earlyCut = true; older.earlyCutById = newer.id;
+        older.closeTime = newer.time; older.closePrice = +cutPx.toFixed(dec); older.priceDelta = +delta.toFixed(dec);
+        older.closeReason = `✂️ Cắt sớm: có setup mới ${nSideLbl} phía sau`;
+        break;
       }
     }
     return out.sort((a, b) => (b.time || 0) - (a.time || 0)).slice(0, limit);
+  }
+
+  function buildFibExtM15SignalsForSym(sym, limit = 100) {
+    return buildFibExtForTfSignals(sym, '15m', 'M15', limit);
+  }
+  function buildFibExtH1NewSignalsForSym(sym, limit = 100) {
+    return buildFibExtForTfSignals(sym, '1h', 'H1', limit);
+  }
+  function buildFibExtH4NewSignalsForSym(sym, limit = 100) {
+    return buildFibExtForTfSignals(sym, '4h', 'H4', limit);
   }
 
   function buildFibExtSignalsForSym(sym, limit = 100) {
@@ -10356,9 +10264,11 @@
     const smc = (typeof buildSmcSignalsForSym === 'function' ? buildSmcSignalsForSym(sym, 100) : []).filter(x => x.status !== 'expired');
     const fibx = (typeof buildFibExtSignalsForSym === 'function' ? buildFibExtSignalsForSym(sym, 100) : []).filter(x => x.status !== 'expired');
     const fibm15 = (typeof buildFibExtM15SignalsForSym === 'function' ? buildFibExtM15SignalsForSym(sym, 100) : []).filter(x => x.status !== 'expired');
+    const fibh1n = buildFibExtH1NewSignalsForSym(sym, 100).filter(x => x.status !== 'expired');
+    const fibh4n = buildFibExtH4NewSignalsForSym(sym, 100).filter(x => x.status !== 'expired');
     const h4Clean = h4.filter(x => !(String(x.entryTrigger || '').includes('OTE') || String(x.ictTag || '').includes('OTE') || String(x.entryTrigger || '').includes('OB mới + MSS')));
     const labelOf = (x) => x.srcSetupLbl || (x.setup === 'h1_div' ? '1H PK kép' : (x.setup === 'fvg_h1' ? 'FVG H1' : (x.setup === 'smc' ? 'SMC' : (x.setup === 'fib_ext_m15' ? 'Fib M15' : (x.setup === 'fib_ext' ? 'Fib Ext' : 'H4/M15')))));
-    const pool = [...h4Clean, ...h1d, ...fvg, ...smc, ...fibx, ...fibm15].map(x => ({
+    const pool = [...h4Clean, ...h1d, ...fvg, ...smc, ...fibm15, ...fibh1n, ...fibh4n].map(x => ({
       ...x,
       srcSetupLbl: labelOf(x),
       intradayScore: scoreIntradayCandidate(x) // V10.5 Audit: bỏ nâng sàn nhân tạo 92
@@ -10398,10 +10308,11 @@
     updateLiveSignalHistoryOutcomes();
     // Compute Winrate individually for each symbol tab
     $$('.sh-setup-btn').forEach(b => b.classList.toggle('active', b.dataset.shsetup === state.shSetup));
+    if (state.shSetup === 'fvg_h1') state.shSetup = 'intraday';
     const calcWr = (symId) => {
       const raw = state.shSetup === 'intraday'
         ? buildIntradaySignalsForSym(symId, 150)
-        : (state.shSetup === 'h1_div' ? buildH1DivSignalsForSym(symId, 100) : (state.shSetup === 'fvg_h1' ? buildFvgH1SignalsForSym(symId, 100) : (state.shSetup === 'smc' ? buildSmcSignalsForSym(symId, 100) : (state.shSetup === 'smc_m15' ? buildSmcM15SignalsForSym(symId, 100) : (state.shSetup === 'fib_ext' ? [...buildFibExtSignalsForSym(symId, 100), ...(typeof buildFibExtM15SignalsForSym === 'function' ? buildFibExtM15SignalsForSym(symId, 100) : [])].sort((a, b) => (b.time || 0) - (a.time || 0)) : buildRecentSignalHistoryForSym(symId, 100, state.shSetup))))));
+        : (state.shSetup === 'h1_div' ? buildH1DivSignalsForSym(symId, 100) : (state.shSetup === 'fvg_h1' ? buildFvgH1SignalsForSym(symId, 100) : (state.shSetup === 'smc' ? buildSmcSignalsForSym(symId, 100) : (state.shSetup === 'smc_m15' ? buildSmcM15SignalsForSym(symId, 100) : (state.shSetup === 'fib_ext' ? [...buildFibExtM15SignalsForSym(symId, 100), ...buildFibExtH1NewSignalsForSym(symId, 100), ...buildFibExtH4NewSignalsForSym(symId, 100)].sort((a, b) => (b.time || 0) - (a.time || 0)) : buildRecentSignalHistoryForSym(symId, 100, state.shSetup))))));
       const list = raw.filter(x => isSignalPriceSane(x));
       const w = list.filter(x => x.status === 'win').length;
       const l = list.filter(x => x.status === 'loss').length;
@@ -10462,7 +10373,7 @@
     badge.textContent = closed > 0 ? `${symMeta(state.shSym).label} ${wr}% WR` : '--% WR';
 
     const tpr = calcTpRates(all);
-    const atrUseLbl = state.shSetup === 'intraday' ? 'Intraday (Gom toàn bộ: H4/M15 + 1H PK kép + FVG H1 + SMC + Fib Ext)' : (state.shSetup === 'h1_div' ? '1H PK kép RSI+MACD · Fib ≥ 0.5' : (state.shSetup === 'fvg_h1' ? 'FVG H1 (CHoCH/BOS · OB→FVG 100% chưa lấp · biên ≤ 0.25 ATR14 · chặn OB đối nghịch RR ≥ 1:1.5)' : (state.shSetup === 'smc' ? 'SMC (H4→H1→M15 · BOS đóng thân · OB/Breaker · Wyckoff A–D · Liquidity/FVG · 3 kiểu Entry)' : (state.shSetup === 'smc_m15' ? 'SMC M15 (TV: Swing 25 · MSS 3 Close) · đóng khi xong BSL/SSL' : (state.shSetup === 'fib_ext' ? 'Fib Ext H1 + M15 (M15: Limit biên C / giá mở OB · SL sau FVG sóng A→B sau C · TP1 0.85 / TP2 1.272 / TP3 1.886)' : 'H4/M15 · ATR H4 · H1 EMA14 + RSI 50')))));
+    const atrUseLbl = state.shSetup === 'intraday' ? 'Intraday (Gom: H4/M15 + 1H PK kép + SMC + Fib Ext M15/H1/H4)' : (state.shSetup === 'h1_div' ? '1H PK kép RSI+MACD · Fib ≥ 0.5' : (state.shSetup === 'fvg_h1' ? 'FVG H1 (CHoCH/BOS · OB→FVG 100% chưa lấp · biên ≤ 0.25 ATR14 · chặn OB đối nghịch RR ≥ 1:1.5)' : (state.shSetup === 'smc' ? 'SMC (H4→H1→M15 · BOS đóng thân · OB/Breaker · Wyckoff A–D · Liquidity/FVG · 3 kiểu Entry)' : (state.shSetup === 'smc_m15' ? 'SMC M15 (TV: Swing 25 · MSS 3 Close) · đóng khi xong BSL/SSL' : (state.shSetup === 'fib_ext' ? 'Fib Ext M15 + H1 + H4 (Pivot 5 · Chờ 0.705 / khớp 0.618–0.705 B→C · SL Fib 0.79 A→B · TP 0.85 / 1.272 / 1.886)' : 'H4/M15 · ATR H4 · H1 EMA14 + RSI 50')))));
     const _dailyPnlClosed = all
       .filter(x => (x.status === 'win' || x.status === 'loss') && utc7DayKey(x.time || 0) === _todayKey)
       .reduce((acc, x) => {
@@ -10491,7 +10402,7 @@
         <div class="tp-rate-box"><span>TP Mục tiêu (0.005)</span><b class="gold">$${BOT_TP_USD[state.shSym] || 10}</b><small>${symMeta(state.shSym).label}</small></div>
         <div class="tp-rate-box"><span>Đạt TP2 / TP3</span><b style="color:#0ea5e9">${tpr.p2}% / ${tpr.p3}%</b><small>${tpr.t2}/${tpr.t3}</small></div>
       </div>
-      <div style="font-size:9.3px;color:var(--text-3);margin-bottom:4px">Vào lệnh: <b>${state.shSetup === 'intraday' ? 'M15 / 1H' : ((state.shSetup === 'h1_div' || state.shSetup === 'fvg_h1') ? '1H' : (state.shSetup === 'fib_ext' ? 'H1 (OTE) + M15 (Limit biên C / OB open)' : 'M15'))}</b> · Biên độ SL/TP theo <b>${atrUseLbl}</b></div>
+      <div style="font-size:9.3px;color:var(--text-3);margin-bottom:4px">Vào lệnh: <b>${state.shSetup === 'intraday' ? 'M15 / 1H' : ((state.shSetup === 'h1_div' || state.shSetup === 'fvg_h1') ? '1H' : (state.shSetup === 'fib_ext' ? 'M15 / H1 / H4 (Limit 0.705 · khớp 0.618–0.705 B→C)' : 'M15'))}</b> · Biên độ SL/TP theo <b>${atrUseLbl}</b></div>
       <div style="display:flex;flex-wrap:wrap;gap:6px;margin:4px 0 5px;padding:5px 7px;border-radius:6px;background:var(--bg-2);border:1px solid var(--border);font-size:9.3px;line-height:1.35">
         <span><b>V8.1</b></span>
         <span>Setup WR: <b class="gold">${_v81.closedSetups > 0 ? _v81.setupWr + '% (' + _v81.setupWins + '/' + _v81.closedSetups + ')' : '—'}</b></span>
@@ -10500,7 +10411,7 @@
         <span>AvgR: <b class="${_v81.avgR >= 0 ? 'up' : 'down'}">${_v81.avgR >= 0 ? '+' : ''}${_v81.avgR}R</b> · DD: <b class="down">-${_v81.maxDrawdownR}R</b></span>
       </div>
       <div style="display:flex;flex-wrap:wrap;gap:6px;margin:0 0 5px;padding:4px 7px;border-radius:6px;background:var(--bg-2);border:1px dashed var(--border);font-size:9px;color:var(--text-2);line-height:1.35">
-        <span><b>Kiểm toán V11.3</b></span>
+        <span><b>Kiểm toán V11.4</b></span>
         <button type="button" id="btnExportAuditJson" style="margin-left:auto;font-size:8.8px;padding:1px 6px;border-radius:4px;border:1px solid var(--border);background:var(--bg-1);color:var(--text-1);cursor:pointer">Xuất JSON kiểm toán</button>
         <span>Gốc: <b>${_audit.totalRaw}</b> · Hợp lệ: <b class="up">${_audit.validCount}</b> · Trùng: <b>${_audit.duplicateCount}</b></span>
         <span>Lỗi TS: <b class="${(_audit.missingClosedAt + _audit.unexpectedClosedAt) > 0 ? 'down' : 'up'}">${_audit.missingClosedAt + _audit.unexpectedClosedAt}</b> · Cũ&gt;24h: <b>${_audit.staleCount}</b></span>
@@ -11938,7 +11849,6 @@
         <div style="display:flex;flex-wrap:wrap;gap:4px">
           <button type="button" class="btn-sec" data-bmh="intraday" style="height:22px;font-size:9.5px;padding:0 7px">Intraday</button>
           <button type="button" class="btn-sec" data-bmh="h1_div" style="height:22px;font-size:9.5px;padding:0 7px">1H PK kép</button>
-          <button type="button" class="btn-sec" data-bmh="fvg_h1" style="height:22px;font-size:9.5px;padding:0 7px">FVG H1</button>
           <button type="button" class="btn-sec" data-bmh="smc" style="height:22px;font-size:9.5px;padding:0 7px">SMC</button>
           <button type="button" class="btn-sec" data-bmh="fib_ext" style="height:22px;font-size:9.5px;padding:0 7px">Fibonacci</button>
         </div>
@@ -12566,7 +12476,7 @@
   $$('.rev-flt-btn').forEach(b => b.addEventListener('click', () => { state.revFilter = b.dataset.revflt; renderReversalListCard(); }));
   (() => {
     const firstPtBtn = document.querySelector('.pt-all-setup-btn');
-    if (firstPtBtn && firstPtBtn.parentElement && !firstPtBtn.parentElement.querySelector('[data-ptsetup="fvg_h1"]')) {
+    if (false) { // V11.4: removed FVG H1 button
       const fvgPtBtn = document.createElement('button');
       fvgPtBtn.type = 'button';
       fvgPtBtn.className = 'pt-all-setup-btn';
@@ -12608,7 +12518,7 @@
     state.sym = 'PAXGUSDT'; state.shSym = 'PAXGUSDT';
     if (state.shSetup === 'smc_m15') state.shSetup = 'intraday';
     if (state.ptAllSetup === 'smc_m15') state.ptAllSetup = 'intraday';
-    if (firstShBtn && firstShBtn.parentElement && !firstShBtn.parentElement.querySelector('[data-shsetup="fvg_h1"]')) {
+    if (false) { // V11.4: removed FVG H1 button
       const fvgBtn = document.createElement('button');
       fvgBtn.type = 'button';
       fvgBtn.className = 'sh-setup-btn';
@@ -13177,13 +13087,17 @@
       const label = meta.label;
       const contract = meta.contract || 1;
       const qty = BOT_FIXED_LOT * contract;
-      // V10.5: Tổng hợp ĐẦY ĐỦ tất cả phương pháp (Intraday + H4/M15 + 1H PK + FVG H1 + SMC + Fib Ext), khử trùng triệt để
+      // V10.5: Tổng hợp ĐẦY ĐỦ tất cả phương pháp (Intraday + H4/M15 + 1H PK + SMC + Fib Ext), khử trùng triệt để
       const _rawPool = [
         ...(buildIntradaySignalsForSym(sym, 150) || []),
         ...(typeof buildFvgH1SignalsForSym === 'function' ? buildFvgH1SignalsForSym(sym, 100) : []),
         ...(typeof buildSmcSignalsForSym === 'function' ? buildSmcSignalsForSym(sym, 100) : []),
         ...(typeof buildFibExtSignalsForSym === 'function' ? buildFibExtSignalsForSym(sym, 100) : []),
         ...(typeof buildFibExtM15SignalsForSym === 'function' ? buildFibExtM15SignalsForSym(sym, 100) : []),
+        ...(typeof buildFibExtH1NewSignalsForSym === 'function' ? buildFibExtH1NewSignalsForSym(sym, 100) : []),
+        ...(typeof buildFibExtH4NewSignalsForSym === 'function' ? buildFibExtH4NewSignalsForSym(sym, 100) : []),
+      ...(typeof buildFibExtH1NewSignalsForSym === 'function' ? buildFibExtH1NewSignalsForSym(sym, 100) : []),
+      ...(typeof buildFibExtH4NewSignalsForSym === 'function' ? buildFibExtH4NewSignalsForSym(sym, 100) : []),
         ...(typeof buildH1DivSignalsForSym === 'function' ? buildH1DivSignalsForSym(sym, 100) : [])
       ].filter(x => x && x.status !== 'expired' && isSignalPriceSane(x));
       const _seenTg = new Set();
