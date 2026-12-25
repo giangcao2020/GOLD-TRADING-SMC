@@ -10712,6 +10712,74 @@
     return [..._extraOpen, ..._top];
   }
 
+
+  // V12.6: Ba bang theo doi Fib Extension doc lap, dong bo truc tiep tu bo tao lenh M15/H1/H4.
+  function renderFibExtWatchBoxes() {
+    const defs = [
+      { id: 'fibExtWatchM15', tf: '15m', label: 'M15', build: buildFibExtM15SignalsForSym },
+      { id: 'fibExtWatchH1', tf: '1h', label: 'H1', build: buildFibExtH1NewSignalsForSym },
+      { id: 'fibExtWatchH4', tf: '4h', label: 'H4', build: buildFibExtH4NewSignalsForSym }
+    ];
+    const sym = state.shSym || 'PAXGUSDT';
+    const mode = state.shTimeFilter || 'day';
+    const today = utc7DayKey(Date.now());
+    const week = utcWeekKey(Date.now());
+    const rank = st => st === 'pending' ? 0 : (st === 'open' ? 1 : 2);
+    for (const d of defs) {
+      const box = $('#' + d.id);
+      if (!box) continue;
+      let allRows = [];
+      try { allRows = (d.build(sym, 100) || []).filter(s => s && isSignalPriceSane(s)); } catch (e) { allRows = []; }
+      const wins = allRows.filter(s => s.status === 'win').length;
+      const losses = allRows.filter(s => s.status === 'loss').length;
+      const open = allRows.filter(s => s.status === 'open').length;
+      const pending = allRows.filter(s => s.status === 'pending').length;
+      let rows = allRows.filter(s => {
+        if (mode === 'day') return utc7DayKey(s.time || 0) === today || s.status === 'open';
+        if (mode === 'week') return utcWeekKey(s.time || 0) === week;
+        return true;
+      }).filter(s => {
+        const f = state.shFilter || 'all';
+        if (f === 'all') return true;
+        if (f === 'expired') return s.status === 'expired' || s.status === 'cancelled';
+        return s.status === f;
+      }).sort((a,b) => rank(a.status)-rank(b.status) || (b.time||0)-(a.time||0)).slice(0, 12);
+      const title = `<div class="fibext-watch-title">FIB EXT ${d.label} · ${symMeta(sym).label}</div>`;
+      const summary = `<div class="fibext-watch-summary"><span>Tổng ${allRows.length}</span><span>Chờ ${pending}</span><span>Mở ${open}</span><span class="up">WIN ${wins}</span><span class="down">LOSS ${losses}</span></div>`;
+      const body = rows.length ? rows.map(s => {
+        const statusText = s.status === 'pending' ? 'CHỜ KHỚP' : s.status === 'open' ? 'ĐANG MỞ' : s.status === 'win' ? 'WIN' : s.status === 'loss' ? 'LOSS' : s.status === 'expired' || s.status === 'cancelled' ? 'ĐÃ HUỶ/HẾT HẠN' : String(s.status || '—').toUpperCase();
+        const side = s.side === 'long' ? 'BUY' : 'SELL';
+        const trigger = s.entryTrigger || s.closeReason || 'Rejection Fib 0.618–0.786';
+        return `<div class="fibext-watch-item">
+          <div class="fibext-watch-top"><b class="${s.side === 'long' ? 'up' : 'down'}">${side} · ${statusText}</b><span>${fmtTimeUtc7(s.time || 0)}</span></div>
+          <div style="color:var(--text-2);margin-top:3px">${trigger}</div>
+          <div class="fibext-watch-levels">
+            <span><small>ENTRY</small><b>${fmtP(s.entry,s.sym)}</b></span>
+            <span><small>SL</small><b class="down">${fmtP(s.sl,s.sym)}</b></span>
+            <span><small>TP1</small><b class="up">${fmtP(s.tp1,s.sym)}</b></span>
+            <span><small>TP2</small><b class="up">${fmtP(s.tp2,s.sym)}</b></span>
+          </div>
+          <div style="display:flex;justify-content:flex-end;margin-top:5px"><button class="fibext-watch-open" data-fibwatch="${d.tf}|${s.id || ''}|${s.time || 0}">Mở khung ${d.label}</button></div>
+        </div>`;
+      }).join('') : `<div style="font-size:10px;color:var(--text-3);padding:7px 0">Không có lệnh ${d.label} theo bộ lọc thời gian/trạng thái.</div>`;
+      box.innerHTML = title + summary + `<div class="fibext-watch-body">${body}</div>`;
+    }
+    $$('.fibext-watch-open').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        const [tf, id, time] = btn.dataset.fibwatch.split('|');
+        state.sym = state.shSym || 'PAXGUSDT';
+        state.tf = tf;
+        await loadAllForCurrent();
+        const build = tf === '15m' ? buildFibExtM15SignalsForSym : (tf === '1h' ? buildFibExtH1NewSignalsForSym : buildFibExtH4NewSignalsForSym);
+        const sig = (build(state.sym, 100) || []).find(x => (id && x.id === id) || String(x.time || 0) === time);
+        if (sig) applySignalToChart(sig);
+        renderChart();
+        $$('.mnav-btn').forEach(b => b.classList.toggle('active', b.dataset.mtab === 'chart'));
+        $('#app').classList.remove('m-tab-panel');
+      });
+    });
+  }
+
   function renderSignalHistoryCard() {
     const listBox = $('#shList');
     const sumBox = $('#shSummary');
@@ -10719,6 +10787,7 @@
     if (!listBox || !sumBox || !badge) return;
 
     updateLiveSignalHistoryOutcomes();
+    renderFibExtWatchBoxes();
     // Compute Winrate individually for each symbol tab
     $$('.sh-setup-btn').forEach(b => b.classList.toggle('active', b.dataset.shsetup === state.shSetup));
     if (state.shSetup === 'fvg_h1') state.shSetup = 'intraday';
