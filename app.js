@@ -113,7 +113,7 @@
     sigHistory: storage.get('t49_sig_hist_v48', []),
     shFilter: 'all',
     shTimeFilter: 'day',
-    smcMinFitFilter: 60,
+    smcMinFitFilter: 0,
     revFilter: 'all',
     sigTf: null,
     ptAllSetup: 'intraday',
@@ -8397,15 +8397,16 @@
   // Trọng tâm: đồng thuận H4->H1->M15, BOS thân nến rõ ràng, OB/Breaker, Imbalance FVG,
   // Thanh khoản/Wyckoff A-D, LOẠI BỎ lệnh quá ngắn / SL quá sát Entry, cân đối R:R.
   const _SMC_PDF_CFG = {
-    minFitScore: 60,            // Chỉ nhận lệnh có độ phù hợp hệ thống >= 60%
-    minRr1: 1.5,                // R:R tối thiểu tại TP1
-    minSlAtrMult: 0.90,         // SL tối thiểu >= 0.90 × ATR(14) M15
-    maxSlAtrMult: 3.80,         // SL tối đa <= 3.80 × ATR(14) M15
+    blockFilters: false,        // V194: BỎ bộ lọc chặn để hiển thị đầy đủ mọi kèo SMC (chỉ chấm điểm & gắn nhãn)
+    minFitScore: 0,             // Không chặn theo điểm phù hợp mặc định
+    minRr1: 1.5,                // Ngưỡng tham chiếu R:R TP1
+    minSlAtrMult: 0.90,         // Ngưỡng tham chiếu gắn nhãn SL sát
+    maxSlAtrMult: 3.80,         // Ngưỡng tham chiếu gắn nhãn SL rộng
     minSlPrice: {
-      PAXGUSDT: 4.0,            // XAU/USD tối thiểu $4.00 (chống quét râu / scalp quá ngắn)
-      BTCUSDT: 180.0            // BTC/USDT tối thiểu $180
+      PAXGUSDT: 4.0,            // Tham chiếu XAU/USD $4.00
+      BTCUSDT: 180.0            // Tham chiếu BTC/USDT $180
     },
-    maxObAtrMult: 2.80,
+    maxObAtrMult: 4.50,
     minClearBosBodyRatio: 0.58, // Clear BOS (PDF tr. 20, 81): thân nến lớn
     maxClearBosWickRatio: 0.25  // Clear BOS (PDF tr. 81): ít/không đuôi nến phá vỡ
   };
@@ -8707,7 +8708,7 @@
       const targetBias = isLong ? 'bull' : 'bear';
       const strictAligned = (h4B === targetBias && h1B === targetBias);
       const structInStruct = (h4B === targetBias && ev.type === 'choch');
-      if (!strictAligned && !structInStruct) continue;
+      // V194: KHÔNG chặn khi chưa đồng thuận H4/H1 — vẫn xuất lệnh để đối chiếu & chấm điểm
 
       const atr = Math.max(0.1, atrM15[bosIdx] || 1);
 
@@ -8824,8 +8825,12 @@
           fillIdx = consIdx;
           confirmIdx = consIdx;
         } else if (hitMid) {
-          fStats.filteredRisk50++;
-          continue;
+          entryType = 'risk';
+          entryTypeLbl = 'Rủi ro 50%';
+          entry = midOb;
+          fillIdx = touchIdx;
+          confirmIdx = touchIdx;
+          fStats.filteredRisk50++; // Đếm số kèo Rủi ro 50% (KHÔNG chặn)
         } else {
           entryType = 'standard';
           entryTypeLbl = 'Thông thường';
@@ -8837,10 +8842,8 @@
         if (m15.length - 1 - bosIdx > 24) continue;
       }
 
-      if (oppChochAfterBos && (fillIdx < 0 || oppChochAfterBos.i <= fillIdx)) {
-        fStats.filteredOppChoch++;
-        continue;
-      }
+      const hasOppChochFlag = !!(oppChochAfterBos && (fillIdx < 0 || oppChochAfterBos.i <= fillIdx));
+      if (hasOppChochFlag) fStats.filteredOppChoch++;
 
       // Step 5: SL cấu trúc an toàn (PDF pp. 35, 54, 75) + Lọc chống SL quá sát / lệnh quá ngắn
       const buf = atr * 0.25;
@@ -8848,27 +8851,18 @@
       const minRisk = Math.max(absMinSl, atr * _SMC_PDF_CFG.minSlAtrMult);
       const maxRisk = Math.max(minRisk * 1.4, atr * _SMC_PDF_CFG.maxSlAtrMult);
 
-      let structBase = isLong ? obBot : obTop;
-      if (Number.isFinite(ev.protectPrice)) {
-        const candSl = isLong ? Math.min(obBot, ev.protectPrice) : Math.max(obTop, ev.protectPrice);
-        const candRisk = Math.abs(entry - (isLong ? candSl - buf : candSl + buf));
-        if (candRisk <= maxRisk) structBase = candSl;
-      }
-
+      // V194: SL đặt gọn ngay ngoài biên OB + đệm nhỏ 0.25 ATR (không kéo quá xa tới protectPrice)
+      // Không chặn lệnh dù SL sát hay rộng — chỉ đếm và gắn nhãn cảnh báo
+      const structBase = isLong ? obBot : obTop;
       const sl = isLong
         ? +(structBase - buf).toFixed(dec)
         : +(structBase + buf).toFixed(dec);
-      const risk = Math.abs(entry - sl);
+      const risk = Math.max(0.01, Math.abs(entry - sl));
       const slAtrMult = risk / atr;
-
-      if (risk < minRisk) {
-        fStats.filteredTightSl++;
-        continue;
-      }
-      if (risk > maxRisk) {
-        fStats.filteredWideSl++;
-        continue;
-      }
+      const isTightSl = risk < minRisk;
+      const isWideSl = risk > maxRisk;
+      if (isTightSl) fStats.filteredTightSl++;
+      if (isWideSl) fStats.filteredWideSl++;
 
       // Balanced Profit / Risk ladder (không kéo TP quá xa viển vông, không lấy TP quá ngắn)
       const rr1T = entryType === 'conservative' ? 1.8 : 1.5;
@@ -8890,10 +8884,8 @@
         slAtrMult,
         rr1T
       });
-      if (fit.score < _SMC_PDF_CFG.minFitScore) {
-        fStats.filteredLowFit++;
-        continue;
-      }
+      const isLowFit = fit.score < 60;
+      if (isLowFit) fStats.filteredLowFit++;
 
       // Step 7: Mô phỏng kết quả tương lai với kiểm tra AMBIGUOUS_BAR
       let status = fillIdx >= 0 ? 'open' : 'pending';
@@ -8931,14 +8923,16 @@
       }
 
       const barTime = m15[confirmIdx] ? m15[confirmIdx].t : ev.t;
-      const grade = fit.score >= 85 ? 'A+' : (fit.score >= 75 ? 'A' : 'B');
+      const grade = fit.score >= 85 ? 'A+' : (fit.score >= 75 ? 'A' : (fit.score >= 60 ? 'B' : 'C'));
       const confTags = [
         obType,
         isClearBos ? 'ClearBOS✓' : 'BOS',
         liq.wyckoff,
         fvg ? 'FVG✓' : '',
         liq.swept ? 'Sweep✓' : (liq.hasEq ? 'EQL/EQH' : ''),
-        strictAligned ? 'H4+H1✓' : 'H4✓'
+        strictAligned ? 'H4+H1✓' : (h4B === targetBias ? 'H4✓' : 'NgượcHTF⚠'),
+        hasOppChochFlag ? 'CHoCHngược⚠' : '',
+        isTightSl ? 'SLsát⚠' : (isWideSl ? 'SLrộng⚠' : '')
       ].filter(Boolean).join(' · ');
 
       const priceDelta = closePrice != null
@@ -8994,6 +8988,7 @@
         plannedEntry: +entry.toFixed(dec),
         actualSimulatedFill: fillIdx >= 0 ? +entry.toFixed(dec) : null,
         initialSL: sl,
+        sl_source: 'SMC_OB_0.25ATR',
         realizedR: status === 'win' ? rr1T : (status === 'loss' ? -1 : null),
         waveId: `wave_${sym}_${ev.dir}_${ev.t}`,
         decisionTrace: buildV10DecisionTrace({
@@ -9039,7 +9034,7 @@
     const alnTxt = ctx.aligned ? 'ĐỒNG THUẬN H4+H1 ✓' : 'CHƯA ĐỒNG THUẬN';
     const alnBg = ctx.aligned ? '#dcfce7' : '#f1f5f9';
     const alnCol = ctx.aligned ? '#166534' : '#475569';
-    const minFit = Number(state.smcMinFitFilter || 60);
+    const minFit = state.smcMinFitFilter != null ? Number(state.smcMinFitFilter) : 0;
     const sigs = buildSmcSignalsForSym(sym, 100);
     const fs = (state._smcPdfFilterStats && state._smcPdfFilterStats[sym]) || {
       accepted: sigs.length, filteredTightSl: 0, filteredWideSl: 0, filteredRisk50: 0, filteredLowFit: 0, filteredOppChoch: 0,
@@ -9064,12 +9059,13 @@
       </div>
       <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;margin:4px 0">
         <span style="font-size:8.8px;color:var(--text-3)">Lọc độ phù hợp:</span>
-        ${pill(60, '≥60% Đạt chuẩn')}
-        ${pill(75, '≥75% Cao')}
-        ${pill(85, '≥85% Rất cao')}
+        ${pill(0, 'Tất cả (0% - Không chặn)')}
+        ${pill(60, '≥60%')}
+        ${pill(75, '≥75%')}
+        ${pill(85, '≥85%')}
       </div>
       <div style="color:var(--text-3);font-size:8.8px;margin-top:2px">
-        Đã chặn: <b class="down">${fs.filteredTightSl}</b> SL quá sát (&lt;${slLbl} / 0.9 ATR) · <b>${fs.filteredWideSl}</b> SL quá rộng · <b>${fs.filteredRisk50}</b> Rủi ro 50% · <b>${fs.filteredLowFit}</b> Phù hợp &lt;60% · <b>${fs.filteredOppChoch}</b> CHoCH ngược
+        Chế độ <b>KHÔNG CHẶN</b> (chỉ gắn nhãn): <b class="down">${fs.filteredTightSl}</b> SL sát (&lt;${slLbl}/0.9 ATR) · <b>${fs.filteredWideSl}</b> SL rộng · <b>${fs.filteredRisk50}</b> Rủi ro 50% · <b>${fs.filteredLowFit}</b> Phù hợp &lt;60% · <b>${fs.filteredOppChoch}</b> CHoCH ngược
       </div>
       <div style="margin-top:4px;padding-top:3px;border-top:1px dashed var(--border);font-size:8.8px;display:flex;gap:8px;flex-wrap:wrap;color:var(--text-2)">
         <span>V10 Feed: <b style="color:${fc}">${g.status}</b></span>
@@ -11260,7 +11256,7 @@
     badge.textContent = closed > 0 ? `${symMeta(state.shSym).label} ${wr}% WR` : '--% WR';
 
     const tpr = calcTpRates(all);
-    const atrUseLbl = state.shSetup === 'intraday' ? 'Intraday (Gom: H4/M15 + 1H PK kép + SMC)' : (state.shSetup === 'h1_div' ? '1H PK kép RSI+MACD · Fib ≥ 0.5' : (state.shSetup === 'fvg_h1' ? 'FVG H1 (CHoCH/BOS · OB→FVG 100% chưa lấp · biên ≤ 0.25 ATR14 · chặn OB đối nghịch RR ≥ 1:1.5)' : (state.shSetup === 'smc' ? 'SMC chuẩn PDF (H4→H1→M15 · Clear BOS · OB/Breaker · Wyckoff A–D · SL ≥ 0.9 ATR · Lọc phù hợp ≥60%)' : (state.shSetup === 'smc_m15' ? 'SMC M15 (TV: Swing 25 · MSS 3 Close) · đóng khi xong BSL/SSL' : (state.shSetup === 'fib_ext' ? 'Fib Ext M15 + H1 + H4 (Pivot 5 · Chờ nến rejection đóng trong vùng 0.618–0.786 · SL Fib 0.79 A→B · TP 0.85 / 1.272 / 1.886)' : 'H4/M15 · ATR H4 · H1 EMA14 + RSI 50')))));
+    const atrUseLbl = state.shSetup === 'intraday' ? 'Intraday (Gom: H4/M15 + 1H PK kép + SMC)' : (state.shSetup === 'h1_div' ? '1H PK kép RSI+MACD · Fib ≥ 0.5' : (state.shSetup === 'fvg_h1' ? 'FVG H1 (CHoCH/BOS · OB→FVG 100% chưa lấp · biên ≤ 0.25 ATR14 · chặn OB đối nghịch RR ≥ 1:1.5)' : (state.shSetup === 'smc' ? 'SMC chuẩn PDF — KHÔNG CHẶN (hiển thị toàn bộ: Thông thường · Rủi ro 50% · Thận trọng · chấm điểm 0–100%)' : (state.shSetup === 'smc_m15' ? 'SMC M15 (TV: Swing 25 · MSS 3 Close) · đóng khi xong BSL/SSL' : (state.shSetup === 'fib_ext' ? 'Fib Ext M15 + H1 + H4 (Pivot 5 · Chờ nến rejection đóng trong vùng 0.618–0.786 · SL Fib 0.79 A→B · TP 0.85 / 1.272 / 1.886)' : 'H4/M15 · ATR H4 · H1 EMA14 + RSI 50')))));
     const _dailyPnlClosed = all
       .filter(x => (x.status === 'win' || x.status === 'loss') && utc7DayKey(x.time || 0) === _todayKey)
       .reduce((acc, x) => {
@@ -11366,7 +11362,7 @@
     const _grdRank = (g) => g === 'A+' ? 3 : (g === 'A' ? 2 : (g === 'B' ? 1 : 0));
     const flt = all
       .filter(x => state.shFilter === 'all' ? true : x.status === state.shFilter)
-      .filter(x => (state.shSetup === 'smc' && x.smcFitScore != null) ? x.smcFitScore >= Number(state.smcMinFitFilter || 60) : true)
+      .filter(x => (state.shSetup === 'smc' && x.smcFitScore != null) ? x.smcFitScore >= Number(state.smcMinFitFilter ?? 0) : true)
       .slice()
       .sort((a, b) => {
         const ra = _ordRank(a.status), rb = _ordRank(b.status);
