@@ -551,20 +551,22 @@
     if (dow === 0 && hr < 22) return true;
     return false;
   }
-  // V12.4: Bỏ qua nến cuối tuần, ngày lễ không giao dịch (25/12, 01/01 UTC) và nến chết/phẳng không có thanh khoản
+  // V12.5: Bỏ qua nến cuối tuần, ngày lễ không giao dịch (25/12, 01/01 cả UTC & UTC+7) và nến chết/phẳng thanh khoản thấp
   function isXauHolidayOrFlatBar(b) {
     if (!b || !Number.isFinite(b.t)) return true;
     if (isXauWeekendTs(b.t)) return true;
-    const d = new Date(b.t);
-    const mo = d.getUTCMonth() + 1;
-    const dy = d.getUTCDate();
-    if ((mo === 12 && dy === 25) || (mo === 1 && dy === 1)) return true;
+    const dUtc = new Date(b.t);
+    const moU = dUtc.getUTCMonth() + 1, dyU = dUtc.getUTCDate();
+    if ((moU === 12 && dyU === 25) || (moU === 1 && dyU === 1)) return true;
+    const dVn = new Date(b.t + 7 * 3600000);
+    const moV = dVn.getUTCMonth() + 1, dyV = dVn.getUTCDate();
+    if ((moV === 12 && dyV === 25) || (moV === 1 && dyV === 1)) return true;
     const h = Number(b.h), l = Number(b.l), o = Number(b.o), c = Number(b.c);
     if (!Number.isFinite(h) || !Number.isFinite(l) || !Number.isFinite(o) || !Number.isFinite(c) || c <= 0) return true;
     const rng = h - l;
     const body = Math.abs(c - o);
     if (rng <= 0.00001) return true;
-    if (rng <= c * 0.00022 && body <= c * 0.00009) return true;
+    if (rng <= c * 0.00035 && body <= c * 0.00015) return true;
     return false;
   }
 
@@ -836,6 +838,9 @@
       if (b.v != null && (!Number.isFinite(b.v) || b.v < 0)) {
         invalidCount++; continue;
       }
+      if (typeof isXauHolidayOrFlatBar === 'function' && isXauHolidayOrFlatBar(b)) {
+        continue;
+      }
       if (byTs.has(b.t)) duplicateCount++;
       byTs.set(b.t, b);
     }
@@ -1092,7 +1097,8 @@
     if (sym === 'PAXGUSDT') {
       const provTag = 'twelvedata';
       const provLbl = 'Twelve Data XAU/USD';
-      const extArr = await fetchTwelveDataXau(tf, limit);
+      const rawExtArr = await fetchTwelveDataXau(tf, limit);
+      const extArr = stripWeekendBarsForXau('PAXGUSDT', rawExtArr || []);
       if (extArr && extArr.length >= 30) {
         state.candles[k] = extArr;
         state.rawCandles[k] = extArr.map(b => ({ ...b }));
