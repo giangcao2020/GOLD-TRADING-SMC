@@ -9900,7 +9900,7 @@
           status = 'loss'; closePrice = sl; closeTime = b.t; closeReason = 'AMBIGUOUS_BAR (ưu tiên SL)'; break;
         }
         if (!hitTp1 && hitSlBar) {
-          status = 'loss'; closePrice = sl; closeTime = b.t; closeReason = 'Chạm SL (Fib Ret 0.79)'; break;
+          status = 'loss'; closePrice = sl; closeTime = b.t; closeReason = 'Chạm SL (sau A)'; break;
         }
         // V11.6 Audit: nếu giá chạm SL SAU khi đã đạt TP1 thì DỪNG ngay, không cộng tiếp TP2/TP3 phía sau
         if (hitTp1 && hitSlBar) {
@@ -9925,19 +9925,20 @@
     const makeOrderFromWave = (A, B, C, isLong, pattern, extTypeTxt, confIdx) => {
       const leg = Math.abs(B.price - A.price);
       if (leg <= 0) return null;
-      // V11.6 Audit: Bỏ sóng hồi quá sâu (điểm C >= 0.78 sóng A->B) vì SL nằm sát C
-      const retC = Math.abs(B.price - C.price) / leg;
-      if (retC >= 0.78) return null;
-
-      const aVal = atrArr[C.idx] || (C.price * 0.002);
-      const buf = Math.max(aVal * 0.25, C.price * 0.0004);
-      const ote = calcOteBC(B, C);
-      const entry = +ote.z705.toFixed(dec);
-      const tp1 = +(isLong ? (C.price + leg * 0.85) : (C.price - leg * 0.85)).toFixed(dec);
-      const tp2 = +(isLong ? (C.price + leg * 1.272) : (C.price - leg * 1.272)).toFixed(dec);
-      const tp3 = +(isLong ? (C.price + leg * 1.886) : (C.price - leg * 1.886)).toFixed(dec);
-      const fib79 = B.price + (A.price - B.price) * 0.79;
-      const sl = +(isLong ? Math.min(fib79, C.price - buf, entry - buf) : Math.max(fib79, C.price + buf, entry + buf)).toFixed(dec);
+      // V11.7: Logic vào lệnh mới cho Fibonacci:
+      // - Sóng tăng (BUY): kéo retracement từ A (LL) lên B (HH), vào lệnh tại 0.705, SL đặt sau A
+      // - Sóng giảm (SELL): khi có HH -> HL -> LH -> LL, kẻ từ B (LL) về A (HH), vào lệnh tại 0.705, SL đặt sau A
+      const refIdx = B.idx ?? C.idx;
+      const aVal = atrArr[refIdx] || (B.price * 0.002);
+      const buf = Math.max(aVal * 0.25, A.price * 0.0004);
+      const z618 = B.price + (A.price - B.price) * 0.618;
+      const z705 = B.price + (A.price - B.price) * 0.705;
+      const ote = { z618, z705, lo: Math.min(z618, z705), hi: Math.max(z618, z705) };
+      const entry = +z705.toFixed(dec);
+      const sl = +(isLong ? (A.price - buf) : (A.price + buf)).toFixed(dec);
+      const tp1 = +(isLong ? (entry + leg * 0.85) : (entry - leg * 0.85)).toFixed(dec);
+      const tp2 = +(isLong ? (entry + leg * 1.272) : (entry - leg * 1.272)).toFixed(dec);
+      const tp3 = +(isLong ? (entry + leg * 1.886) : (entry - leg * 1.886)).toFixed(dec);
       const slDist = Math.abs(entry - sl);
       const tp1Dist = Math.abs(tp1 - entry);
       if (slDist <= 0 || tp1Dist <= 0) return null;
@@ -9983,10 +9984,35 @@
       return { entry, sl, tp1, tp2, tp3, slDist, tp1Dist, ote, filledIdx, filledThenSlSameBar, cancelReason, isExpired, suggestedLotScale, extTypeTxt, pattern, isLong, A, B, C, confIdx };
     };
 
-    for (let cPos = 2; cPos < confirmedPivs.length; cPos++) {
-      const pick = _pickSmc3PointAt(confirmedPivs, cPos, false);
-      if (!pick) continue;
-      const { side, pattern, A, B, C } = pick;
+    for (let cPos = 1; cPos < confirmedPivs.length; cPos++) {
+      let side = null, pattern = '', A = null, B = null, C = null;
+      const pCur = confirmedPivs[cPos];
+      // Sóng tăng (BUY): A = LL, B = HH -> kẻ từ A (LL) lên B (HH), Entry 0.705, SL sau A
+      if (pCur.tag === 'HH' && cPos >= 1) {
+        let aLL = null;
+        for (let q = cPos - 1; q >= Math.max(0, cPos - 4); q--) {
+          if (confirmedPivs[q].tag === 'LL' && confirmedPivs[q].price < pCur.price) { aLL = confirmedPivs[q]; break; }
+        }
+        if (aLL) {
+          side = 'long'; A = aLL; B = pCur; C = pCur;
+          pattern = 'LL–HH';
+        }
+      }
+      // Sóng giảm (SELL): khi giá tạo HH -> HL -> LH -> LL, đo từ HH (A) đến LL đầu tiên sau LH (B), kẻ từ LL về HH
+      if (!A && pCur.tag === 'LL' && cPos >= 3) {
+        let lhIdx = -1, hlIdx = -1, hhIdx = -1;
+        for (let q = cPos - 1; q >= Math.max(0, cPos - 6); q--) {
+          if (lhIdx < 0 && confirmedPivs[q].tag === 'LH') { lhIdx = q; continue; }
+          if (lhIdx >= 0 && hlIdx < 0 && confirmedPivs[q].tag === 'HL') { hlIdx = q; continue; }
+          if (hlIdx >= 0 && confirmedPivs[q].tag === 'HH') { hhIdx = q; break; }
+        }
+        if (hhIdx >= 0 && confirmedPivs[hhIdx].price > pCur.price) {
+          side = 'short'; A = confirmedPivs[hhIdx]; B = pCur; C = pCur;
+          pattern = 'HH–HL–LH–LL';
+        }
+      }
+      if (!A || !B || !C) continue;
+      const pick = { side, pattern, A, B, C, extType: side === 'long' ? `BUY · Fib 0.705 (${pattern})` : `SELL · Fib 0.705 (${pattern})` };
       const cConf = C.idx + swingLen;
       if (cConf >= arr.length) continue;
       if (holdUntilIdx >= 0 && lockSl != null) {
@@ -9999,7 +10025,7 @@
       if (usedCTs.has(C.t)) continue;
       if (tfKey === '15m' && typeof isDeadHourUtc7 === 'function' && isDeadHourUtc7(C.t)) continue;
 
-      const isLong = (C.kind === 'L' || C.tag === 'HL' || C.tag === 'LL') ? true : (C.kind === 'H' || C.tag === 'LH' || C.tag === 'HH') ? false : (side === 'long');
+      const isLong = (side === 'long');
       const aVal = atrArr[C.idx] || (C.price * 0.002);
       if (Math.abs(B.price - A.price) < aVal * 0.8) continue;
 
@@ -10029,7 +10055,7 @@
       const baseScore = Math.min(96, Math.round(74 + (rr >= 1.5 ? 12 : (rr >= 1.2 ? 7 : 3)) + (tfKey === '4h' ? 8 : (tfKey === '1h' ? 5 : 2))));
       const grade = baseScore >= 88 ? 'A+' : (baseScore >= 80 ? 'A' : 'B');
       const wideSlNote = m.slDist > 60 ? ` · SL rộng (${m.slDist.toFixed(1)} giá, giảm vol x${m.suggestedLotScale})` : '';
-      const trigTxt = `${extTypeTxt} · Limit 0.705 (B→C) · SL: Fib Ret 0.79 (A→B)${wideSlNote}`;
+      const trigTxt = `${extTypeTxt} · Limit 0.705 (A↔B) · SL sau A (HH/LL)${wideSlNote}`;
 
       if (m.filledIdx < 0) {
         if (m.isExpired) continue;
@@ -10095,7 +10121,7 @@
           if (dm && !dm.cancelReason && !dm.isExpired) {
             const rr = +(dm.tp1Dist / Math.max(1e-6, dm.slDist)).toFixed(2);
             const wideSlNote = dm.slDist > 60 ? ` · SL rộng (${dm.slDist.toFixed(1)} giá, giảm vol x${dm.suggestedLotScale})` : '';
-            const trigTxt = `${dm.extTypeTxt} · Limit 0.705 (B→C) · SL: Fib Ret 0.79 (A→B)${wideSlNote}`;
+            const trigTxt = `${dm.extTypeTxt} · Limit 0.705 (A↔B) · SL sau A (HH/LL)${wideSlNote}`;
             if (dm.filledIdx >= 0) {
               const dev = evalOutcomeFromFill(dLong, dm.entry, dm.sl, dm.tp1, dm.tp2, dm.tp3, dm.filledIdx, dm.filledThenSlSameBar);
               out.push({
