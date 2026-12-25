@@ -714,9 +714,12 @@ function isXauHolidayOrFlatBarTw(b) {
   const dow = d.getUTCDay(), hr = d.getUTCHours(), mo = d.getUTCMonth() + 1, dy = d.getUTCDate();
   if (dow === 6 || (dow === 0 && hr < 22) || (dow === 5 && hr >= 22)) return true;
   if ((mo === 12 && dy === 25) || (mo === 1 && dy === 1)) return true;
+  const dVn = new Date(b.t + 7 * 3600000);
+  const moV = dVn.getUTCMonth() + 1, dyV = dVn.getUTCDate();
+  if ((moV === 12 && dyV === 25) || (moV === 1 && dyV === 1)) return true;
   const rng = Number(b.h) - Number(b.l), body = Math.abs(Number(b.c) - Number(b.o)), c = Number(b.c);
   if (!Number.isFinite(rng) || c <= 0 || rng <= 0.00001) return true;
-  if (rng <= c * 0.00022 && body <= c * 0.00009) return true;
+  if (rng <= c * 0.00035 && body <= c * 0.00015) return true;
   return false;
 }
 function _detectPivotsTw(arr, len = 5, atrMult = 1.0) {
