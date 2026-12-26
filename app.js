@@ -5069,7 +5069,7 @@
   function getVisibleBounds(arr) {
     const n = arr.length;
     const count = Math.max(15, Math.min(n, state.viewCount));
-    const minFutureOff = -Math.round(count * 0.35);
+    const minFutureOff = -Math.round(count * 0.65);
     const clampedOff = Math.max(minFutureOff, Math.min(Math.max(0, n - 12), state.viewOffset));
     state.viewOffset = clampedOff;
     const endIdx = Math.max(12, Math.min(n, n - Math.max(0, clampedOff)));
@@ -5456,7 +5456,7 @@
           ctx.font = 'bold 9.5px sans-serif';
           ctx.textAlign = 'right';
           ctx.fillStyle = 'rgba(220,38,38,0.90)';
-          const _p0618 = typeof _evalCBrokeAProjection === 'function' ? _evalCBrokeAProjection(extSetup, tfArr, tfArr.length ? tfArr[tfArr.length - 1].c : NaN) : null;
+          const _p0618 = typeof _evalCBrokeAProjection === 'function' ? _evalCBrokeAProjection(extSetup, tfArr, tfArr.length ? tfArr[tfArr.length - 1].c : NaN, tfKey) : null;
           const _pNote = _p0618 ? ` · DP 0.618: ${fmtP(_p0618.proj0618)} (${_p0618.statusLbl})` : '';
           ctx.fillText(`${tfLabel}: ${_tag} (chờ sóng mới)${_pNote}`, PAD.left + layout.plotW - 8, PAD.top + (opts.waitYOffset || 18));
           if (_p0618 && Number.isFinite(_p0618.proj0618)) {
@@ -5475,7 +5475,15 @@
             ctx.fillText(`${tfLabel} DP 0.618 (${_p0618.newSide === 'short' ? '▼' : '▲'}): ${fmtP(_p0618.proj0618)}`, _xE - 6, Math.max(PAD.top + 12, _yP - 4));
             if (_p0618.newExt) {
               const _ne = _p0618.newExt;
-              const _xS2 = _xS;
+              const _iAnc = _ne.anchorT ? (() => { let bi = 0, bd = Infinity; for (let k = 0; k < arr.length; k++) { const d = Math.abs((arr[k].t || 0) - _ne.anchorT); if (d < bd) { bd = d; bi = k; } } return bi; })() : 0;
+              const _xS2 = _ne.anchorT ? xOf(Math.max(b.startIdx, _iAnc)) : _xS;
+              const _yAnc = yOf(_ne.anchorC);
+              ctx.fillStyle = '#0284c7';
+              ctx.beginPath(); ctx.arc(_xS2, _yAnc, 3.8, 0, Math.PI * 2); ctx.fill();
+              ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.1; ctx.stroke();
+              ctx.font = 'bold 8.5px monospace'; ctx.textAlign = 'center';
+              ctx.fillStyle = '#0284c7';
+              ctx.fillText(`Neo ${_ne.anchorLabel}`, _xS2, _yAnc - 7);
               const _lvls = [
                 { k: '0.85',  p: _ne.ext085,  col: 'rgba(14,165,233,0.72)', lw: 1.0 },
                 { k: '1.0',   p: _ne.ext1,    col: 'rgba(14,165,233,0.80)', lw: 1.1 },
@@ -5597,7 +5605,7 @@
         // V13.3: Đường dự phóng Retracement 0.618 khi C phá A trong chế độ soi sóng cũ
         if (extSetup.brokenType === 'c_broke_a') {
           const _gp = (typeof _evalCBrokeAProjection === 'function')
-            ? _evalCBrokeAProjection(extSetup, tfArr, tfArr.length ? tfArr[tfArr.length - 1].c : NaN)
+            ? _evalCBrokeAProjection(extSetup, tfArr, tfArr.length ? tfArr[tfArr.length - 1].c : NaN, tfKey)
             : extSetup.proj0618;
           if (_gp && Number.isFinite(_gp.proj0618)) {
             const yP = yOf(_gp.proj0618);
@@ -5619,14 +5627,21 @@
             ctx.fillText(pLbl, px, py);
             if (_gp.newExt) {
               const _ne = _gp.newExt;
-              const _xS2 = Math.min(xEndExt - 10, xC);
+              const _iAnc = _ne.anchorT ? nearestIdxByTime(_ne.anchorT) : iC;
+              const _xS2 = Math.min(xEndExt - 10, xOf(Math.max(b.startIdx, _iAnc)));
               const _yAnc = yOf(_ne.anchorC);
-              // Đường nối C -> điểm hồi mới (anchor C')
+              // Đường nối C -> vị trí Fib (anchor C') ngay trên cây nến Pivot hồi
               ctx.strokeStyle = pCol;
               ctx.lineWidth = 1.6;
               ctx.setLineDash([3, 3]);
-              ctx.beginPath(); ctx.moveTo(xC, yC); ctx.lineTo(Math.min(xEndExt - 40, xC + 32), _yAnc); ctx.stroke();
+              ctx.beginPath(); ctx.moveTo(xC, yC); ctx.lineTo(_xS2, _yAnc); ctx.stroke();
               ctx.setLineDash([]);
+              ctx.fillStyle = '#0284c7';
+              ctx.beginPath(); ctx.arc(_xS2, _yAnc, 4.2, 0, Math.PI * 2); ctx.fill();
+              ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.2; ctx.stroke();
+              ctx.font = 'bold 8.8px monospace'; ctx.textAlign = 'center';
+              ctx.fillStyle = '#0284c7';
+              ctx.fillText(`Neo ${_ne.anchorLabel}`, _xS2, _yAnc - 8);
               const _lvls = [
                 { k: '0.85',    p: _ne.ext085,  col: '#0ea5e9', lw: 1.1 },
                 { k: '1.0',     p: _ne.ext1,    col: '#0ea5e9', lw: 1.2 },
@@ -7058,9 +7073,10 @@
     return { label: ext.side === 'long' ? 'THIÊN TĂNG' : 'THIÊN GIẢM', cls: 'neutral', smcTag, detail: `Bias: ${bias}`, stateBias: bias, lastEv };
   }
 
-  // V13.3: Dự phóng Retracement 0.618 khi C phá qua A (chuẩn bị đảo chiều xu hướng mới)
-  // Dùng râu nến B/C để kéo Fib 0.618, dùng THÂN NẾN (close/body) để xác nhận phá C hoặc phá B.
-  function _evalCBrokeAProjection(ext, arr, curPrice) {
+  // V13.5: Dự phóng theo Pivot từng khung thời gian (KHÔNG quét nến liền kề).
+  // Dùng Pivot hồi xác nhận sau C để tính hồi max, tự quy về mốc Fib quan trọng đã chạm (VD: 53% -> 50%)
+  // và phóng Fib Ext hướng mới ngay từ đúng vị trí (candle, Fib level) đó — không chờ hồi 0.618.
+  function _evalCBrokeAProjection(ext, arr, curPrice, tfKey = '') {
     if (!ext || ext.brokenType !== 'c_broke_a' || !ext.B || !ext.C) return null;
     const origLong = ext.side === 'long'; // A(L)->B(H)->C(L phá A) => xu hướng mới là GIẢM (short)
     const newSide = origLong ? 'short' : 'long';
@@ -7069,11 +7085,8 @@
     const projLeg = Math.abs(bPrice - cPrice);
     if (!Number.isFinite(projLeg) || projLeg <= 0) return null;
 
-    // Retracement 0.618 trên chân B -> C (đo ngược từ C về phía B)
     const proj0618 = newSide === 'short' ? (cPrice + projLeg * 0.618) : (cPrice - projLeg * 0.618);
     const proj05   = newSide === 'short' ? (cPrice + projLeg * 0.500) : (cPrice - projLeg * 0.500);
-    // Vùng chạm 0.618 (chấp nhận từ 0.58 đến sát B để bao vùng Retracement 0.618)
-    const zoneTouch0618 = newSide === 'short' ? (cPrice + projLeg * 0.58) : (cPrice - projLeg * 0.58);
 
     const bBody = newSide === 'short'
       ? (Number.isFinite(ext.B.bodyHi) ? ext.B.bodyHi : bPrice)
@@ -7083,110 +7096,119 @@
       : (Number.isFinite(ext.C.bodyHi) ? ext.C.bodyHi : cPrice);
 
     const cT = Number(ext.C.t || ext.invalidatedAT || 0);
+    const usedTf = tfKey || ext.tf || state.tf;
+    const pLen = (typeof _getPivotLenForTf === 'function')
+      ? _getPivotLenForTf(usedTf, state.cfg?.swingLen || 5)
+      : (state.cfg?.swingLen || 5);
     const bars = Array.isArray(arr) ? arr : [];
-    const closedBars = bars.length > 1 ? bars.slice(0, -1) : bars;
+    const { pivs } = (typeof _getLockedSwingPivotsPdf === 'function' && bars.length >= 10)
+      ? _getLockedSwingPivotsPdf(bars, { maxBars: Number(ext.maxBars) || 0, pivotLen: pLen })
+      : { pivs: [] };
 
-    let hit0618 = false, hit0618T = 0;
-    let invB = false, invBT = 0;
-    let brokeC = false, brokeCT = 0;
-    let maxRetr = 0;
-    let maxRetrPrice = proj0618;
-    let maxRetrT = 0;
+    // 2 Pivot trước để tham chiếu trạng thái dự phóng
+    const prev2 = pivs.length >= 2 ? pivs.slice(-2) : pivs.slice();
+    const prev2Lbl = prev2.map(p => `${p.tag}(${fmtP(p.price)})`).join(' → ');
 
-    for (let k = 0; k < closedBars.length; k++) {
-      const bar = closedBars[k];
-      if (!bar || (cT && Number(bar.t || 0) <= cT)) continue;
-      const retr = newSide === 'short' ? (Number(bar.h) - cPrice) / projLeg : (cPrice - Number(bar.l)) / projLeg;
-      if (Number.isFinite(retr) && retr > maxRetr) {
-        maxRetr = retr;
-        maxRetrPrice = newSide === 'short' ? Number(bar.h) : Number(bar.l);
-        maxRetrT = Number(bar.t || 0);
-      }
+    // Tìm Pivot hồi ĐÃ XÁC NHẬN sau C (chỉ lấy Pivot đúng loại ngược chiều xung lực B->C)
+    const pullKind = newSide === 'short' ? 'H' : 'L';
+    const contKind = newSide === 'short' ? 'L' : 'H';
+    const postPivs = pivs.filter(p => Number(p.t || 0) > cT);
+    const pullPivs = postPivs.filter(p => p.kind === pullKind);
 
-      const barInvB = newSide === 'short' ? Number(bar.c) > bBody : Number(bar.c) < bBody;
-      if (barInvB && !invB) {
-        invB = true;
-        invBT = Number(bar.t || 0);
-        if (!hit0618) break;
-      }
-
-      const barTouch0618 = newSide === 'short' ? Number(bar.h) >= zoneTouch0618 : Number(bar.l) <= zoneTouch0618;
-      if (barTouch0618 && !hit0618) {
-        hit0618 = true;
-        hit0618T = Number(bar.t || 0);
-      }
-
-      const barBrokeC = newSide === 'short' ? Number(bar.c) < cBody : Number(bar.c) > cBody;
-      if (barBrokeC && !brokeC) {
-        brokeC = true;
-        brokeCT = Number(bar.t || 0);
+    let pullPiv = null;
+    for (const p of pullPivs) {
+      if (!pullPiv) { pullPiv = p; continue; }
+      if (newSide === 'short' ? p.price > pullPiv.price : p.price < pullPiv.price) {
+        pullPiv = p;
       }
     }
 
-    // Kiểm tra thêm giá live hiện tại
-    if (Number.isFinite(curPrice) && curPrice > 0) {
-      const liveRetr = newSide === 'short' ? (curPrice - cPrice) / projLeg : (cPrice - curPrice) / projLeg;
-      if (Number.isFinite(liveRetr) && liveRetr > maxRetr) maxRetr = liveRetr;
-      if (!hit0618 && (newSide === 'short' ? curPrice >= zoneTouch0618 : curPrice <= zoneTouch0618)) {
-        hit0618 = true;
-        hit0618T = Date.now();
+    const FIB_KEY_LVLS = [0.236, 0.382, 0.5, 0.618, 0.705, 0.786, 0.886];
+    let status = 'waiting_pivot', statusCls = 'waiting', statusLbl = '⏳ Chờ Pivot hồi sau C';
+    let detail = `L=${pLen} · Tham chiếu 0.618: ${fmtP(proj0618)}${prev2Lbl ? ` · 2 Piv cuối: ${prev2Lbl}` : ''}`;
+    let maxRetrPct = 0, maxRetrPrice = NaN, maxRetrT = 0;
+    let invB = false, brokeC = false, newExt = null;
+
+    if (pullPiv) {
+      const pullBody = newSide === 'short'
+        ? (Number.isFinite(pullPiv.bodyHi) ? pullPiv.bodyHi : pullPiv.price)
+        : (Number.isFinite(pullPiv.bodyLo) ? pullPiv.bodyLo : pullPiv.price);
+      invB = newSide === 'short' ? pullBody > bBody : pullBody < bBody;
+
+      const maxRetr = newSide === 'short'
+        ? (pullPiv.price - cPrice) / projLeg
+        : (cPrice - pullPiv.price) / projLeg;
+      maxRetrPct = Math.max(0, maxRetr * 100);
+      maxRetrPrice = pullPiv.price;
+      maxRetrT = Number(pullPiv.t || 0);
+
+      // Quy về mốc Fibonacci quan trọng cao nhất mà Pivot hồi đã đạt (VD: 53% -> 0.500 = 50%)
+      let fibRatio = 0;
+      for (const r of FIB_KEY_LVLS) {
+        if (maxRetr >= r) fibRatio = r;
       }
-      if (!brokeC && (newSide === 'short' ? curPrice < cBody : curPrice > cBody)) {
-        brokeC = true;
-        brokeCT = Date.now();
-      }
-    }
-
-    const maxRetrPct = Math.max(0, Math.min(200, maxRetr * 100));
-    let status = 'waiting_0618', statusCls = 'waiting', statusLbl = '⏳ Chờ hồi 0.618';
-    let detail = `Chờ giá hồi về ${fmtP(proj0618)} (hồi max ${maxRetrPct.toFixed(1)}%)`;
-
-    if (invB) {
-      status = 'invalidated_b';
-      statusCls = 'invalid';
-      statusLbl = '✕ Hủy (phá B)';
-      detail = `Nến đóng vượt thân B (${fmtP(bBody)})`;
-    } else if (hit0618) {
-      status = 'confirmed_0618';
-      statusCls = 'confirmed';
-      statusLbl = '✓ Đang chạy xu hướng mới';
-      detail = `Đã hồi về vùng 0.618 (${fmtP(proj0618)})${hit0618T ? ' · ' + _fxFmtT(hit0618T) : ''}`;
-    } else if (brokeC) {
-      status = 'shallow_running';
-      statusCls = 'shallow';
-      statusLbl = '⚡ Hồi nông · Đã chạy hẳn';
-      detail = `Chỉ hồi ${maxRetrPct.toFixed(1)}% (<61.8%) nhưng đã phá qua C (${fmtP(cBody)})`;
-    }
-
-    // V13.4: Kẻ Fib Ext theo hướng xu hướng mới (B -> C -> điểm hồi)
-    // - Khi Đang chạy xu hướng mới (hồi 0.618): lấy điểm hồi là vùng 0.618
-    // - Khi Hồi nông · Đã chạy hẳn: lấy điểm hồi cực đại thực tế (maxRetrPrice)
-    let newExt = null;
-    if (status === 'confirmed_0618' || status === 'shallow_running') {
-      const extC = status === 'confirmed_0618' ? proj0618 : (Number.isFinite(maxRetrPrice) ? maxRetrPrice : proj0618);
+      const useRatio = fibRatio > 0 ? fibRatio : Math.max(0.05, Math.min(0.99, maxRetr));
+      const anchorLbl = fibRatio > 0 ? `${(fibRatio * 100).toFixed(fibRatio === 0.5 ? 0 : 1)}%` : `${maxRetrPct.toFixed(1)}%`;
+      const anchorC = newSide === 'short' ? (cPrice + projLeg * useRatio) : (cPrice - projLeg * useRatio);
       const extSign = newSide === 'short' ? -1 : 1;
+
+      // Kiểm tra xem có Pivot tiếp diễn sau pullPiv phá thân C hay chưa
+      const contAfterPull = postPivs.filter(p => p.kind === contKind && Number(p.t || 0) > maxRetrT);
+      for (const cp of contAfterPull) {
+        const cpBody = newSide === 'short'
+          ? (Number.isFinite(cp.bodyLo) ? cp.bodyLo : cp.price)
+          : (Number.isFinite(cp.bodyHi) ? cp.bodyHi : cp.price);
+        if (newSide === 'short' ? cpBody < cBody : cpBody > cBody) {
+          brokeC = true;
+          break;
+        }
+      }
+      // Hoặc giá live đã vượt thân C sau khi có Pivot hồi xác nhận
+      if (!brokeC && Number.isFinite(curPrice) && curPrice > 0) {
+        if (newSide === 'short' ? curPrice < cBody : curPrice > cBody) brokeC = true;
+      }
+
       newExt = {
-        anchorLabel: status === 'confirmed_0618' ? '0.618' : `${maxRetrPct.toFixed(0)}%`,
-        anchorC: extC,
-        anchorT: status === 'confirmed_0618' ? (hit0618T || maxRetrT || 0) : (maxRetrT || brokeCT || 0),
+        anchorLabel: anchorLbl,
+        fibRatio: useRatio,
+        anchorC,
+        anchorT: maxRetrT,
+        pullPivPrice: pullPiv.price,
         sign: extSign,
         leg: projLeg,
-        ext085:  extC + extSign * projLeg * 0.85,
-        ext1:    extC + extSign * projLeg * 1.0,
-        ext1272: extC + extSign * projLeg * 1.272,
-        ext1414: extC + extSign * projLeg * 1.414,
-        ext1886: extC + extSign * projLeg * 1.886,
-        ext2618: extC + extSign * projLeg * 2.618
+        ext085:  anchorC + extSign * projLeg * 0.85,
+        ext1:    anchorC + extSign * projLeg * 1.0,
+        ext1272: anchorC + extSign * projLeg * 1.272,
+        ext1414: anchorC + extSign * projLeg * 1.414,
+        ext1886: anchorC + extSign * projLeg * 1.886,
+        ext2618: anchorC + extSign * projLeg * 2.618
       };
+
+      if (invB) {
+        status = 'invalidated_b';
+        statusCls = 'invalid';
+        statusLbl = '✕ Hủy (Pivot phá B)';
+        detail = `Pivot hồi ${fmtP(pullBody)} đóng vượt thân B (${fmtP(bBody)}) · L=${pLen}`;
+      } else if (brokeC) {
+        status = 'confirmed_pivot';
+        statusCls = 'confirmed';
+        statusLbl = `✓ Đang chạy (Fib ${anchorLbl})`;
+        detail = `Pivot hồi ${maxRetrPct.toFixed(1)}% → neo ${anchorLbl} (${fmtP(anchorC)}) · đã phá C · L=${pLen}`;
+      } else {
+        status = 'pivot_projected';
+        statusCls = 'shallow';
+        statusLbl = `📐 Dự phóng Fib ${anchorLbl}`;
+        detail = `Pivot hồi max ${maxRetrPct.toFixed(1)}% → neo ${anchorLbl} (${fmtP(anchorC)}) · chờ phá C · L=${pLen}`;
+      }
     }
 
     return {
       newSide,
       newDirLbl: newSide === 'short' ? '▼ GIẢM MỚI' : '▲ TĂNG MỚI',
-      projLeg, proj0618, proj05, zoneTouch0618,
+      projLeg, proj0618, proj05,
       bPrice, cPrice, bBody, cBody,
       maxRetrPct, maxRetrPrice, maxRetrT,
-      hit0618, hit0618T, brokeC, brokeCT, invB, invBT,
+      invB, brokeC, pLen, prev2Lbl,
       status, statusCls, statusLbl, detail, newExt
     };
   }
@@ -7219,7 +7241,7 @@
     const before085 = isFinite(curPrice) && (isLong ? curPrice < ext.ext085 : curPrice > ext.ext085);
     const pct = _fibExtProgressPct(ext, curPrice);
     const trend = _fibExtAssessTrend(tfCfg.tf, arr, ext, isBroken);
-    const proj0618 = (isBroken && ext.brokenType === 'c_broke_a') ? _evalCBrokeAProjection(ext, arr, curPrice) : null;
+    const proj0618 = (isBroken && ext.brokenType === 'c_broke_a') ? _evalCBrokeAProjection(ext, arr, curPrice, tfCfg.tf) : null;
     if (proj0618) ext.proj0618 = proj0618;
 
     let dirty = false;
@@ -7437,11 +7459,11 @@
       </tr>`;
     }).join('');
 
-    const _prevFxScrollLeft = host.querySelector('.fx-tbl-wrap')?.scrollLeft || 0;
+    const _prevFxScrollLefts = Array.from(host.querySelectorAll('.fx-tbl-wrap')).map(el => el.scrollLeft || 0);
     host.innerHTML = `
       <div class="fx-live-hd">
         <div>
-          <div class="fx-live-title">📐 Fib Ext Trực Tiếp V13.4 (Pivot) (M15 · H1 · H4 · SWING ${_swBarsCard}n)</div>
+          <div class="fx-live-title">📐 Fib Ext Trực Tiếp V13.5 (Pivot) (M15 · H1 · H4 · SWING ${_swBarsCard}n)</div>
           <div class="fx-live-sub">${symMeta().label} · Hồi ≥ <b>${(Math.max(0.1, Math.min(0.786, Number(state.cfg?.fibExtMinRetrace) || 0.236)) * 100).toFixed(1)}%</b> · Nến đóng · ${isFinite(liveDisp) ? `Giá: <b class="mono">${fmtP(liveDisp)}</b>` : 'Đang chờ giá'}</div>
         </div>
         <div class="fx-filter-pills">
@@ -7509,7 +7531,7 @@
               const liveArr = state.candles[keyOf(state.sym, lb.tf)] || [];
               const liveP = isFinite(tickerPrice) && tickerPrice > 0 ? tickerPrice : (liveArr.length ? liveArr[liveArr.length - 1].c : NaN);
               const p = (typeof _evalCBrokeAProjection === 'function')
-                ? _evalCBrokeAProjection(lb.extSnapshot || lb, liveArr, liveP)
+                ? _evalCBrokeAProjection(lb.extSnapshot || lb, liveArr, liveP, lb.tf)
                 : lb.proj0618;
               return p ? { lb, p } : null;
             }).filter(Boolean);
@@ -7526,7 +7548,7 @@
             return `<div class="fx-proj-wrap">
               <div class="fx-proj-hd">
                 <span>🎯 Dự phóng Retracement 0.618 (khi C phá A đảo chiều)</span>
-                <span class="fx-proj-sub">Hồi về 0.618 = xác nhận · Hồi nông phá C = chạy hẳn</span>
+                <span class="fx-proj-sub">Pivot theo từng khung · Neo mốc Fib hồi max (VD 53% → 50%)</span>
               </div>
               <div class="fx-tbl-wrap">
                 <table class="fx-tbl">
@@ -7542,8 +7564,7 @@
       })()}
     `;
 
-    const _newFxWrap = host.querySelector('.fx-tbl-wrap');
-    if (_newFxWrap && _prevFxScrollLeft > 0) _newFxWrap.scrollLeft = _prevFxScrollLeft;
+    Array.from(host.querySelectorAll('.fx-tbl-wrap')).forEach((el, idx) => { if (_prevFxScrollLefts[idx] > 0) el.scrollLeft = _prevFxScrollLefts[idx]; });
 
     host.querySelectorAll('[data-fx-filter]').forEach(btn => {
       btn.addEventListener('click', () => {
@@ -14495,7 +14516,7 @@
     const maxLen = Math.max(40, getActiveCandles().length);
     state.viewCount = Math.max(20, Math.min(maxLen, Math.round(state.viewCount * factor)));
     // Giữ nến trong khung nhìn khi phóng to / thu nhỏ
-    const minFutureOff = -Math.round(state.viewCount * 0.35);
+    const minFutureOff = -Math.round(state.viewCount * 0.65);
     const maxOff = Math.max(0, getActiveCandles().length - 12);
     state.viewOffset = Math.max(minFutureOff, Math.min(maxOff, state.viewOffset));
     state.pricePan = 0;
@@ -14744,7 +14765,7 @@
   if ($('#canvasTfSelect')) $('#canvasTfSelect').addEventListener('change', (e) => switchTf(e.target.value));
   if ($('#rngZoom')) $('#rngZoom').addEventListener('input', (e) => {
     state.viewCount = +e.target.value;
-    const minFutureOff = -Math.round(state.viewCount * 0.35);
+    const minFutureOff = -Math.round(state.viewCount * 0.65);
     const maxOff = Math.max(0, getActiveCandles().length - 12);
     state.viewOffset = Math.max(minFutureOff, Math.min(maxOff, state.viewOffset));
     state.pricePan = 0;
@@ -14923,7 +14944,7 @@
   // Chart nav & bottom bar
   $('#navZoomIn').addEventListener('click', () => {
     state.viewCount = Math.max(20, Math.round(state.viewCount * 0.8));
-    state.viewOffset = Math.max(-Math.round(state.viewCount * 0.35), state.viewOffset);
+    state.viewOffset = Math.max(-Math.round(state.viewCount * 0.65), state.viewOffset);
     state.pricePan = 0;
     renderChart();
   });
@@ -15155,7 +15176,7 @@
 
   // Redraw countdown timer every second when on Canvas
   setInterval(() => {
-    if (state.chartMode === 'canvas' && !state.replay.active) renderChart();
+    if (state.chartMode === 'canvas' && !state.replay.active && !state.drag) renderChart();
   }, 1000);
 
   // v2.7 Draw bar toggle (hidden by default) & delete selected drawing
