@@ -7472,7 +7472,7 @@
     host.innerHTML = `
       <div class="fx-live-hd">
         <div>
-          <div class="fx-live-title">📐 Fib Ext Trực Tiếp V13.6 (M15 · H1 · H4 · D1 · SW${_swBarsCard} riêng)</div>
+          <div class="fx-live-title">📐 Fib Ext Trực Tiếp V13.7 (M15 · H1 · H4 · D1 · SW${_swBarsCard} riêng)</div>
           <div class="fx-live-sub">${symMeta().label} · Hồi ≥ <b>${(Math.max(0.1, Math.min(0.786, Number(state.cfg?.fibExtMinRetrace) || 0.236)) * 100).toFixed(1)}%</b> · Nến đóng · ${isFinite(liveDisp) ? `Giá: <b class="mono">${fmtP(liveDisp)}</b>` : 'Đang chờ giá'}</div>
         </div>
         <div class="fx-filter-pills">
@@ -7547,22 +7547,34 @@
             if (!projList.length) return '';
             const pRows = projList.map(({ lb, p }) => {
               const isInsp = !!(state.fxInspectWave && state.fxInspectWave.sym === state.sym && state.fxInspectWave.tf === lb.tf && (Number(state.fxInspectWave.maxBars) || 0) === (Number(lb.maxBars) || 0));
-              const dBadge = p.newSide === 'short' ? '<span style="color:#b91c1c;font-weight:800">▼ GIẢM</span>' : '<span style="color:#047857;font-weight:800">▲ TĂNG</span>';
-              return `<tr class="fx-brk-row ${isInsp ? 'is-inspecting' : ''}" data-fx-inspect="${lb.tf}|${lb.maxBars || 0}|${lb.label || lb.tf.toUpperCase()}" title="Chạm để soi đường dự phóng 0.618 trên biểu đồ">
-                <td><b>${lb.label || lb.tf.toUpperCase()}</b><div>${dBadge}</div></td>
-                <td class="mono" style="text-align:left;font-size:8.8px"><b style="color:#7e22ce">0.618: ${fmtP(p.proj0618)}</b><div style="color:var(--text-3)">C: ${fmtP(p.cPrice)} · Hồi max ${p.maxRetrPct.toFixed(1)}%</div>${p.newExt ? `<div style="margin-top:2px;color:#0284c7;font-size:8.2px"><b>Fib Ext (${p.newExt.anchorLabel}):</b> 0.85: ${fmtP(p.newExt.ext085)} · 1: ${fmtP(p.newExt.ext1)} · 1.272: ${fmtP(p.newExt.ext1272)} · <b>1.414★: ${fmtP(p.newExt.ext1414)}</b> · 1.886: ${fmtP(p.newExt.ext1886)} · 2.618: ${fmtP(p.newExt.ext2618)}</div>` : ''}</td>
-                <td style="text-align:right"><span class="fx-proj-pill ${p.statusCls}">${p.statusLbl}</span><div style="font-size:8px;color:var(--text-3);margin-top:2px">${p.detail}</div></td>
+              const dTxt = p.newSide === 'short' ? '<span style="color:#b91c1c;font-weight:800">▼</span>' : '<span style="color:#047857;font-weight:800">▲</span>';
+              const ne = p.newExt;
+              const stMiniCls = p.statusCls === 'confirmed' ? 'valid' : (p.statusCls === 'shallow' ? 'done' : (p.statusCls === 'invalid' ? 'broken' : 'waitnew'));
+              const neoTxt = ne ? `${ne.anchorLabel}` : `${p.maxRetrPct > 0 ? p.maxRetrPct.toFixed(0) + '%' : '—'}`;
+              return `<tr class="fx-brk-row ${isInsp ? 'is-inspecting' : ''}" data-fx-inspect="${lb.tf}|${lb.maxBars || 0}|${lb.label || lb.tf.toUpperCase()}" title="${p.detail}">
+                <td><b>${lb.label || lb.tf.toUpperCase()}</b></td>
+                <td>${dTxt}</td>
+                <td><span class="fx-st-mini ${stMiniCls}">${p.statusLbl}</span></td>
+                <td class="mono">${neoTxt}</td>
+                <td class="mono" style="color:#7e22ce;font-weight:700">${fmtP(p.proj0618)}</td>
+                <td class="mono">${fmtP(p.cPrice)}</td>
+                <td class="mono fx-c-tp">${ne ? fmtP(ne.ext085) : '—'}</td>
+                <td class="mono fx-c-tp">${ne ? fmtP(ne.ext1) : '—'}</td>
+                <td class="mono fx-c-tp">${ne ? fmtP(ne.ext1272) : '—'}</td>
+                <td class="mono fx-c-tp" style="color:#0284c7;font-weight:800">${ne ? fmtP(ne.ext1414) : '—'}</td>
+                <td class="mono fx-c-tp">${ne ? fmtP(ne.ext1886) : '—'}</td>
+                <td class="mono fx-c-tp">${ne ? fmtP(ne.ext2618) : '—'}</td>
               </tr>`;
             }).join('');
             return `<div class="fx-proj-wrap">
               <div class="fx-proj-hd">
-                <span>🎯 Dự phóng Retracement 0.618 (khi C phá A đảo chiều)</span>
-                <span class="fx-proj-sub">Pivot theo từng khung · Neo mốc Fib hồi max (VD 53% → 50%)</span>
+                <span>🎯 Dự phóng Fib Ext hướng mới (C phá A · theo Pivot)</span>
+                <span class="fx-proj-sub">Chạm hàng xem chi tiết & soi biểu đồ</span>
               </div>
               <div class="fx-tbl-wrap">
                 <table class="fx-tbl">
                   <thead>
-                    <tr><th>Khung</th><th style="text-align:left">Vùng dự phóng 0.618</th><th style="text-align:right">Theo dõi xu hướng mới</th></tr>
+                    <tr><th>Khung</th><th>Hướng</th><th>Trạng thái</th><th>Neo</th><th>0.618</th><th>C</th><th>0.85</th><th>1</th><th>1.272</th><th style="color:#0284c7">1.414★</th><th>1.886</th><th>2.618</th></tr>
                   </thead>
                   <tbody>${pRows}</tbody>
                 </table>
