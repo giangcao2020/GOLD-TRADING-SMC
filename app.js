@@ -7520,7 +7520,7 @@
     host.innerHTML = `
       <div class="fx-live-hd">
         <div>
-          <div class="fx-live-title">📐 Fib Ext Trực Tiếp V14.0 (M15 · H1 · H4 · D1 · SW${_swBarsCard} riêng)</div>
+          <div class="fx-live-title">📐 Fib Ext Trực Tiếp V14.1 (M15 · H1 · H4 · D1 · SW${_swBarsCard} riêng)</div>
           <div class="fx-live-sub">${symMeta().label} · Hồi ≥ <b>${(Math.max(0.1, Math.min(0.786, Number(state.cfg?.fibExtMinRetrace) || 0.236)) * 100).toFixed(1)}%</b> · Nến đóng · ${isFinite(liveDisp) ? `Giá: <b class="mono">${fmtP(liveDisp)}</b>` : 'Đang chờ giá'}</div>
         </div>
         <div class="fx-filter-pills">
@@ -7670,7 +7670,7 @@
         </tr>`).join('');
         return `<div class="fx-proj-wrap" style="margin-top:8px">
           <div class="fx-proj-hd" style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap">
-            <span>📋 Copy 1 dòng dán vào Pine V14.5 (tự điền 4 khung)</span>
+            <span>📋 Copy thông số điền vào chỉ báo (M15 · H1 · H4 · D1)</span>
             <button type="button" class="fx-pill active" style="padding:2px 8px;font-size:8.8px" data-fx-copy-txt="${allPack}">Copy 4 khung</button>
           </div>
           <div style="padding:4px 6px 2px">
