@@ -2279,13 +2279,18 @@
         isDisplacement: isDisp
       };
 
-      // Wick-through liquidity sweeps (NOT BOS/CHoCH — close stays inside)
-      if (activeH && !activeH.broken && c.h > activeH.price && c.c <= activeH.price) {
+      // V13.1: Toàn bộ so sánh High/Low & xác nhận phá vỡ (BOS/CHoCH/MSS) dùng THÂN NẾN (bodyPrice)
+      const _actHLvl = activeH ? (Number.isFinite(activeH.bodyPrice) ? activeH.bodyPrice : activeH.price) : null;
+      const _actLLvl = activeL ? (Number.isFinite(activeL.bodyPrice) ? activeL.bodyPrice : activeL.price) : null;
+      const _protHLvl = protectedHigh ? (Number.isFinite(protectedHigh.bodyPrice) ? protectedHigh.bodyPrice : protectedHigh.price) : null;
+      const _protLLvl = protectedLow ? (Number.isFinite(protectedLow.bodyPrice) ? protectedLow.bodyPrice : protectedLow.price) : null;
+      // Wick-through liquidity sweeps (râu vượt thân swing nhưng đóng cửa lại bên trong thân swing)
+      if (activeH && !activeH.broken && c.h > _actHLvl && c.c <= _actHLvl) {
         sweeps.push({
           kind: 'SWEEP_HIGH',
           dir: 'dn',
           swingId: activeH.swingId,
-          levelPrice: activeH.price,
+          levelPrice: _actHLvl,
           wickPrice: c.h,
           closePrice: c.c,
           pivotIdx: activeH.idx,
@@ -2295,12 +2300,12 @@
           ruleVersion: 'V8.0'
         });
       }
-      if (activeL && !activeL.broken && c.l < activeL.price && c.c >= activeL.price) {
+      if (activeL && !activeL.broken && c.l < _actLLvl && c.c >= _actLLvl) {
         sweeps.push({
           kind: 'SWEEP_LOW',
           dir: 'up',
           swingId: activeL.swingId,
-          levelPrice: activeL.price,
+          levelPrice: _actLLvl,
           wickPrice: c.l,
           closePrice: c.c,
           pivotIdx: activeL.idx,
@@ -2312,8 +2317,8 @@
       }
 
       // Check close breaks on BOTH sides simultaneously BEFORE mutating state
-      const breakUp = Boolean(activeH && !activeH.broken && c.c > activeH.price);
-      const breakDn = Boolean(activeL && !activeL.broken && c.c < activeL.price);
+      const breakUp = Boolean(activeH && !activeH.broken && c.c > _actHLvl);
+      const breakDn = Boolean(activeL && !activeL.broken && c.c < _actLLvl);
       const biasBefore = stateBias;
 
       // V8.0 Ambiguous Break: single candle closes beyond both active extremes
@@ -2361,7 +2366,7 @@
           bias = 'up';
           protectedLow = activeL ? { ...activeL, status: 'PROTECTED' } : protectedLow;
         } else if (stateBias === 'BEARISH') {
-          const hitsProtected = !protectedHigh || activeH.price >= protectedHigh.price;
+          const hitsProtected = !protectedHigh || _actHLvl >= _protHLvl;
           isProtectedBreak = hitsProtected;
           isMss = isDisp;
           eventType = isDisp ? 'MSS' : 'CHoCH';
@@ -2381,7 +2386,7 @@
           type = 'bos';
           tag = 'BOS';
           bias = 'up';
-          if (activeL && (!protectedLow || activeL.price > protectedLow.price)) {
+          if (activeL && (!protectedLow || _actLLvl > _protLLvl)) {
             protectedLow = { ...activeL, status: 'PROTECTED' };
           }
         } else {
@@ -2405,8 +2410,9 @@
           direction: 'BULLISH',
           symbol, timeframe,
           swingId: activeH.swingId,
-          levelPrice: activeH.price,
-          price: activeH.price,
+          levelPrice: _actHLvl,
+          price: _actHLvl,
+          wickPrice: activeH.price,
           breakPrice: c.c,
           pivotIdx: activeH.idx,
           breakIdx: i,
@@ -2433,7 +2439,7 @@
           bias = 'dn';
           protectedHigh = activeH ? { ...activeH, status: 'PROTECTED' } : protectedHigh;
         } else if (stateBias === 'BULLISH') {
-          const hitsProtected = !protectedLow || activeL.price <= protectedLow.price;
+          const hitsProtected = !protectedLow || _actLLvl <= _protLLvl;
           isProtectedBreak = hitsProtected;
           isMss = isDisp;
           eventType = isDisp ? 'MSS' : 'CHoCH';
@@ -2453,7 +2459,7 @@
           type = 'bos';
           tag = 'BOS';
           bias = 'dn';
-          if (activeH && (!protectedHigh || activeH.price < protectedHigh.price)) {
+          if (activeH && (!protectedHigh || _actHLvl < _protHLvl)) {
             protectedHigh = { ...activeH, status: 'PROTECTED' };
           }
         } else {
@@ -2477,8 +2483,9 @@
           direction: 'BEARISH',
           symbol, timeframe,
           swingId: activeL.swingId,
-          levelPrice: activeL.price,
-          price: activeL.price,
+          levelPrice: _actLLvl,
+          price: _actLLvl,
+          wickPrice: activeL.price,
           breakPrice: c.c,
           pivotIdx: activeL.idx,
           breakIdx: i,
@@ -5500,11 +5507,13 @@
         ctx.stroke();
         ctx.setLineDash([]);
 
-        // Line ngang cực A để dễ thấy C/nến phá qua A
-        ctx.strokeStyle = 'rgba(220,38,38,0.55)';
-        ctx.lineWidth = 1.2;
+        // Line ngang thân A (mức xác nhận phá bằng body)
+        const _aConfirmP = Number.isFinite(extSetup.invalidatedBodyLvl) ? extSetup.invalidatedBodyLvl : extSetup.A.price;
+        const yAConf = yOf(_aConfirmP);
+        ctx.strokeStyle = 'rgba(220,38,38,0.68)';
+        ctx.lineWidth = 1.25;
         ctx.setLineDash([3, 3]);
-        ctx.beginPath(); ctx.moveTo(Math.min(xEndExt - 10, xA), yA); ctx.lineTo(xEndExt, yA); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(Math.min(xEndExt - 10, xA), yAConf); ctx.lineTo(xEndExt, yAConf); ctx.stroke();
         ctx.setLineDash([]);
 
         // Nhãn A, B, C rõ giá
@@ -5535,12 +5544,12 @@
             const xb = xOf(iBrk);
             ctx.strokeStyle = '#b91c1c'; ctx.lineWidth = 2.0;
             ctx.beginPath();
-            ctx.moveTo(xb - 5, yA - 5); ctx.lineTo(xb + 5, yA + 5);
-            ctx.moveTo(xb + 5, yA - 5); ctx.lineTo(xb - 5, yA + 5);
+            ctx.moveTo(xb - 5, yAConf - 5); ctx.lineTo(xb + 5, yAConf + 5);
+            ctx.moveTo(xb + 5, yAConf - 5); ctx.lineTo(xb - 5, yAConf + 5);
             ctx.stroke();
             ctx.font = 'bold 8.5px sans-serif'; ctx.textAlign = 'center';
             ctx.fillStyle = '#b91c1c';
-            ctx.fillText(extSetup.brokenType === 'c_broke_a' ? 'C PHÁ A' : 'PHÁ A', xb, yA - 9);
+            ctx.fillText(extSetup.brokenType === 'c_broke_a' ? 'PHÁ THÂN A' : 'PHÁ A', xb, yAConf - 9);
           }
         }
 
@@ -5549,7 +5558,7 @@
         ctx.font = 'bold 9.5px sans-serif';
         const btw = ctx.measureText(bTxt).width;
         const bx = PAD.left + layout.plotW - btw - 16;
-        const by = PAD.top + 8;
+        const by = PAD.top + 54;
         ctx.fillStyle = 'rgba(185,28,28,0.92)';
         ctx.fillRect(bx, by, btw + 10, 17);
         ctx.fillStyle = '#fff';
@@ -6451,7 +6460,7 @@
     const _curLbl = symMeta().label;
     const _isBtc = state.sym === 'BTCUSDT';
     if ($('#brandTitle')) $('#brandTitle').textContent = `${_curLbl} SMC PRO`;
-    document.title = `${_curLbl} SMC PRO V12.9 — Signal Integrity · Telegram 24/7`;
+    document.title = `${_curLbl} SMC PRO V13.1 — Body Confirm · Telegram 24/7`;
     if ($('#btnOpenFullSigTable')) $('#btnOpenFullSigTable').textContent = `📋 Mở bảng tín hiệu đầy đủ (${_curLbl} đa khung)`;
     if ($('#btnRefreshAllSignals')) $('#btnRefreshAllSignals').textContent = `↻ Quét lại ${_curLbl}`;
     if ($('#connText')) $('#connText').textContent = _isBtc ? 'Live · Binance' : `Live · ${state.xauActiveSource || 'Twelve Data XAU/USD'}`;
@@ -7134,7 +7143,7 @@
     host.innerHTML = `
       <div class="fx-live-hd">
         <div>
-          <div class="fx-live-title">📐 Fib Ext Trực Tiếp V13.0 (M15 · H1 · H4 · SWING ${_swBarsCard}n)</div>
+          <div class="fx-live-title">📐 Fib Ext Trực Tiếp V13.1 (Body) (M15 · H1 · H4 · SWING ${_swBarsCard}n)</div>
           <div class="fx-live-sub">${symMeta().label} · Hồi ≥ <b>${(Math.max(0.1, Math.min(0.786, Number(state.cfg?.fibExtMinRetrace) || 0.236)) * 100).toFixed(1)}%</b> · Nến đóng · ${isFinite(liveDisp) ? `Giá: <b class="mono">${fmtP(liveDisp)}</b>` : 'Đang chờ giá'}</div>
         </div>
         <div class="fx-filter-pills">
@@ -10613,23 +10622,28 @@
     const n = closed.length;
     if (n < 5) return { pivs: [], closed, winStartIdx };
 
+    // V13.1: Xác định swing, khoá nến, gộp trùng và gắn nhãn HH/HL/LH/LL HOÀN TOÀN theo THÂN NẾN (bodyHi/bodyLo);
+    // chỉ giữ râu nến (h/l) ở .price để kéo Fibonacci Extension.
+    const _bHiOf = (b) => Math.max(Number(b.o), Number(b.c));
+    const _bLoOf = (b) => Math.min(Number(b.o), Number(b.c));
     const raw = [];
     for (let i = 2; i < n - 2; i++) {
       const hi = Number(closed[i].h), lo = Number(closed[i].l);
-      const op = Number(closed[i].o), cl = Number(closed[i].c);
-      const bodyLo = Math.min(op, cl), bodyHi = Math.max(op, cl);
-      const isHi = hi > Number(closed[i - 2].h) && hi > Number(closed[i - 1].h)
-                && hi > Number(closed[i + 1].h) && hi > Number(closed[i + 2].h);
-      const isLo = lo < Number(closed[i - 2].l) && lo < Number(closed[i - 1].l)
-                && lo < Number(closed[i + 1].l) && lo < Number(closed[i + 2].l);
+      const bodyLo = _bLoOf(closed[i]), bodyHi = _bHiOf(closed[i]);
+      const isHi = bodyHi > _bHiOf(closed[i - 2]) && bodyHi > _bHiOf(closed[i - 1])
+                && bodyHi >= _bHiOf(closed[i + 1]) && bodyHi >= _bHiOf(closed[i + 2]);
+      const isLo = bodyLo < _bLoOf(closed[i - 2]) && bodyLo < _bLoOf(closed[i - 1])
+                && bodyLo <= _bLoOf(closed[i + 1]) && bodyLo <= _bLoOf(closed[i + 2]);
       if (isHi) {
         let lockIdx = -1;
         for (let k = i + 1; k < n; k++) {
-          if (Number(closed[k].c) < lo) { lockIdx = k; break; }
+          if (Number(closed[k].c) < bodyLo) { lockIdx = k; break; }
         }
         if (lockIdx !== -1) {
           raw.push({
-            idx: i, globalIdx: winStartIdx + i, t: closed[i].t || 0, kind: 'H', price: hi,
+            idx: i, globalIdx: winStartIdx + i, t: closed[i].t || 0, kind: 'H',
+            price: hi,           // râu cao nhất CHỈ dùng khi kéo Fib
+            bodyPrice: bodyHi,   // thân nến dùng xác nhận High/Low & phá vỡ
             bodyLo, bodyHi,
             lockIdx, lockT: closed[lockIdx].t || 0,
             confirmIdx: Math.max(i + 2, lockIdx)
@@ -10639,11 +10653,13 @@
       if (isLo) {
         let lockIdx = -1;
         for (let k = i + 1; k < n; k++) {
-          if (Number(closed[k].c) > hi) { lockIdx = k; break; }
+          if (Number(closed[k].c) > bodyHi) { lockIdx = k; break; }
         }
         if (lockIdx !== -1) {
           raw.push({
-            idx: i, globalIdx: winStartIdx + i, t: closed[i].t || 0, kind: 'L', price: lo,
+            idx: i, globalIdx: winStartIdx + i, t: closed[i].t || 0, kind: 'L',
+            price: lo,           // râu thấp nhất CHỈ dùng khi kéo Fib
+            bodyPrice: bodyLo,   // thân nến dùng xác nhận High/Low & phá vỡ
             bodyLo, bodyHi,
             lockIdx, lockT: closed[lockIdx].t || 0,
             confirmIdx: Math.max(i + 2, lockIdx)
@@ -10657,7 +10673,7 @@
       const last = alt[alt.length - 1];
       if (!last) { alt.push({ ...p }); continue; }
       if (last.kind === p.kind) {
-        if (p.kind === 'H' ? p.price > last.price : p.price < last.price) alt[alt.length - 1] = { ...p };
+        if (p.kind === 'H' ? p.bodyHi > last.bodyHi : p.bodyLo < last.bodyLo) alt[alt.length - 1] = { ...p };
       } else {
         alt.push({ ...p });
       }
@@ -10665,12 +10681,12 @@
     let prevH = null, prevL = null;
     const pivs = alt.map(p => {
       if (p.kind === 'H') {
-        const tag = prevH == null ? 'SH' : (p.price > prevH ? 'HH' : 'LH');
-        prevH = p.price;
+        const tag = prevH == null ? 'SH' : (p.bodyHi > prevH ? 'HH' : 'LH');
+        prevH = p.bodyHi;
         return { ...p, tag };
       }
-      const tag = prevL == null ? 'SL' : (p.price < prevL ? 'LL' : 'HL');
-      prevL = p.price;
+      const tag = prevL == null ? 'SL' : (p.bodyLo < prevL ? 'LL' : 'HL');
+      prevL = p.bodyLo;
       return { ...p, tag };
     });
     return { pivs, closed, winStartIdx };
@@ -10703,22 +10719,28 @@
         return null;
       }
       const isLong = side === 'long';
+      // V13.1: Xác nhận phá A & so sánh cấu trúc bằng THÂN NẾN (body); râu nến (.price) chỉ dùng để kéo Fib (leg & ext)
+      const aBody = isLong ? (Number.isFinite(A.bodyLo) ? A.bodyLo : A.price) : (Number.isFinite(A.bodyHi) ? A.bodyHi : A.price);
+      const bBody = isLong ? (Number.isFinite(B.bodyHi) ? B.bodyHi : B.price) : (Number.isFinite(B.bodyLo) ? B.bodyLo : B.price);
+      const cBody = isLong ? (Number.isFinite(C.bodyLo) ? C.bodyLo : C.price) : (Number.isFinite(C.bodyHi) ? C.bodyHi : C.price);
       const retrace = isLong ? (B.price - C.price) / leg : (C.price - B.price) / leg;
+      const bodyBrokeA = isLong ? (cBody <= aBody) : (cBody >= aBody);
 
-      // Trường hợp C đã phá vượt cực A (retrace >= 1.0): KHÔNG phải sóng hồi Fib Ext hợp lệ
-      if (retrace >= 1.0) {
+      // Quét sớm ngay sau B xem có nến nào đóng cửa phá thân A chưa
+      let earlyBrkIdx = -1;
+      for (let k = Math.max(0, (B.idx ?? 0) + 1); k < closed.length; k++) {
+        const bar = closed[k];
+        if (isLong ? Number(bar.c) < aBody : Number(bar.c) > aBody) { earlyBrkIdx = k; break; }
+      }
+
+      // Trường hợp thân C (hoặc nến đóng) đã phá qua thân A: báo ngay tại nến đóng đầu tiên phá thân A
+      if (bodyBrokeA || (earlyBrkIdx !== -1 && earlyBrkIdx <= C.idx)) {
         if (!allowBroken) return null;
-        // V13.0: Xác định đúng cây nến đầu tiên đóng cửa phá qua cực A sau đỉnh/đáy B
-        let firstBrkIdx = C.idx;
-        for (let k = Math.max(0, (B.idx ?? 0) + 1); k <= Math.min(closed.length - 1, C.idx); k++) {
-          const bar = closed[k];
-          const brkClose = isLong ? Number(bar.c) < A.price : Number(bar.c) > A.price;
-          if (brkClose) { firstBrkIdx = k; break; }
-        }
+        const firstBrkIdx = earlyBrkIdx !== -1 ? earlyBrkIdx : C.idx;
         const _symFmt = sym || state.sym;
-        const _pC = typeof fmtP === 'function' ? fmtP(C.price, _symFmt) : C.price.toFixed(2);
-        const _pA = typeof fmtP === 'function' ? fmtP(A.price, _symFmt) : A.price.toFixed(2);
-        const _pB = typeof fmtP === 'function' ? fmtP(B.price, _symFmt) : B.price.toFixed(2);
+        const _pC = typeof fmtP === 'function' ? fmtP(cBody, _symFmt) : cBody.toFixed(2);
+        const _pA = typeof fmtP === 'function' ? fmtP(aBody, _symFmt) : aBody.toFixed(2);
+        const _pB = typeof fmtP === 'function' ? fmtP(bBody, _symFmt) : bBody.toFixed(2);
         const pat = `${A.tag}→${B.tag}→${C.tag}`;
         return {
           side, pattern: pat, isStrict: true, lockedPdf: true,
@@ -10730,16 +10752,16 @@
           leg, retrace, minRetrace,
           ext085: NaN, ext1: NaN, ext1272: NaN, ext1414: NaN, ext1886: NaN, ext2618: NaN,
           sl: A.price,
-          invalidatedBodyLvl: A.price,
-          confirmIdx: Math.max(C.confirmIdx ?? (C.idx + 2), C.idx + 1),
-          confirmT: closed[Math.min(closed.length - 1, Math.max(C.confirmIdx ?? (C.idx + 2), C.idx + 1))]?.t || C.lockT || C.t || 0,
+          invalidatedBodyLvl: aBody,
+          confirmIdx: firstBrkIdx,
+          confirmT: closed[firstBrkIdx]?.t || C.t || 0,
           completed1414: false, hit1414Idx: -1, hit1414T: 0,
           invalidatedAIdx: firstBrkIdx, invalidatedAT: closed[firstBrkIdx]?.t || C.t || 0,
           brokenType: 'c_broke_a',
           invalidatedA: true,
           brokenWave: true,
           waitingNewWave: true,
-          brokenReason: `C (${_pC}) phá cực A (${_pA}) · B (${_pB}) — hồi ${(retrace * 100).toFixed(1)}% ≥ 100%, chờ sóng mới`
+          brokenReason: `Thân nến đóng phá thân A (${_pA}) · B (${_pB}) · C (${_pC}) — chờ sóng mới`
         };
       }
 
@@ -10761,7 +10783,7 @@
       for (let k = startK; k < closed.length; k++) {
         const bar = closed[k];
         const hitTp = isLong ? Number(bar.h) >= ext1414 : Number(bar.l) <= ext1414;
-        const brkA  = isLong ? Number(bar.c) < A.price  : Number(bar.c) > A.price;
+        const brkA  = isLong ? Number(bar.c) < aBody    : Number(bar.c) > aBody;
         if (hitTp) { hit1414Idx = k; break; }
         if (brkA)  { invalidatedAIdx = k; break; }
       }
@@ -10778,7 +10800,7 @@
         C: { ...C, label: C.tag },
         leg, retrace, minRetrace,
         ext085, ext1, ext1272, ext1414, ext1886, ext2618, sl,
-        invalidatedBodyLvl: A.price,
+        invalidatedBodyLvl: aBody,
         confirmIdx: startK,
         confirmT: closed[Math.min(closed.length - 1, startK)]?.t || C.lockT || C.t || 0,
         completed1414: hit1414Idx !== -1,
@@ -10791,7 +10813,7 @@
         brokenWave,
         waitingNewWave: brokenWave,
         brokenReason: brokenWave
-          ? `Nến đóng sau C phá cực A (${typeof fmtP === 'function' ? fmtP(A.price, sym || state.sym) : A.price.toFixed(2)}) trước 1.414 · A:${typeof fmtP === 'function' ? fmtP(A.price, sym || state.sym) : A.price.toFixed(2)} B:${typeof fmtP === 'function' ? fmtP(B.price, sym || state.sym) : B.price.toFixed(2)} C:${typeof fmtP === 'function' ? fmtP(C.price, sym || state.sym) : C.price.toFixed(2)} — chờ sóng mới`
+          ? `Nến đóng sau C phá thân A (${typeof fmtP === 'function' ? fmtP(aBody, sym || state.sym) : aBody.toFixed(2)}) trước 1.414 · A:${typeof fmtP === 'function' ? fmtP(A.price, sym || state.sym) : A.price.toFixed(2)} B:${typeof fmtP === 'function' ? fmtP(B.price, sym || state.sym) : B.price.toFixed(2)} C:${typeof fmtP === 'function' ? fmtP(C.price, sym || state.sym) : C.price.toFixed(2)} — chờ sóng mới`
           : ''
       };
     };
