@@ -7075,9 +7075,10 @@
     return { label: ext.side === 'long' ? 'THIÊN TĂNG' : 'THIÊN GIẢM', cls: 'neutral', smcTag, detail: `Bias: ${bias}`, stateBias: bias, lastEv };
   }
 
-  // V13.5: Dự phóng theo Pivot từng khung thời gian (KHÔNG quét nến liền kề).
-  // Dùng Pivot hồi xác nhận sau C để tính hồi max, tự quy về mốc Fib quan trọng đã chạm (VD: 53% -> 50%)
-  // và phóng Fib Ext hướng mới ngay từ đúng vị trí (candle, Fib level) đó — không chờ hồi 0.618.
+  // V13.8: Dự phóng hướng mới khi C phá A:
+  // - Ưu tiên Pivot hồi xác nhận sau C (theo L của từng khung).
+  // - Nếu C là Pivot mới nhất (chưa có Pivot sau C), tự quét RÂU nến sau C + giá live để lấy % hồi max ngay (không kẹt "Chờ Pivot").
+  // - Ghi rõ % max râu nến hồi (VD: 73.0%) và quy về mốc Fibo quan trọng cao nhất đã chạm (VD: 70.5%) để neo Fib Ext hướng mới.
   function _evalCBrokeAProjection(ext, arr, curPrice, tfKey = '') {
     if (!ext || ext.brokenType !== 'c_broke_a' || !ext.B || !ext.C) return null;
     const origLong = ext.side === 'long'; // A(L)->B(H)->C(L phá A) => xu hướng mới là GIẢM (short)
@@ -7107,11 +7108,9 @@
       ? _getLockedSwingPivotsPdf(bars, { maxBars: Number(ext.maxBars) || 0, pivotLen: pLen })
       : { pivs: [] };
 
-    // 2 Pivot trước để tham chiếu trạng thái dự phóng
     const prev2 = pivs.length >= 2 ? pivs.slice(-2) : pivs.slice();
     const prev2Lbl = prev2.map(p => `${p.tag}(${fmtP(p.price)})`).join(' → ');
 
-    // Tìm Pivot hồi ĐÃ XÁC NHẬN sau C (chỉ lấy Pivot đúng loại ngược chiều xung lực B->C)
     const pullKind = newSide === 'short' ? 'H' : 'L';
     const contKind = newSide === 'short' ? 'L' : 'H';
     const postPivs = pivs.filter(p => Number(p.t || 0) > cT);
@@ -7120,62 +7119,110 @@
     let pullPiv = null;
     for (const p of pullPivs) {
       if (!pullPiv) { pullPiv = p; continue; }
-      if (newSide === 'short' ? p.price > pullPiv.price : p.price < pullPiv.price) {
-        pullPiv = p;
-      }
+      if (newSide === 'short' ? p.price > pullPiv.price : p.price < pullPiv.price) pullPiv = p;
     }
 
     const FIB_KEY_LVLS = [0.236, 0.382, 0.5, 0.618, 0.705, 0.786, 0.886];
-    let status = 'waiting_pivot', statusCls = 'waiting', statusLbl = '⏳ Chờ Pivot hồi sau C';
+    let status = 'waiting_bar', statusCls = 'waiting', statusLbl = '⏳ Chờ nến sau C';
     let detail = `L=${pLen} · Tham chiếu 0.618: ${fmtP(proj0618)}${prev2Lbl ? ` · 2 Piv cuối: ${prev2Lbl}` : ''}`;
     let maxRetrPct = 0, maxRetrPrice = NaN, maxRetrT = 0;
-    let invB = false, brokeC = false, newExt = null;
+    let invB = false, brokeC = false, touchedC = false, srcTag = 'Pivot', newExt = null;
 
     if (pullPiv) {
+      // Ưu tiên Pivot hồi xác nhận sau C
       const pullBody = newSide === 'short'
         ? (Number.isFinite(pullPiv.bodyHi) ? pullPiv.bodyHi : pullPiv.price)
         : (Number.isFinite(pullPiv.bodyLo) ? pullPiv.bodyLo : pullPiv.price);
       invB = newSide === 'short' ? pullBody > bBody : pullBody < bBody;
-
-      const maxRetr = newSide === 'short'
-        ? (pullPiv.price - cPrice) / projLeg
-        : (cPrice - pullPiv.price) / projLeg;
-      maxRetrPct = Math.max(0, maxRetr * 100);
       maxRetrPrice = pullPiv.price;
       maxRetrT = Number(pullPiv.t || 0);
+      const maxRetr = newSide === 'short' ? (pullPiv.price - cPrice) / projLeg : (cPrice - pullPiv.price) / projLeg;
+      maxRetrPct = Math.max(0, maxRetr * 100);
 
-      // Quy về mốc Fibonacci quan trọng cao nhất mà Pivot hồi đã đạt (VD: 53% -> 0.500 = 50%)
-      let fibRatio = 0;
-      for (const r of FIB_KEY_LVLS) {
-        if (maxRetr >= r) fibRatio = r;
-      }
-      const useRatio = fibRatio > 0 ? fibRatio : Math.max(0.05, Math.min(0.99, maxRetr));
-      const anchorLbl = fibRatio > 0 ? `${(fibRatio * 100).toFixed(fibRatio === 0.5 ? 0 : 1)}%` : `${maxRetrPct.toFixed(1)}%`;
-      const anchorC = newSide === 'short' ? (cPrice + projLeg * useRatio) : (cPrice - projLeg * useRatio);
-      const extSign = newSide === 'short' ? -1 : 1;
-
-      // Kiểm tra xem có Pivot tiếp diễn sau pullPiv phá thân C hay chưa
+      // Kiểm tra Pivot / nến sau Pivot hồi có phá/chạm qua C không
       const contAfterPull = postPivs.filter(p => p.kind === contKind && Number(p.t || 0) > maxRetrT);
       for (const cp of contAfterPull) {
-        const cpBody = newSide === 'short'
-          ? (Number.isFinite(cp.bodyLo) ? cp.bodyLo : cp.price)
-          : (Number.isFinite(cp.bodyHi) ? cp.bodyHi : cp.price);
-        if (newSide === 'short' ? cpBody < cBody : cpBody > cBody) {
-          brokeC = true;
-          break;
+        const cpBody = newSide === 'short' ? (Number.isFinite(cp.bodyLo) ? cp.bodyLo : cp.price) : (Number.isFinite(cp.bodyHi) ? cp.bodyHi : cp.price);
+        if (newSide === 'short' ? cpBody < cBody : cpBody > cBody) { brokeC = true; break; }
+        if (newSide === 'short' ? cp.price <= cPrice : cp.price >= cPrice) touchedC = true;
+      }
+      for (let k = 0; k < bars.length; k++) {
+        const bar = bars[k];
+        if (!bar || Number(bar.t || 0) <= maxRetrT) continue;
+        if (newSide === 'short' ? Number(bar.c) < cBody : Number(bar.c) > cBody) brokeC = true;
+        if (newSide === 'short' ? Number(bar.l) <= cPrice : Number(bar.h) >= cPrice) touchedC = true;
+      }
+      if (Number.isFinite(curPrice) && curPrice > 0) {
+        if (newSide === 'short' ? curPrice < cBody : curPrice > cBody) brokeC = true;
+        if (newSide === 'short' ? curPrice <= cPrice : curPrice >= cPrice) touchedC = true;
+      }
+    } else {
+      // Fallback: chưa có Pivot sau C -> quét RÂU nến sau C (gồm cả nến live) để không bị kẹt "Chờ Pivot"
+      srcTag = 'Râu';
+      let maxRetr = -Infinity;
+      const postBars = bars.filter(bar => bar && Number(bar.t || 0) > cT);
+      for (const bar of postBars) {
+        const retr = newSide === 'short' ? (Number(bar.h) - cPrice) / projLeg : (cPrice - Number(bar.l)) / projLeg;
+        if (Number.isFinite(retr) && retr > maxRetr) {
+          maxRetr = retr;
+          maxRetrPrice = newSide === 'short' ? Number(bar.h) : Number(bar.l);
+          maxRetrT = Number(bar.t || 0);
+        }
+        if (newSide === 'short' ? Number(bar.c) > bBody : Number(bar.c) < bBody) invB = true;
+      }
+      if (Number.isFinite(curPrice) && curPrice > 0) {
+        const liveRetr = newSide === 'short' ? (curPrice - cPrice) / projLeg : (cPrice - curPrice) / projLeg;
+        if (Number.isFinite(liveRetr) && liveRetr > maxRetr) {
+          maxRetr = liveRetr;
+          maxRetrPrice = curPrice;
+          maxRetrT = Date.now();
         }
       }
-      // Hoặc giá live đã vượt thân C sau khi có Pivot hồi xác nhận
-      if (!brokeC && Number.isFinite(curPrice) && curPrice > 0) {
-        if (newSide === 'short' ? curPrice < cBody : curPrice > cBody) brokeC = true;
+      if (Number.isFinite(maxRetr) && maxRetr > 0) {
+        maxRetrPct = maxRetr * 100;
+        // Quét các nến từ sau đỉnh/đáy hồi max xem râu hoặc thân đã chạm/phá C chưa
+        for (const bar of postBars) {
+          if (Number(bar.t || 0) < maxRetrT) continue;
+          if (newSide === 'short' ? Number(bar.c) < cBody : Number(bar.c) > cBody) brokeC = true;
+          if (newSide === 'short' ? Number(bar.l) <= cPrice : Number(bar.h) >= cPrice) touchedC = true;
+        }
+        if (Number.isFinite(curPrice) && curPrice > 0) {
+          if (newSide === 'short' ? curPrice < cBody : curPrice > cBody) brokeC = true;
+          if (newSide === 'short' ? curPrice <= cPrice : curPrice >= cPrice) touchedC = true;
+        }
+      } else if (postBars.length > 0) {
+        // Trường hợp giá chạy thẳng qua C luôn sau khi phá A (chưa có nến hồi ngược lên)
+        for (const bar of postBars) {
+          if (newSide === 'short' ? Number(bar.c) < cBody : Number(bar.c) > cBody) brokeC = true;
+          if (newSide === 'short' ? Number(bar.l) <= cPrice : Number(bar.h) >= cPrice) touchedC = true;
+        }
+        maxRetrPct = 0;
+        maxRetrPrice = cPrice;
+        maxRetrT = Number(postBars[0]?.t || cT);
       }
+    }
+
+    if (Number.isFinite(maxRetrPrice)) {
+      const rawRetr = maxRetrPct / 100;
+      // Quy về mốc Fibo quan trọng cao nhất đã chạm (VD: 73% -> 70.5%, 53% -> 50%)
+      let fibRatio = 0;
+      for (const r of FIB_KEY_LVLS) {
+        if (rawRetr >= r) fibRatio = r;
+      }
+      const useRatio = fibRatio > 0 ? fibRatio : (rawRetr > 0 ? Math.min(0.99, rawRetr) : 0);
+      const anchorLbl = fibRatio > 0
+        ? `${(fibRatio * 100).toFixed(fibRatio === 0.5 ? 0 : 1)}%`
+        : (rawRetr > 0 ? `${maxRetrPct.toFixed(1)}%` : '0%');
+      const anchorC = newSide === 'short' ? (cPrice + projLeg * useRatio) : (cPrice - projLeg * useRatio);
+      const extSign = newSide === 'short' ? -1 : 1;
 
       newExt = {
         anchorLabel: anchorLbl,
         fibRatio: useRatio,
         anchorC,
         anchorT: maxRetrT,
-        pullPivPrice: pullPiv.price,
+        pullPivPrice: maxRetrPrice,
+        srcTag,
         sign: extSign,
         leg: projLeg,
         ext085:  anchorC + extSign * projLeg * 0.85,
@@ -7189,18 +7236,19 @@
       if (invB) {
         status = 'invalidated_b';
         statusCls = 'invalid';
-        statusLbl = '✕ Hủy (Pivot phá B)';
-        detail = `Pivot hồi ${fmtP(pullBody)} đóng vượt thân B (${fmtP(bBody)}) · L=${pLen}`;
-      } else if (brokeC) {
+        statusLbl = '✕ Hủy (phá B)';
+        detail = `${srcTag} max ${maxRetrPct.toFixed(1)}% vượt thân B (${fmtP(bBody)}) · L=${pLen}`;
+      } else if (brokeC || touchedC) {
         status = 'confirmed_pivot';
         statusCls = 'confirmed';
-        statusLbl = `✓ Đang chạy (Fib ${anchorLbl})`;
-        detail = `Pivot hồi ${maxRetrPct.toFixed(1)}% → neo ${anchorLbl} (${fmtP(anchorC)}) · đã phá C · L=${pLen}`;
+        const hitTxt = brokeC ? 'Phá C' : 'Chạm C';
+        statusLbl = `✓ ${hitTxt} · Fib ${anchorLbl}`;
+        detail = `${srcTag} max ${maxRetrPct.toFixed(1)}% → neo ${anchorLbl} (${fmtP(anchorC)}) · ${hitTxt} · L=${pLen}`;
       } else {
         status = 'pivot_projected';
         statusCls = 'shallow';
-        statusLbl = `📐 Dự phóng Fib ${anchorLbl}`;
-        detail = `Pivot hồi max ${maxRetrPct.toFixed(1)}% → neo ${anchorLbl} (${fmtP(anchorC)}) · chờ phá C · L=${pLen}`;
+        statusLbl = `📐 Max ${maxRetrPct.toFixed(0)}% → ${anchorLbl}`;
+        detail = `${srcTag} hồi max ${maxRetrPct.toFixed(1)}% → neo ${anchorLbl} (${fmtP(anchorC)}) · chờ qua C · L=${pLen}`;
       }
     }
 
@@ -7210,7 +7258,7 @@
       projLeg, proj0618, proj05,
       bPrice, cPrice, bBody, cBody,
       maxRetrPct, maxRetrPrice, maxRetrT,
-      invB, brokeC, pLen, prev2Lbl,
+      invB, brokeC, touchedC, srcTag, pLen, prev2Lbl,
       status, statusCls, statusLbl, detail, newExt
     };
   }
@@ -7472,7 +7520,7 @@
     host.innerHTML = `
       <div class="fx-live-hd">
         <div>
-          <div class="fx-live-title">📐 Fib Ext Trực Tiếp V13.7 (M15 · H1 · H4 · D1 · SW${_swBarsCard} riêng)</div>
+          <div class="fx-live-title">📐 Fib Ext Trực Tiếp V13.8 (M15 · H1 · H4 · D1 · SW${_swBarsCard} riêng)</div>
           <div class="fx-live-sub">${symMeta().label} · Hồi ≥ <b>${(Math.max(0.1, Math.min(0.786, Number(state.cfg?.fibExtMinRetrace) || 0.236)) * 100).toFixed(1)}%</b> · Nến đóng · ${isFinite(liveDisp) ? `Giá: <b class="mono">${fmtP(liveDisp)}</b>` : 'Đang chờ giá'}</div>
         </div>
         <div class="fx-filter-pills">
@@ -7550,7 +7598,7 @@
               const dTxt = p.newSide === 'short' ? '<span style="color:#b91c1c;font-weight:800">▼</span>' : '<span style="color:#047857;font-weight:800">▲</span>';
               const ne = p.newExt;
               const stMiniCls = p.statusCls === 'confirmed' ? 'valid' : (p.statusCls === 'shallow' ? 'done' : (p.statusCls === 'invalid' ? 'broken' : 'waitnew'));
-              const neoTxt = ne ? `${ne.anchorLabel}` : `${p.maxRetrPct > 0 ? p.maxRetrPct.toFixed(0) + '%' : '—'}`;
+              const neoTxt = ne ? `${p.maxRetrPct.toFixed(0)}%→${ne.anchorLabel}` : `${p.maxRetrPct > 0 ? p.maxRetrPct.toFixed(0) + '%' : '—'}`;
               return `<tr class="fx-brk-row ${isInsp ? 'is-inspecting' : ''}" data-fx-inspect="${lb.tf}|${lb.maxBars || 0}|${lb.label || lb.tf.toUpperCase()}" title="${p.detail}">
                 <td><b>${lb.label || lb.tf.toUpperCase()}</b></td>
                 <td>${dTxt}</td>
@@ -7574,7 +7622,7 @@
               <div class="fx-tbl-wrap">
                 <table class="fx-tbl">
                   <thead>
-                    <tr><th>Khung</th><th>Hướng</th><th>Trạng thái</th><th>Neo</th><th>0.618</th><th>C</th><th>0.85</th><th>1</th><th>1.272</th><th style="color:#0284c7">1.414★</th><th>1.886</th><th>2.618</th></tr>
+                    <tr><th>Khung</th><th>Hướng</th><th>Trạng thái</th><th>Max→Neo</th><th>0.618</th><th>C</th><th>0.85</th><th>1</th><th>1.272</th><th style="color:#0284c7">1.414★</th><th>1.886</th><th>2.618</th></tr>
                   </thead>
                   <tbody>${pRows}</tbody>
                 </table>
