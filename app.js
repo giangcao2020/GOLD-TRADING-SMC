@@ -6370,7 +6370,7 @@
     const _curLbl = symMeta().label;
     const _isBtc = state.sym === 'BTCUSDT';
     if ($('#brandTitle')) $('#brandTitle').textContent = `${_curLbl} SMC PRO`;
-    document.title = `${_curLbl} SMC PRO V12.6 — Signal Integrity · Telegram 24/7`;
+    document.title = `${_curLbl} SMC PRO V12.9 — Signal Integrity · Telegram 24/7`;
     if ($('#btnOpenFullSigTable')) $('#btnOpenFullSigTable').textContent = `📋 Mở bảng tín hiệu đầy đủ (${_curLbl} đa khung)`;
     if ($('#btnRefreshAllSignals')) $('#btnRefreshAllSignals').textContent = `↻ Quét lại ${_curLbl}`;
     if ($('#connText')) $('#connText').textContent = _isBtc ? 'Live · Binance' : `Live · ${state.xauActiveSource || 'Twelve Data XAU/USD'}`;
@@ -6933,6 +6933,7 @@
       </tr>`;
     }).join('');
 
+    const _prevFxScrollLeft = host.querySelector('.fx-tbl-wrap')?.scrollLeft || 0;
     host.innerHTML = `
       <div class="fx-live-hd">
         <div>
@@ -6960,6 +6961,9 @@
         </table>
       </div>
     `;
+
+    const _newFxWrap = host.querySelector('.fx-tbl-wrap');
+    if (_newFxWrap && _prevFxScrollLeft > 0) _newFxWrap.scrollLeft = _prevFxScrollLeft;
 
     host.querySelectorAll('[data-fx-filter]').forEach(btn => {
       btn.addEventListener('click', () => {
@@ -7073,6 +7077,7 @@
       </tr>`;
     }).join('');
 
+    const _prevSwScrollLeft = host.querySelector('.fx-tbl-wrap')?.scrollLeft || 0;
     host.innerHTML = `
       <div class="fx-live-hd">
         <div>
@@ -7095,6 +7100,9 @@
         </table>
       </div>
     `;
+
+    const _newSwWrap = host.querySelector('.fx-tbl-wrap');
+    if (_newSwWrap && _prevSwScrollLeft > 0) _newSwWrap.scrollLeft = _prevSwScrollLeft;
 
     host.querySelectorAll('[data-sw-tf]').forEach(tr => {
       tr.addEventListener('click', () => {
@@ -7936,7 +7944,7 @@
       if (s.actualEntry == null) s.actualEntry = s.entry;
       // V12.6 P1: Ưu tiên kiểm tra OHLC nến M15 đã đóng sau thời điểm khớp (tránh bỏ sót râu chạm TP/SL giữa 2 lần poll)
       const _closedM15 = typeof getClosedCandlesStrict === 'function'
-        ? getClosedCandlesStrict(state.candles[keyOf(s.sym, '15m')] || [], '15m', Date.now())
+        ? (getClosedCandlesStrict(state.candles[keyOf(s.sym, '15m')] || [], '15m', Date.now())?.candles || [])
         : [];
       let _resolvedByBar = false;
       for (const _b of _closedM15) {
@@ -12824,7 +12832,7 @@
         <div class="bot-hd">
           <div class="bot-title">${title}</div>
           <div class="bot-actions">
-            <span class="bot-unified-tag" title="Đồng bộ TOÀN BỘ lệnh Win / Loss / Đang mở từ Intraday (H4 ưu tiên + H1)">0.005 lot · TP XAU $15</span>
+            <span class="bot-unified-tag" title="Đồng bộ TOÀN BỘ lệnh Win / Loss / Đang mở từ Intraday (H4 ưu tiên + H1)">0.005 lot · TP ${sym === 'BTCUSDT' ? 'BTC' : 'XAU'} $${BOT_TP_USD[sym] || 10}</span>
             <button class="bot-toggle ${bot.enabled ? 'on' : ''}" data-bot-toggle="${sym}">${bot.enabled ? '● BẬT' : 'TẮT'}</button>
             <button class="btn-sec" style="height:21px;font-size:9.5px;padding:0 6px" data-bot-scan="${sym}" data-bottf="15m" title="Quét tín hiệu quá khứ">Quét</button>
             <button class="btn-sec" style="height:21px;font-size:9.5px;padding:0 6px" data-bot-reset="${sym}" title="Đặt lại $10k">↺</button>
@@ -14263,7 +14271,7 @@
     const pad = (n) => String(n).padStart(2, '0');
     $('#clockUtc7').textContent = `${pad(utc7.getUTCHours())}:${pad(utc7.getUTCMinutes())}:${pad(utc7.getUTCSeconds())} UTC+7`;
   }
-  setInterval(() => { tickClock(); if (checkNewDayOrKillzoneRefresh(false)) { renderActiveSignalCard(); renderSignalHistoryCard(); renderPaperAllSummary(); } }, 1000); tickClock(); checkNewDayOrKillzoneRefresh(true);
+  setInterval(() => { tickClock(); if (checkNewDayOrKillzoneRefresh(false)) { if (typeof renderSignalsPanel === 'function') renderSignalsPanel(); renderSignalHistoryCard(); renderPaperAllSummary(); } }, 1000); tickClock(); checkNewDayOrKillzoneRefresh(true);
 
   // Resize observer
   new ResizeObserver(() => renderChart()).observe($('#mainArea'));

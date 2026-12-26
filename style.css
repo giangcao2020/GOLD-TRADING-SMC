@@ -2367,3 +2367,17 @@ body {
 /* V6.0: 4-tab layout for setup selector incl. SMC M15 */
 .setup-report-tabs.cols-4 { grid-template-columns: repeat(4, 1fr); }
 .setup-report-tabs.cols-4 button { font-size: 9.8px; padding: 5px 3px; }
+
+/* V12.9.2 UI fixes: active highlight for Full Signals filter + bot PnL spacing */
+.sig-flt.active {
+  background: var(--accent, #2563eb);
+  color: #fff;
+  border-color: var(--accent, #2563eb);
+  font-weight: 700;
+}
+.bot-pnl-box {
+  gap: 8px;
+}
+.bot-pnl-box b {
+  white-space: nowrap;
+}
