@@ -6751,7 +6751,8 @@
     const wKey = _fxWaveKey(ext);
     const isLong = ext.side === 'long';
     const hit1414 = !!ext.completed1414 || (isFinite(curPrice) && (isLong ? curPrice >= ext.ext1414 : curPrice <= ext.ext1414));
-    const slHit = !!ext.invalidatedA || (isFinite(curPrice) && (isLong ? curPrice <= ext.sl : curPrice >= ext.sl));
+    // V12.9.1 (v=203): Chỉ tính nến ĐÃ ĐÓNG phá thân nến A — không dùng giá live/râu chạm SL
+    const slHit = !!ext.invalidatedA;
     const overExt = isFinite(curPrice) && (isLong ? curPrice >= ext.ext1886 : curPrice <= ext.ext1886);
     const before085 = isFinite(curPrice) && (isLong ? curPrice < ext.ext085 : curPrice > ext.ext085);
     const pct = _fibExtProgressPct(ext, curPrice);
@@ -6781,7 +6782,7 @@
     if (dirty) { hist[slot] = rec; _fxSaveHist(hist); }
 
     if (ext.waitingNewWave || ext.brokenWave || slHit) {
-      const brkMsg = ext.brokenReason || `Nến đã đóng phá A/SL (${fmtP(ext.sl)}) — chờ cập nhật sóng mới`;
+      const brkMsg = ext.brokenReason || `Nến đã đóng phá thân nến A (${fmtP(ext.invalidatedBodyLvl ?? ext.A?.price ?? ext.sl)}) — chờ cập nhật sóng mới`;
       return { ...tfCfg, ext, price: curPrice, status: 'expired', statusLbl: 'CHỜ SÓNG MỚI', reason: brkMsg, pct: 0, waveRec: rec };
     }
     if (hit1414) {
@@ -10333,6 +10334,8 @@
     const raw = [];
     for (let i = 2; i < n - 2; i++) {
       const hi = Number(closed[i].h), lo = Number(closed[i].l);
+      const op = Number(closed[i].o), cl = Number(closed[i].c);
+      const bodyLo = Math.min(op, cl), bodyHi = Math.max(op, cl);
       const isHi = hi > Number(closed[i - 2].h) && hi > Number(closed[i - 1].h)
                 && hi > Number(closed[i + 1].h) && hi > Number(closed[i + 2].h);
       const isLo = lo < Number(closed[i - 2].l) && lo < Number(closed[i - 1].l)
@@ -10345,6 +10348,7 @@
         if (lockIdx !== -1) {
           raw.push({
             idx: i, globalIdx: winStartIdx + i, t: closed[i].t || 0, kind: 'H', price: hi,
+            bodyLo, bodyHi,
             lockIdx, lockT: closed[lockIdx].t || 0,
             confirmIdx: Math.max(i + 2, lockIdx)
           });
@@ -10358,6 +10362,7 @@
         if (lockIdx !== -1) {
           raw.push({
             idx: i, globalIdx: winStartIdx + i, t: closed[i].t || 0, kind: 'L', price: lo,
+            bodyLo, bodyHi,
             lockIdx, lockT: closed[lockIdx].t || 0,
             confirmIdx: Math.max(i + 2, lockIdx)
           });
@@ -10396,27 +10401,35 @@
     if (pivs.length < 3) return null;
 
     const buildWave = (A, B, C, allowBroken = false) => {
-      let side = null, leg = 0, brokenCvsA = false;
+      let side = null, leg = 0;
       if (A.kind === 'L' && B.kind === 'H' && C.kind === 'L') {
         leg = B.price - A.price;
         if (leg <= 0) return null;
-        if (C.price <= A.price) {
-          if (!allowBroken) return null;
-          brokenCvsA = true;
-        }
         side = 'long';
       } else if (A.kind === 'H' && B.kind === 'L' && C.kind === 'H') {
         leg = A.price - B.price;
         if (leg <= 0) return null;
-        if (C.price >= A.price) {
-          if (!allowBroken) return null;
-          brokenCvsA = true;
-        }
         side = 'short';
       } else {
         return null;
       }
       const isLong = side === 'long';
+      // V12.9.1 (v=203): Chỉ tính PHÁ SÓNG khi có nến ĐÃ ĐÓNG cửa vượt qua THÂN NẾN A (không tính râu quét qua A)
+      const aBodyLo = isFinite(Number(A.bodyLo)) ? Number(A.bodyLo) : Number(A.price);
+      const aBodyHi = isFinite(Number(A.bodyHi)) ? Number(A.bodyHi) : Number(A.price);
+      const aBodyLvl = isLong ? aBodyLo : aBodyHi;
+
+      const invStartK = Math.max((A.idx ?? 0) + 1, (B.idx ?? A.idx ?? 0) + 1);
+      let invalidatedAIdx = -1;
+      for (let k = invStartK; k < closed.length; k++) {
+        const cPx = Number(closed[k].c);
+        if (isLong ? cPx < aBodyLo : cPx > aBodyHi) {
+          invalidatedAIdx = k;
+          break;
+        }
+      }
+      if (invalidatedAIdx !== -1 && !allowBroken) return null;
+
       const ext085  = isLong ? (C.price + leg * 0.85)  : (C.price - leg * 0.85);
       const ext1    = isLong ? (C.price + leg * 1.0)   : (C.price - leg * 1.0);
       const ext1272 = isLong ? (C.price + leg * 1.272) : (C.price - leg * 1.272);
@@ -10426,17 +10439,14 @@
       const sl = isLong ? Math.min(C.price, A.price) : Math.max(C.price, A.price);
 
       const startK = Math.max(C.confirmIdx ?? (C.idx + 2), C.idx + 1);
-      let hit1414Idx = -1, invalidatedAIdx = -1;
+      let hit1414Idx = -1;
       for (let k = startK; k < closed.length; k++) {
         const bar = closed[k];
         if (hit1414Idx === -1) {
           if (isLong ? Number(bar.h) >= ext1414 : Number(bar.l) <= ext1414) hit1414Idx = k;
         }
-        if (invalidatedAIdx === -1) {
-          if (isLong ? Number(bar.c) < A.price : Number(bar.c) > A.price) invalidatedAIdx = k;
-        }
       }
-      const brokenWave = brokenCvsA || invalidatedAIdx !== -1;
+      const brokenWave = invalidatedAIdx !== -1;
       const pat = `${A.tag}→${B.tag}→${C.tag}`;
       return {
         side, pattern: pat, isStrict: true, lockedPdf: true,
@@ -10446,20 +10456,21 @@
         B: { ...B, label: B.tag },
         C: { ...C, label: C.tag },
         leg, ext085, ext1, ext1272, ext1414, ext1886, ext2618, sl,
+        invalidatedBodyLvl: aBodyLvl,
         confirmIdx: startK,
         confirmT: closed[Math.min(closed.length - 1, startK)]?.t || C.lockT || C.t || 0,
         completed1414: hit1414Idx !== -1,
         hit1414Idx,
         hit1414T: hit1414Idx !== -1 ? (closed[hit1414Idx].t || 0) : 0,
         invalidatedAIdx,
-        invalidatedAT: invalidatedAIdx !== -1 ? (closed[invalidatedAIdx].t || 0) : (brokenCvsA ? (C.lockT || C.t || 0) : 0),
-        brokenType: brokenCvsA ? 'broken_c' : (invalidatedAIdx !== -1 ? 'broken_close' : ''),
+        invalidatedAT: invalidatedAIdx !== -1 ? (closed[invalidatedAIdx].t || 0) : 0,
+        brokenType: invalidatedAIdx !== -1 ? 'broken_body_close' : '',
         invalidatedA: brokenWave,
         brokenWave,
         waitingNewWave: brokenWave,
-        brokenReason: brokenCvsA
-          ? `C đã phá A (${A.price.toFixed(2)}) — chờ cập nhật sóng mới`
-          : (invalidatedAIdx !== -1 ? `Nến đóng đã phá A (${A.price.toFixed(2)}) — chờ cập nhật sóng mới` : '')
+        brokenReason: invalidatedAIdx !== -1
+          ? `Nến đóng đã phá thân nến A (${aBodyLvl.toFixed(2)}) — chờ cập nhật sóng mới`
+          : ''
       };
     };
 
@@ -10474,7 +10485,7 @@
       if (validWaves[i].completed1414) { lastCompleted1414 = validWaves[i]; break; }
     }
 
-    // V12.9 Audit Fix: CHỈ xét bộ 3 pivot khoá MỚI NHẤT — nếu bộ mới nhất bị phá (C phá A hoặc nến đóng phá A)
+    // V12.9.1 Audit Fix: CHỈ xét bộ 3 pivot khoá MỚI NHẤT — chỉ coi là phá sóng khi có nến ĐÃ ĐÓNG vượt THÂN NẾN A
     // thì lập tức trả trạng thái chờ sóng mới (waitingNewWave: true), KHÔNG giữ/fallback về sóng cũ!
     const nP = pivs.length;
     const latest = buildWave(pivs[nP - 3], pivs[nP - 2], pivs[nP - 1], true);
