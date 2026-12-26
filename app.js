@@ -35,6 +35,7 @@
     { id: 'fibext_m15', name: 'Swing Fib Ext M15 (A→B→C & TP)', desc: '3 đường sóng A→B→C khung M15, line giá tại SWING và TP1/TP2/TP3', color: '#8b5cf6' },
     { id: 'fibext', name: 'Swing Fib Ext H1 (A→B→C & TP)', desc: '3 đường sóng A→B→C khung H1, line giá tại SWING và TP1/TP2/TP3', color: '#0d9488' },
     { id: 'fibext_h4', name: 'Swing Fib Ext H4 (A→B→C & TP)', desc: '3 đường sóng A→B→C khung H4, line giá tại SWING và TP1/TP2/TP3', color: '#d97706' },
+    { id: 'fibext_d1', name: 'Swing Fib Ext D1 (A→B→C & TP)', desc: '3 đường sóng A→B→C khung D1, line giá tại SWING và TP1/TP2/TP3', color: '#0f766e' },
     { id: 'fibext_swing50', name: 'SWING FIBONACCI EXT (50 nến)', desc: 'Chỉ báo riêng xét tổng N nến gần nhất (mặc định 50, chỉnh trên thẻ SMC), tự huỷ sóng cũ khi phá A', color: '#f43f5e' },
     { id: 'fibmtf', name: 'Target TP1/TP2/TP3 (FVG · Fib 0.5 · OB)', desc: 'TP1: FVG gần nhất · TP2: Fib 0.5 · TP3: OB phía trên/dưới', color: '#10b981' },
     { id: 'liq', name: 'Thanh khoản (4 nhóm)', desc: 'EQH/EQL, PDH/PDL, Swing H/L, Asia H/L', color: '#f97316' },
@@ -5108,7 +5109,7 @@
 
   function makeCoords(layout, b) {
     // Nới rộng khoảng trống bên phải biểu đồ cho thoáng (24%) + hỗ trợ kéo sang vùng tương lai
-    const baseRightPad = state.viewOffset <= 0 ? Math.max(12, Math.round(b.count * 0.24)) : 4;
+    const baseRightPad = Math.max(12, Math.round(b.count * 0.24));
     const rightPad = baseRightPad + (b.extraRight || 0);
     const span = Math.max(1, b.count + rightPad);
     const xOf = (idx) => PAD.left + ((idx - b.startIdx + 0.5) / span) * layout.plotW;
@@ -5824,9 +5825,10 @@
     if (state.indicators.fibext_m15 || _inspFor('15m', 0)) drawFibExtForTf('15m', 'M15', '#7c3aed', '#ec4899', '#f97316', { drawWaitingLabel: false });
     if (state.indicators.fibext !== false || _inspFor('1h', 0)) drawFibExtForTf('1h', 'H1', '#0d9488', '#e11d48', '#d97706', { drawWaitingLabel: true, waitYOffset: 16 });
     if (state.indicators.fibext_h4 || _inspFor('4h', 0)) drawFibExtForTf('4h', 'H4', '#0284c7', '#9333ea', '#f59e0b', { drawWaitingLabel: false });
+    if (state.indicators.fibext_d1 || _inspFor('1d', 0)) drawFibExtForTf('1d', 'D1', '#0f766e', '#be123c', '#f59e0b', { drawWaitingLabel: false });
     const _swBars = Math.max(15, Math.min(300, Math.floor(Number(state.cfg?.swingFibBars) || 50)));
     if (state.indicators.fibext_swing50 || _inspFor(state.tf, _swBars)) {
-      drawFibExtForTf(state.tf, `SW${_swBars}`, '#047857', '#be123c', '#7c3aed', { maxBars: _swBars, drawWaitingLabel: true, waitYOffset: 32 });
+      drawFibExtForTf(state.tf, `SW${_swBars} ${TF_LBL[state.tf] || state.tf.toUpperCase()}`, '#047857', '#be123c', '#7c3aed', { maxBars: _swBars, drawWaitingLabel: true, waitYOffset: 32 });
     }
 
     // Auto BOS / CHoCH / MSS (Trend Continuation & Reversal)
@@ -7321,10 +7323,13 @@
     if (!host) return;
     const _swBarsCard = Math.max(15, Math.min(300, Math.floor(Number(state.cfg?.swingFibBars) || 50)));
     const tfs = [
-      { tf: '4h', label: 'H4', indKey: 'fibext_h4' },
-      { tf: '1h', label: 'H1', indKey: 'fibext' },
+      { tf: '4h',  label: 'H4', indKey: 'fibext_h4' },
+      { tf: '1h',  label: 'H1', indKey: 'fibext' },
       { tf: '15m', label: 'M15', indKey: 'fibext_m15' },
-      { tf: state.tf, label: `SW${_swBarsCard}`, indKey: 'fibext_swing50', maxBars: _swBarsCard }
+      { tf: '1d',  label: 'D1', indKey: 'fibext_d1' },
+      { tf: '4h',  label: `SW${_swBarsCard} H4`,  indKey: 'fibext_swing50', maxBars: _swBarsCard },
+      { tf: '1h',  label: `SW${_swBarsCard} H1`,  indKey: 'fibext_swing50', maxBars: _swBarsCard },
+      { tf: '15m', label: `SW${_swBarsCard} M15`, indKey: 'fibext_swing50', maxBars: _swBarsCard }
     ];
     const tickerPrice = state.ticker[state.sym]?.price;
     const rows = tfs.map(c => _fibExtEvalFrame(c, tickerPrice));
@@ -7361,8 +7366,9 @@
       const onM15 = !!state.indicators.fibext_m15;
       const onH1 = state.indicators.fibext !== false;
       const onH4 = !!state.indicators.fibext_h4;
+      const onD1 = !!state.indicators.fibext_d1;
       const onSw = !!state.indicators.fibext_swing50;
-      const cnt = (onM15 ? 1 : 0) + (onH1 ? 1 : 0) + (onH4 ? 1 : 0) + (onSw ? 1 : 0);
+      const cnt = (onM15 ? 1 : 0) + (onH1 ? 1 : 0) + (onH4 ? 1 : 0) + (onD1 ? 1 : 0) + (onSw ? 1 : 0);
       if (cnt !== 1) return false;
       if (indKey === 'fibext') return onH1;
       return !!state.indicators[indKey];
@@ -7441,7 +7447,7 @@
     const tblRows = rows.map(r => {
       const ext = r.ext;
       if (!ext) {
-        return `<tr><td><b>${r.label}</b></td><td>—</td><td>${_fxTblStatusHtml(r)}</td><td class="fx-t-cell">—</td><td class="fx-t-cell">—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td></tr>`;
+        return `<tr><td><b>${r.label}</b></td><td>—</td><td>${_fxTblStatusHtml(r)}</td><td class="fx-t-cell">—</td><td class="fx-t-cell">—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td></tr>`;
       }
       const dTxt = ext.side === 'long' ? '<span style="color:#047857;font-weight:800">▲</span>' : '<span style="color:#b91c1c;font-weight:800">▼</span>';
       const confTxt = ext.confirmT ? _fxFmtT(ext.confirmT) : '—';
@@ -7454,8 +7460,11 @@
         <td class="mono">${fmtP(ext.C.price)}</td>
         <td class="mono fx-c-sl">${fmtP(ext.sl)}</td>
         <td class="mono fx-c-tp">${fmtP(ext.ext085)}</td>
+        <td class="mono fx-c-tp">${fmtP(ext.ext1)}</td>
+        <td class="mono fx-c-tp">${fmtP(ext.ext1272)}</td>
         <td class="mono fx-c-tp" style="color:#0284c7;font-weight:800">${fmtP(ext.ext1414)}</td>
         <td class="mono fx-c-tp">${fmtP(ext.ext1886)}</td>
+        <td class="mono fx-c-tp">${fmtP(ext.ext2618)}</td>
       </tr>`;
     }).join('');
 
@@ -7463,7 +7472,7 @@
     host.innerHTML = `
       <div class="fx-live-hd">
         <div>
-          <div class="fx-live-title">📐 Fib Ext Trực Tiếp V13.5 (Pivot) (M15 · H1 · H4 · SWING ${_swBarsCard}n)</div>
+          <div class="fx-live-title">📐 Fib Ext Trực Tiếp V13.6 (M15 · H1 · H4 · D1 · SW${_swBarsCard} riêng)</div>
           <div class="fx-live-sub">${symMeta().label} · Hồi ≥ <b>${(Math.max(0.1, Math.min(0.786, Number(state.cfg?.fibExtMinRetrace) || 0.236)) * 100).toFixed(1)}%</b> · Nến đóng · ${isFinite(liveDisp) ? `Giá: <b class="mono">${fmtP(liveDisp)}</b>` : 'Đang chờ giá'}</div>
         </div>
         <div class="fx-filter-pills">
@@ -7481,7 +7490,7 @@
       <div class="fx-tbl-wrap">
         <table class="fx-tbl">
           <thead>
-            <tr><th>Khung</th><th>Hướng</th><th>Trạng thái</th><th>XN sóng</th><th>HT / Phá</th><th>C</th><th>SL</th><th>0.85</th><th style="color:#0284c7">1.414★</th><th>1.886</th></tr>
+            <tr><th>Khung</th><th>Hướng</th><th>Trạng thái</th><th>XN sóng</th><th>HT / Phá</th><th>C</th><th>SL</th><th>0.85</th><th>1</th><th>1.272</th><th style="color:#0284c7">1.414★</th><th>1.886</th><th>2.618</th></tr>
           </thead>
           <tbody>${tblRows}</tbody>
         </table>
@@ -7541,7 +7550,7 @@
               const dBadge = p.newSide === 'short' ? '<span style="color:#b91c1c;font-weight:800">▼ GIẢM</span>' : '<span style="color:#047857;font-weight:800">▲ TĂNG</span>';
               return `<tr class="fx-brk-row ${isInsp ? 'is-inspecting' : ''}" data-fx-inspect="${lb.tf}|${lb.maxBars || 0}|${lb.label || lb.tf.toUpperCase()}" title="Chạm để soi đường dự phóng 0.618 trên biểu đồ">
                 <td><b>${lb.label || lb.tf.toUpperCase()}</b><div>${dBadge}</div></td>
-                <td class="mono" style="text-align:left;font-size:8.8px"><b style="color:#7e22ce">0.618: ${fmtP(p.proj0618)}</b><div style="color:var(--text-3)">C: ${fmtP(p.cPrice)} · Hồi max ${p.maxRetrPct.toFixed(1)}%</div>${p.newExt ? `<div style="margin-top:2px;color:#0284c7;font-size:8.2px"><b>Fib Ext mới (${p.newExt.anchorLabel}):</b> 0.85: ${fmtP(p.newExt.ext085)} · <b>1.414★: ${fmtP(p.newExt.ext1414)}</b> · 1.886: ${fmtP(p.newExt.ext1886)}</div>` : ''}</td>
+                <td class="mono" style="text-align:left;font-size:8.8px"><b style="color:#7e22ce">0.618: ${fmtP(p.proj0618)}</b><div style="color:var(--text-3)">C: ${fmtP(p.cPrice)} · Hồi max ${p.maxRetrPct.toFixed(1)}%</div>${p.newExt ? `<div style="margin-top:2px;color:#0284c7;font-size:8.2px"><b>Fib Ext (${p.newExt.anchorLabel}):</b> 0.85: ${fmtP(p.newExt.ext085)} · 1: ${fmtP(p.newExt.ext1)} · 1.272: ${fmtP(p.newExt.ext1272)} · <b>1.414★: ${fmtP(p.newExt.ext1414)}</b> · 1.886: ${fmtP(p.newExt.ext1886)} · 2.618: ${fmtP(p.newExt.ext2618)}</div>` : ''}</td>
                 <td style="text-align:right"><span class="fx-proj-pill ${p.statusCls}">${p.statusLbl}</span><div style="font-size:8px;color:var(--text-3);margin-top:2px">${p.detail}</div></td>
               </tr>`;
             }).join('');
@@ -7582,6 +7591,7 @@
           state.indicators.fibext_m15 = (target === 'fibext_m15');
           state.indicators.fibext = (target === 'fibext');
           state.indicators.fibext_h4 = (target === 'fibext_h4');
+          state.indicators.fibext_d1 = (target === 'fibext_d1');
           state.indicators.fibext_swing50 = (target === 'fibext_swing50');
         }
         storage.set('t49_inds_v31', state.indicators);
@@ -7703,8 +7713,11 @@
         <td class="mono">${fmtP(ext.C.price)}</td>
         <td class="mono fx-c-sl">${fmtP(ext.sl)}</td>
         <td class="mono fx-c-tp">${fmtP(ext.ext085)}</td>
+        <td class="mono fx-c-tp">${fmtP(ext.ext1)}</td>
+        <td class="mono fx-c-tp">${fmtP(ext.ext1272)}</td>
         <td class="mono fx-c-tp" style="color:#0284c7;font-weight:800">${fmtP(ext.ext1414)}</td>
         <td class="mono fx-c-tp">${fmtP(ext.ext1886)}</td>
+        <td class="mono fx-c-tp">${fmtP(ext.ext2618)}</td>
       </tr>`;
     }).join('');
 
@@ -7725,7 +7738,7 @@
       <div class="fx-tbl-wrap">
         <table class="fx-tbl">
           <thead>
-            <tr><th>Khung</th><th>Hướng</th><th>Trạng thái</th><th>XN sóng</th><th>HT / Phá</th><th>C</th><th>SL</th><th>0.85</th><th style="color:#0284c7">1.414★</th><th>1.886</th></tr>
+            <tr><th>Khung</th><th>Hướng</th><th>Trạng thái</th><th>XN sóng</th><th>HT / Phá</th><th>C</th><th>SL</th><th>0.85</th><th>1</th><th>1.272</th><th style="color:#0284c7">1.414★</th><th>1.886</th><th>2.618</th></tr>
           </thead>
           <tbody>${trHtml}</tbody>
         </table>
@@ -14508,7 +14521,7 @@
 
   canvas.addEventListener('pointerup', () => { state.drag = null; });
   canvas.addEventListener('dblclick', () => { state.pricePadScale = 1; state.pricePan = 0; state.scaleAuto = true; $('#btnScaleAuto')?.classList.add('active'); renderChart(); toast('Đã căn lại trục giá tự động'); });
-  canvas.addEventListener('pointerleave', () => { state.cross = null; state.drag = null; renderChart(); });
+  canvas.addEventListener('pointerleave', () => { state.cross = null; if (!state.drag) renderChart(); });
 
   canvas.addEventListener('wheel', (ev) => {
     ev.preventDefault();
@@ -15031,7 +15044,7 @@
   if ($('#btnIndDefaultSmc')) {
     $('#btnIndDefaultSmc').addEventListener('click', () => {
       INDICATOR_DEFS.forEach(d => { state.indicators[d.id] = false; });
-      ['swing', 'bos', 'sweep', 'fvg', 'ifvg', 'ob', 'iob', 'fibauto', 'fibext_m15', 'fibext', 'fibext_h4', 'fibext_swing50', 'liq', 'chartpat', 'reversal', 'dailybias', 'ema50', 'vol', 'rsi', 'atr'].forEach(k => { state.indicators[k] = true; });
+      ['swing', 'bos', 'sweep', 'fvg', 'ifvg', 'ob', 'iob', 'fibauto', 'fibext_m15', 'fibext', 'fibext_h4', 'fibext_d1', 'fibext_swing50', 'liq', 'chartpat', 'reversal', 'dailybias', 'ema50', 'vol', 'rsi', 'atr'].forEach(k => { state.indicators[k] = true; });
       storage.set('t49_inds_v31', state.indicators);
       renderIndModal();
       refreshUI();
@@ -15086,6 +15099,7 @@
   // ==================== LIVE WEBSOCKET STREAM (AUTO-UPDATE CANVAS) ====================
   let liveWs = null;
   let liveWsKey = '';
+  let _wsSigLastTs = 0;
 
   function closeLiveWs() {
     if (liveWs) { try { liveWs.close(); } catch {} liveWs = null; }
@@ -15135,9 +15149,10 @@
           state.isLive[keyOf()] = true;
           updateTickerFromCandles(state.sym, arr);
           updateConnPill();
-          if (state.chartMode === 'canvas') renderChart();
+          if (state.chartMode === 'canvas' && !state.drag) renderChart();
           renderWatchlist();
-          renderSignalsPanel();
+          const _nowWs = Date.now();
+          if (!_nowWs || !_wsSigLastTs || _nowWs - _wsSigLastTs > 3000) { _wsSigLastTs = _nowWs; renderSignalsPanel(); }
           runAutoBots();
           renderPaper();
           renderAutoBots();
