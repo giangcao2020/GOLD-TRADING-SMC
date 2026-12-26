@@ -1471,9 +1471,9 @@
     updateConnPill();
     // V4.9 Fast Load Giai đoạn 1: tải nhanh dữ liệu cốt lõi để hiện biểu đồ & tín hiệu ngay (<1s)
     const _isExtXau = (_symLoad === 'PAXGUSDT' && state.xauFeed && state.xauFeed.provider !== 'paxg' && (state.xauFeed.apiKey || '').trim());
-    const _coreTfs = [...new Set([state.tf === '45m' ? '15m' : state.tf, '15m', '1h', '4h'])];
+    const _coreTfs = [...new Set([state.tf === '45m' ? '15m' : state.tf, '15m', '1h', '4h', ...(!_isExtXau ? ['1d'] : [])])];
     await Promise.all(_coreTfs.map(tfReq => {
-      const lim = tfReq === '15m' ? 1000 : (tfReq === '1h' ? 800 : 400);
+      const lim = tfReq === '15m' ? 1000 : (tfReq === '1h' ? 800 : (tfReq === '1d' ? 250 : 400));
       return fetchKlines(_symLoad, tfReq, lim);
     }));
     if (_symLoad !== state.sym) return;
@@ -1494,7 +1494,7 @@
           fetchKlines(_symLoad, '2h', 720),
           fetchKlines(_symLoad, '4h', 360),
           fetchKlines(_symLoad, '30m', 400),
-          fetchKlines(_symLoad, '1d', 90),
+          fetchKlines(_symLoad, '1d', 250),
           fetchKlines(_symLoad, '1w', 60)
         ]);
         if (_symLoad === state.sym) refreshUI();
@@ -7520,7 +7520,7 @@
     host.innerHTML = `
       <div class="fx-live-hd">
         <div>
-          <div class="fx-live-title">📐 Fib Ext Trực Tiếp V13.9 (M15 · H1 · H4 · D1 · SW${_swBarsCard} riêng)</div>
+          <div class="fx-live-title">📐 Fib Ext Trực Tiếp V14.0 (M15 · H1 · H4 · D1 · SW${_swBarsCard} riêng)</div>
           <div class="fx-live-sub">${symMeta().label} · Hồi ≥ <b>${(Math.max(0.1, Math.min(0.786, Number(state.cfg?.fibExtMinRetrace) || 0.236)) * 100).toFixed(1)}%</b> · Nến đóng · ${isFinite(liveDisp) ? `Giá: <b class="mono">${fmtP(liveDisp)}</b>` : 'Đang chờ giá'}</div>
         </div>
         <div class="fx-filter-pills">
@@ -7633,14 +7633,17 @@
       })()}
       ${(() => {
         const coreLabels = ['M15', 'H1', 'H4', 'D1'];
+        const dec = (symMeta().dec != null) ? symMeta().dec : 2;
         const items = coreLabels.map(lbl => {
           const r = rows.find(x => x.label === lbl && !(Number(x.maxBars) > 0));
           const ext = r?.ext || null;
           if (!ext || !ext.A || !ext.B || !ext.C) {
-            return { lbl, ok: false, mode: '—', a: '—', b: '—', c: '—', maxPct: '0.0', line: `${lbl} | Chưa có sóng` };
+            const pack = `${lbl}:0:0:0:0:0`;
+            return { lbl, ok: false, mode: '—', isProj: false, a: '—', b: '—', c: '—', maxPct: '0.0', pack, line: pack };
           }
           const isProj = r.status === 'expired' && ext.brokenType === 'c_broke_a';
           const mode = isProj ? 'C phá A' : 'Hiệu lực';
+          const mFlag = isProj ? 1 : 0;
           let maxNum = 0;
           if (isProj) {
             const liveArr = state.candles[keyOf(state.sym, r.tf)] || [];
@@ -7648,15 +7651,14 @@
             const p = (typeof _evalCBrokeAProjection === 'function') ? _evalCBrokeAProjection(ext, liveArr, liveP, r.tf) : ext.proj0618;
             if (p && Number.isFinite(p.maxRetrPct)) maxNum = p.maxRetrPct;
           }
-          const dec = (symMeta().dec != null) ? symMeta().dec : 2;
           const aS = Number(ext.A.price).toFixed(dec);
           const bS = Number(ext.B.price).toFixed(dec);
           const cS = Number(ext.C.price).toFixed(dec);
           const mS = maxNum.toFixed(1);
-          const line = `${lbl} | ${mode} | A=${aS} | B=${bS} | C=${cS} | Max=${mS}%`;
-          return { lbl, ok: true, mode, isProj, a: fmtP(ext.A.price), b: fmtP(ext.B.price), c: fmtP(ext.C.price), maxPct: mS, line };
+          const pack = `${lbl}:${mFlag}:${aS}:${bS}:${cS}:${mS}`;
+          return { lbl, ok: true, mode, isProj, a: fmtP(ext.A.price), b: fmtP(ext.B.price), c: fmtP(ext.C.price), maxPct: mS, pack, line: pack };
         });
-        const allText = [`${symMeta().label} · Web V13.9 → Pine V14.4`, ...items.map(it => it.line)].join('\n');
+        const allPack = items.map(it => it.pack).join(';');
         const trs = items.map(it => `<tr>
           <td><b>${it.lbl}</b></td>
           <td><span class="fx-st-mini ${it.ok ? (it.isProj ? 'waitnew' : 'valid') : 'done'}">${it.mode}</span></td>
@@ -7664,12 +7666,15 @@
           <td class="mono">${it.b}</td>
           <td class="mono">${it.c}</td>
           <td class="mono">${it.ok ? (it.isProj ? it.maxPct + '%' : '—') : '—'}</td>
-          <td>${it.ok ? `<button type="button" class="fx-pill" style="padding:1px 6px;font-size:8.6px" data-fx-copy-txt="${it.line.replace(/"/g, '&quot;')}">Copy</button>` : '—'}</td>
+          <td>${it.ok ? `<button type="button" class="fx-pill" style="padding:1px 6px;font-size:8.6px" data-fx-copy-txt="${it.pack}">Copy</button>` : '—'}</td>
         </tr>`).join('');
         return `<div class="fx-proj-wrap" style="margin-top:8px">
           <div class="fx-proj-hd" style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap">
-            <span>📋 Copy thông số sang TradingView (Pine V14.4)</span>
-            <button type="button" class="fx-pill active" style="padding:2px 8px;font-size:8.8px" data-fx-copy-txt="${allText.replace(/"/g, '&quot;')}">Copy 4 khung</button>
+            <span>📋 Copy 1 dòng dán vào Pine V14.5 (tự điền 4 khung)</span>
+            <button type="button" class="fx-pill active" style="padding:2px 8px;font-size:8.8px" data-fx-copy-txt="${allPack}">Copy 4 khung</button>
+          </div>
+          <div style="padding:4px 6px 2px">
+            <input type="text" readonly value="${allPack}" onclick="this.select()" style="width:100%;font-size:9px;font-family:monospace;padding:3px 6px;border:1px solid var(--border);border-radius:4px;background:var(--bg);color:var(--text-1)" aria-label="Chuỗi copy 4 khung sang TradingView" />
           </div>
           <div class="fx-tbl-wrap">
             <table class="fx-tbl">
