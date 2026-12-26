@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-<title>XAUUSD / BTCUSDT SMC PRO V13.1 — Body Confirm & Fib Ext · Telegram 24/7</title>
+<title>XAUUSD / BTCUSDT SMC PRO V13.2 — Pivot Sync & Per-TF Config · Telegram 24/7</title>
 <link rel="stylesheet" href="style.css?v=95" />
 
 
@@ -162,7 +162,7 @@
   <header class="topbar">
     <div class="brand">
       <div class="brand-badge">XP</div>
-      <span id="brandTitle">XAUUSD SMC PRO</span><span style="font-size:9.5px;font-weight:700;color:var(--gold);background:var(--gold-soft);padding:1px 5px;border-radius:4px">V13.1</span>
+      <span id="brandTitle">XAUUSD SMC PRO</span><span style="font-size:9.5px;font-weight:700;color:var(--gold);background:var(--gold-soft);padding:1px 5px;border-radius:4px">V13.2</span>
     </div>
     <div class="sep"></div>
 
@@ -737,6 +737,10 @@
         <label>IOB Lookback: <input type="number" id="cfgIobLen" min="2" max="10" value="3" /></label>
         <label>Swing Fib Ext (nến): <input type="number" id="cfgSwingFibBars" min="15" max="300" value="50" /></label>
         <label>Hồi tối thiểu Fib Ext: <input type="number" id="cfgFibExtMinRetrace" min="0.1" max="0.786" step="0.01" value="0.236" title="Tỷ lệ hồi quy tối thiểu của điểm C trên sóng A→B (áp dụng cho cả BTC và XAU)" /></label>
+        <label>Pivot M15: <input type="number" id="cfgPivotM15" min="2" max="20" value="5" title="Độ dài Pivot (L/R) cho khung M15" /></label>
+        <label>Pivot H1: <input type="number" id="cfgPivotH1" min="2" max="20" value="3" title="Độ dài Pivot (L/R) cho khung H1" /></label>
+        <label>Pivot H4: <input type="number" id="cfgPivotH4" min="2" max="20" value="2" title="Độ dài Pivot (L/R) cho khung H4" /></label>
+        <label>Pivot D1: <input type="number" id="cfgPivotD1" min="2" max="20" value="2" title="Độ dài Pivot (L/R) cho khung D1" /></label>
         <span style="font-size:11px;color:var(--text-3);margin-left:auto">Áp dụng tức thì trên <b>SMC Canvas</b></span>
       </div>
       <div class="ind-grid" id="indGrid"></div>
@@ -823,6 +827,6 @@
 
 <div id="toast"></div>
 
-<script src="app.js?v=207"></script>
+<script src="app.js?v=208"></script>
 </body>
 </html>

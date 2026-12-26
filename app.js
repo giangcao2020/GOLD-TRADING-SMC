@@ -74,7 +74,7 @@
     scaleLog: false,
     scaleAuto: true,
     indicators: storage.get('t49_inds_v31', { swing: true, bos: true, sweep: true, fvg: true, ifvg: true, ob: true, iob: true, fibauto: false, fibext_m15: false, fibext: true, fibext_h4: false, fibext_swing50: true, fibmtf: false, liq: true, chartpat: true, reversal: true, dailybias: true, ema50: true, vol: true, rsi: true, atr: true }),
-    cfg: storage.get('t49_cfg_v25', { swingLen: 5, fibLen: 5, iobLen: 3, swingFibBars: 50, fibExtMinRetrace: 0.236 }),
+    cfg: storage.get('t49_cfg_v25', { swingLen: 5, fibLen: 5, iobLen: 3, swingFibBars: 50, fibExtMinRetrace: 0.236, fibExtPivotM15: 5, fibExtPivotH1: 3, fibExtPivotH4: 2, fibExtPivotD1: 2 }),
     candles: {},      // key: `${sym}_${tf}` -> [{t,o,h,l,c,v}]
     rawCandles: {},   // unshifted PAXGUSDT candles to prevent offset drift
     spotXau: null,
@@ -6825,7 +6825,7 @@
     const neutral = { label: 'CHỜ XÁC NHẬN', cls: 'neutral', smcTag: '—', detail: 'Chưa đủ dữ liệu BOS/CHoCH', stateBias: 'UNKNOWN', lastEv: null };
     if (!arr || arr.length < 20 || typeof detectStructure !== 'function' || !ext) return neutral;
     let st = null;
-    try { st = detectStructure(arr, state.cfg?.swingLen || 5, { symbol: state.sym, timeframe: tf }); } catch (_) { return neutral; }
+    try { st = detectStructure(arr, _getPivotLenForTf(tf, state.cfg?.swingLen || 5), { symbol: state.sym, timeframe: tf }); } catch (_) { return neutral; }
     if (!st) return neutral;
 
     const fromT = Number(ext.B?.t) || 0;
@@ -7143,7 +7143,7 @@
     host.innerHTML = `
       <div class="fx-live-hd">
         <div>
-          <div class="fx-live-title">📐 Fib Ext Trực Tiếp V13.1 (Body) (M15 · H1 · H4 · SWING ${_swBarsCard}n)</div>
+          <div class="fx-live-title">📐 Fib Ext Trực Tiếp V13.2 (Pivot) (M15 · H1 · H4 · SWING ${_swBarsCard}n)</div>
           <div class="fx-live-sub">${symMeta().label} · Hồi ≥ <b>${(Math.max(0.1, Math.min(0.786, Number(state.cfg?.fibExtMinRetrace) || 0.236)) * 100).toFixed(1)}%</b> · Nến đóng · ${isFinite(liveDisp) ? `Giá: <b class="mono">${fmtP(liveDisp)}</b>` : 'Đang chờ giá'}</div>
         </div>
         <div class="fx-filter-pills">
@@ -10613,59 +10613,62 @@
   // - CHỈ dùng nến đã đóng (bỏ nến cuối đang chạy)
   // - Đỉnh swing: cao hơn 2 nến trái & 2 nến phải + có nến đã đóng cửa dưới đáy nến đỉnh (lockIdx)
   // - Đáy swing: thấp hơn 2 nến trái & 2 nến phải + có nến đã đóng cửa trên đỉnh nến đáy (lockIdx)
+  // V13.2: Thông số Pivot (L/R) theo từng khung thời gian (có thể chỉnh trong Chỉ báo SMC)
+  function _getPivotLenForTf(tfKey, fallback = 5) {
+    const k = String(tfKey || '').toLowerCase();
+    const cfg = state.cfg || {};
+    let v;
+    if (k === '15m' || k === 'm15') v = cfg.fibExtPivotM15 ?? 5;
+    else if (k === '1h' || k === 'h1') v = cfg.fibExtPivotH1 ?? 3;
+    else if (k === '4h' || k === 'h4') v = cfg.fibExtPivotH4 ?? 2;
+    else if (k === '1d' || k === 'd1' || k === 'd') v = cfg.fibExtPivotD1 ?? 2;
+    else v = Number(fallback) || 5;
+    return Math.max(2, Math.min(20, Math.floor(Number(v) || 5)));
+  }
+
+  // V13.2: Dùng trực tiếp các Pivot đã xác nhận từ detectPivots(closed, L) (theo THÂN NẾN bodyPrice),
+  // KHÔNG quét/khoá bằng nến liền kề; chỉ giữ râu nến (h/l) ở .price để kéo Fibonacci Extension.
   function _getLockedSwingPivotsPdf(arr, opts = {}) {
-    if (!arr || arr.length < 8) return { pivs: [], closed: [], winStartIdx: 0 };
+    if (!arr || arr.length < 8) return { pivs: [], closed: [], winStartIdx: 0, pivotLen: 2 };
     const allClosed = arr.slice(0, -1); // Bỏ nến đang chạy cuối cùng
     const maxBars = Number(opts?.maxBars) > 0 ? Math.floor(Number(opts.maxBars)) : 0;
     const winStartIdx = (maxBars > 0 && allClosed.length > maxBars) ? (allClosed.length - maxBars) : 0;
     const closed = winStartIdx > 0 ? allClosed.slice(winStartIdx) : allClosed;
     const n = closed.length;
-    if (n < 5) return { pivs: [], closed, winStartIdx };
+    const L = Math.max(2, Math.min(20, Math.floor(Number(opts?.pivotLen) || 5)));
+    if (n < L * 2 + 1) return { pivs: [], closed, winStartIdx, pivotLen: L };
 
-    // V13.1: Xác định swing, khoá nến, gộp trùng và gắn nhãn HH/HL/LH/LL HOÀN TOÀN theo THÂN NẾN (bodyHi/bodyLo);
-    // chỉ giữ râu nến (h/l) ở .price để kéo Fibonacci Extension.
+    const pv = detectPivots(closed, L);
     const _bHiOf = (b) => Math.max(Number(b.o), Number(b.c));
     const _bLoOf = (b) => Math.min(Number(b.o), Number(b.c));
     const raw = [];
-    for (let i = 2; i < n - 2; i++) {
-      const hi = Number(closed[i].h), lo = Number(closed[i].l);
-      const bodyLo = _bLoOf(closed[i]), bodyHi = _bHiOf(closed[i]);
-      const isHi = bodyHi > _bHiOf(closed[i - 2]) && bodyHi > _bHiOf(closed[i - 1])
-                && bodyHi >= _bHiOf(closed[i + 1]) && bodyHi >= _bHiOf(closed[i + 2]);
-      const isLo = bodyLo < _bLoOf(closed[i - 2]) && bodyLo < _bLoOf(closed[i - 1])
-                && bodyLo <= _bLoOf(closed[i + 1]) && bodyLo <= _bLoOf(closed[i + 2]);
-      if (isHi) {
-        let lockIdx = -1;
-        for (let k = i + 1; k < n; k++) {
-          if (Number(closed[k].c) < bodyLo) { lockIdx = k; break; }
-        }
-        if (lockIdx !== -1) {
-          raw.push({
-            idx: i, globalIdx: winStartIdx + i, t: closed[i].t || 0, kind: 'H',
-            price: hi,           // râu cao nhất CHỈ dùng khi kéo Fib
-            bodyPrice: bodyHi,   // thân nến dùng xác nhận High/Low & phá vỡ
-            bodyLo, bodyHi,
-            lockIdx, lockT: closed[lockIdx].t || 0,
-            confirmIdx: Math.max(i + 2, lockIdx)
-          });
-        }
-      }
-      if (isLo) {
-        let lockIdx = -1;
-        for (let k = i + 1; k < n; k++) {
-          if (Number(closed[k].c) > bodyHi) { lockIdx = k; break; }
-        }
-        if (lockIdx !== -1) {
-          raw.push({
-            idx: i, globalIdx: winStartIdx + i, t: closed[i].t || 0, kind: 'L',
-            price: lo,           // râu thấp nhất CHỈ dùng khi kéo Fib
-            bodyPrice: bodyLo,   // thân nến dùng xác nhận High/Low & phá vỡ
-            bodyLo, bodyHi,
-            lockIdx, lockT: closed[lockIdx].t || 0,
-            confirmIdx: Math.max(i + 2, lockIdx)
-          });
-        }
-      }
+    for (const p of (pv.highs || [])) {
+      const bar = closed[p.idx];
+      if (!bar) continue;
+      const bodyLo = _bLoOf(bar), bodyHi = _bHiOf(bar);
+      const confirmIdx = Math.min(n - 1, p.idx + L);
+      raw.push({
+        idx: p.idx, globalIdx: winStartIdx + p.idx, t: bar.t || 0, kind: 'H',
+        price: Number(bar.h),                // râu cao nhất CHỈ dùng khi kéo Fib
+        bodyPrice: Number(p.bodyPrice ?? bodyHi),
+        bodyLo, bodyHi,
+        lockIdx: confirmIdx, lockT: closed[confirmIdx]?.t || bar.t || 0,
+        confirmIdx
+      });
+    }
+    for (const p of (pv.lows || [])) {
+      const bar = closed[p.idx];
+      if (!bar) continue;
+      const bodyLo = _bLoOf(bar), bodyHi = _bHiOf(bar);
+      const confirmIdx = Math.min(n - 1, p.idx + L);
+      raw.push({
+        idx: p.idx, globalIdx: winStartIdx + p.idx, t: bar.t || 0, kind: 'L',
+        price: Number(bar.l),                // râu thấp nhất CHỈ dùng khi kéo Fib
+        bodyPrice: Number(p.bodyPrice ?? bodyLo),
+        bodyLo, bodyHi,
+        lockIdx: confirmIdx, lockT: closed[confirmIdx]?.t || bar.t || 0,
+        confirmIdx
+      });
     }
     raw.sort((a, b) => a.idx - b.idx || (a.kind === 'L' ? -1 : 1));
     const alt = [];
@@ -10689,7 +10692,7 @@
       prevL = p.bodyLo;
       return { ...p, tag };
     });
-    return { pivs, closed, winStartIdx };
+    return { pivs, closed, winStartIdx, pivotLen: L };
   }
 
   // V12.9.2 (v=205): Chuẩn Trend-Based Fibonacci Extension (A→B→C) áp dụng thống nhất cho CẢ BTC/USDT và XAU/USD:
@@ -10702,7 +10705,8 @@
     const maxBars = Number(opts?.maxBars) > 0 ? Math.floor(Number(opts.maxBars)) : 0;
     const rawMinRetr = opts?.minRetrace != null ? Number(opts.minRetrace) : Number(state.cfg?.fibExtMinRetrace);
     const minRetrace = Number.isFinite(rawMinRetr) ? Math.max(0.10, Math.min(0.786, rawMinRetr)) : 0.236;
-    const { pivs, closed, winStartIdx } = _getLockedSwingPivotsPdf(h1Arr, { maxBars });
+    const pLen = opts?.pivotLen ? Math.max(2, Math.min(20, Math.floor(Number(opts.pivotLen)))) : _getPivotLenForTf(tfKey, swingLen);
+    const { pivs, closed, winStartIdx, pivotLen: usedPLen } = _getLockedSwingPivotsPdf(h1Arr, { maxBars, pivotLen: pLen });
     if (pivs.length < 3) return null;
 
     const buildWave = (A, B, C, allowBroken = false) => {
@@ -10726,17 +10730,10 @@
       const retrace = isLong ? (B.price - C.price) / leg : (C.price - B.price) / leg;
       const bodyBrokeA = isLong ? (cBody <= aBody) : (cBody >= aBody);
 
-      // Quét sớm ngay sau B xem có nến nào đóng cửa phá thân A chưa
-      let earlyBrkIdx = -1;
-      for (let k = Math.max(0, (B.idx ?? 0) + 1); k < closed.length; k++) {
-        const bar = closed[k];
-        if (isLong ? Number(bar.c) < aBody : Number(bar.c) > aBody) { earlyBrkIdx = k; break; }
-      }
-
-      // Trường hợp thân C (hoặc nến đóng) đã phá qua thân A: báo ngay tại nến đóng đầu tiên phá thân A
-      if (bodyBrokeA || (earlyBrkIdx !== -1 && earlyBrkIdx <= C.idx)) {
+      // V13.2: Xác định hoàn toàn theo bộ Pivot A -> B -> C đã xác nhận (không quét nến liền kề sau B)
+      if (bodyBrokeA) {
         if (!allowBroken) return null;
-        const firstBrkIdx = earlyBrkIdx !== -1 ? earlyBrkIdx : C.idx;
+        const firstBrkIdx = C.idx;
         const _symFmt = sym || state.sym;
         const _pC = typeof fmtP === 'function' ? fmtP(cBody, _symFmt) : cBody.toFixed(2);
         const _pA = typeof fmtP === 'function' ? fmtP(aBody, _symFmt) : aBody.toFixed(2);
@@ -10761,7 +10758,7 @@
           invalidatedA: true,
           brokenWave: true,
           waitingNewWave: true,
-          brokenReason: `Thân nến đóng phá thân A (${_pA}) · B (${_pB}) · C (${_pC}) — chờ sóng mới`
+          brokenReason: `Pivot C (${_pC}) phá thân Pivot A (${_pA}) · B (${_pB}) — chờ sóng mới`
         };
       }
 
@@ -10777,7 +10774,7 @@
       const sl = A.price;
 
       // Quét theo trình tự thời gian TỪ SAU C: ưu tiên sự kiện xảy ra trước (ĐẠT 1.414 hoặc PHÁ CỰC A)
-      const startK = Math.max(C.confirmIdx ?? (C.idx + 2), C.idx + 1);
+      const startK = Math.max(C.confirmIdx ?? (C.idx + usedPLen), C.idx + 1);
       let hit1414Idx = -1;
       let invalidatedAIdx = -1;
       for (let k = startK; k < closed.length; k++) {
@@ -10850,7 +10847,8 @@
 
   function detectSwingFibExt(arr, bars = 50, sym = '', tfKey = '') {
     const nBars = Math.max(15, Math.min(300, Math.floor(Number(bars) || 50)));
-    return detectH1FibExtension(arr, 5, sym, tfKey, { maxBars: nBars });
+    const pLen = _getPivotLenForTf(tfKey || state.tf, state.cfg?.swingLen || 5);
+    return detectH1FibExtension(arr, pLen, sym, tfKey || state.tf, { maxBars: nBars, pivotLen: pLen });
   }
 
   function buildBtcFibExtSignalsForSym(sym, limit = 100) {
@@ -11558,7 +11556,7 @@
 
     // Đồng bộ 1-1 sóng đang kẻ trên biểu đồ cho khung này (BẮT BUỘC xét SL/TP/hết hạn)
     if (typeof detectH1FibExtension === 'function') {
-      const drawn = detectH1FibExtension(arr, 5, sym, tfKey);
+      const drawn = detectH1FibExtension(arr, _getPivotLenForTf(tfKey, state.cfg?.swingLen || 5), sym, tfKey);
       // Đối chiếu cả cấu trúc mới nhất tại nến đã đóng, không chỉ tại thời điểm C.
       const drawnDirectionAllowed = Boolean(drawn && drawn.C && !conflictsWithLatestBosChoch(
         drawn.side === 'long', arr.length - 1
@@ -14233,6 +14231,10 @@
     if ($('#cfgIobLen')) $('#cfgIobLen').value = state.cfg?.iobLen || 3;
     if ($('#cfgSwingFibBars')) $('#cfgSwingFibBars').value = state.cfg?.swingFibBars || 50;
     if ($('#cfgFibExtMinRetrace')) $('#cfgFibExtMinRetrace').value = state.cfg?.fibExtMinRetrace ?? 0.236;
+    if ($('#cfgPivotM15')) $('#cfgPivotM15').value = state.cfg?.fibExtPivotM15 ?? 5;
+    if ($('#cfgPivotH1')) $('#cfgPivotH1').value = state.cfg?.fibExtPivotH1 ?? 3;
+    if ($('#cfgPivotH4')) $('#cfgPivotH4').value = state.cfg?.fibExtPivotH4 ?? 2;
+    if ($('#cfgPivotD1')) $('#cfgPivotD1').value = state.cfg?.fibExtPivotD1 ?? 2;
     $('#indGrid').innerHTML = INDICATOR_DEFS.map(d => {
       const on = Boolean(state.indicators[d.id]);
       return `<div class="ind-item ${on ? 'on' : ''}" data-ind="${d.id}">
@@ -14651,11 +14653,11 @@
     });
   }
   if ($('#btnQuickInd')) $('#btnQuickInd').addEventListener('click', () => { renderIndModal(); openModal('modalInd'); });
-  ['cfgSwingLen', 'cfgFibLen', 'cfgIobLen', 'cfgSwingFibBars', 'cfgFibExtMinRetrace'].forEach(id => {
+  ['cfgSwingLen', 'cfgFibLen', 'cfgIobLen', 'cfgSwingFibBars', 'cfgFibExtMinRetrace', 'cfgPivotM15', 'cfgPivotH1', 'cfgPivotH4', 'cfgPivotD1'].forEach(id => {
     const el = $('#' + id);
     if (!el) return;
     el.addEventListener('change', () => {
-      if (!state.cfg) state.cfg = { swingLen: 5, fibLen: 5, iobLen: 3, swingFibBars: 50, fibExtMinRetrace: 0.236 };
+      if (!state.cfg) state.cfg = { swingLen: 5, fibLen: 5, iobLen: 3, swingFibBars: 50, fibExtMinRetrace: 0.236, fibExtPivotM15: 5, fibExtPivotH1: 3, fibExtPivotH4: 2, fibExtPivotD1: 2 };
       if (id === 'cfgSwingFibBars') {
         const v = Math.max(15, Math.min(300, Math.floor(+el.value || 50)));
         el.value = v;
@@ -14683,8 +14685,14 @@
       if (id === 'cfgSwingLen') state.cfg.swingLen = v;
       if (id === 'cfgFibLen') state.cfg.fibLen = v;
       if (id === 'cfgIobLen') state.cfg.iobLen = v;
+      if (id === 'cfgPivotM15') state.cfg.fibExtPivotM15 = v;
+      if (id === 'cfgPivotH1') state.cfg.fibExtPivotH1 = v;
+      if (id === 'cfgPivotH4') state.cfg.fibExtPivotH4 = v;
+      if (id === 'cfgPivotD1') state.cfg.fibExtPivotD1 = v;
       storage.set('t49_cfg_v25', state.cfg);
       renderChart();
+      if (typeof renderFibExtLiveCard === 'function') renderFibExtLiveCard();
+      if (typeof renderSignalsPanel === 'function') renderSignalsPanel();
       toast('Đã cập nhật thông số Pivot');
     });
   });
