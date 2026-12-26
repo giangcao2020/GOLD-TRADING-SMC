@@ -5473,6 +5473,30 @@
             ctx.font = 'bold 9px monospace';
             ctx.textAlign = 'right';
             ctx.fillText(`${tfLabel} DP 0.618 (${_p0618.newSide === 'short' ? '▼' : '▲'}): ${fmtP(_p0618.proj0618)}`, _xE - 6, Math.max(PAD.top + 12, _yP - 4));
+            if (_p0618.newExt) {
+              const _ne = _p0618.newExt;
+              const _xS2 = _xS;
+              const _lvls = [
+                { k: '0.85',  p: _ne.ext085,  col: 'rgba(14,165,233,0.72)', lw: 1.0 },
+                { k: '1.0',   p: _ne.ext1,    col: 'rgba(14,165,233,0.80)', lw: 1.1 },
+                { k: '1.272', p: _ne.ext1272, col: 'rgba(2,132,199,0.78)',  lw: 1.1 },
+                { k: '1.414 ★', p: _ne.ext1414, col: '#0284c7', lw: 1.9 },
+                { k: '1.886', p: _ne.ext1886, col: 'rgba(124,58,237,0.75)', lw: 1.0 },
+                { k: '2.618', p: _ne.ext2618, col: 'rgba(100,116,139,0.68)', lw: 0.9 }
+              ];
+              _lvls.forEach(lv => {
+                const _y = yOf(lv.p);
+                ctx.strokeStyle = lv.col;
+                ctx.lineWidth = lv.lw;
+                ctx.setLineDash(lv.k.includes('1.414') ? [] : [4, 3]);
+                ctx.beginPath(); ctx.moveTo(_xS2, _y); ctx.lineTo(_xE, _y); ctx.stroke();
+                ctx.setLineDash([]);
+                ctx.fillStyle = lv.col;
+                ctx.font = lv.k.includes('1.414') ? 'bold 9.2px monospace' : '8.5px monospace';
+                ctx.textAlign = 'right';
+                ctx.fillText(`${tfLabel} EXT ${lv.k} (${_p0618.newSide === 'short' ? '▼' : '▲'}): ${fmtP(lv.p)}`, _xE - 6, _y - 3);
+              });
+            }
           }
           ctx.restore();
         }
@@ -5593,6 +5617,47 @@
             ctx.fillStyle = '#fff';
             ctx.textAlign = 'left';
             ctx.fillText(pLbl, px, py);
+            if (_gp.newExt) {
+              const _ne = _gp.newExt;
+              const _xS2 = Math.min(xEndExt - 10, xC);
+              const _yAnc = yOf(_ne.anchorC);
+              // Đường nối C -> điểm hồi mới (anchor C')
+              ctx.strokeStyle = pCol;
+              ctx.lineWidth = 1.6;
+              ctx.setLineDash([3, 3]);
+              ctx.beginPath(); ctx.moveTo(xC, yC); ctx.lineTo(Math.min(xEndExt - 40, xC + 32), _yAnc); ctx.stroke();
+              ctx.setLineDash([]);
+              const _lvls = [
+                { k: '0.85',    p: _ne.ext085,  col: '#0ea5e9', lw: 1.1 },
+                { k: '1.0',     p: _ne.ext1,    col: '#0ea5e9', lw: 1.2 },
+                { k: '1.272',   p: _ne.ext1272, col: '#0284c7', lw: 1.2 },
+                { k: '1.414 ★', p: _ne.ext1414, col: '#0284c7', lw: 2.1 },
+                { k: '1.886',   p: _ne.ext1886, col: '#7c3aed', lw: 1.1 },
+                { k: '2.618',   p: _ne.ext2618, col: '#64748b', lw: 1.0 }
+              ];
+              _lvls.forEach(lv => {
+                const _y = yOf(lv.p);
+                ctx.strokeStyle = lv.col;
+                ctx.lineWidth = lv.lw;
+                ctx.setLineDash(lv.k.includes('1.414') ? [] : [4, 3]);
+                ctx.beginPath(); ctx.moveTo(_xS2, _y); ctx.lineTo(xEndExt, _y); ctx.stroke();
+                ctx.setLineDash([]);
+                const _lbl = `${tfLabel} EXT ${lv.k} (${_gp.newSide === 'short' ? '▼' : '▲'}): ${fmtP(lv.p)}`;
+                ctx.font = lv.k.includes('1.414') ? 'bold 9.3px monospace' : '8.6px monospace';
+                const _lw = ctx.measureText(_lbl).width;
+                const _lx = Math.max(PAD.left + 8, xEndExt - _lw - 10);
+                const _ly = Math.max(PAD.top + 12, Math.min(PAD.top + layout.plotH - 6, _y - 4));
+                if (lv.k.includes('1.414')) {
+                  ctx.fillStyle = '#0284c7';
+                  ctx.fillRect(_lx - 4, _ly - 9, _lw + 8, 12);
+                  ctx.fillStyle = '#fff';
+                } else {
+                  ctx.fillStyle = lv.col;
+                }
+                ctx.textAlign = 'left';
+                ctx.fillText(_lbl, _lx, _ly);
+              });
+            }
           }
         }
 
@@ -7025,12 +7090,18 @@
     let invB = false, invBT = 0;
     let brokeC = false, brokeCT = 0;
     let maxRetr = 0;
+    let maxRetrPrice = proj0618;
+    let maxRetrT = 0;
 
     for (let k = 0; k < closedBars.length; k++) {
       const bar = closedBars[k];
       if (!bar || (cT && Number(bar.t || 0) <= cT)) continue;
       const retr = newSide === 'short' ? (Number(bar.h) - cPrice) / projLeg : (cPrice - Number(bar.l)) / projLeg;
-      if (Number.isFinite(retr) && retr > maxRetr) maxRetr = retr;
+      if (Number.isFinite(retr) && retr > maxRetr) {
+        maxRetr = retr;
+        maxRetrPrice = newSide === 'short' ? Number(bar.h) : Number(bar.l);
+        maxRetrT = Number(bar.t || 0);
+      }
 
       const barInvB = newSide === 'short' ? Number(bar.c) > bBody : Number(bar.c) < bBody;
       if (barInvB && !invB) {
@@ -7087,13 +7158,36 @@
       detail = `Chỉ hồi ${maxRetrPct.toFixed(1)}% (<61.8%) nhưng đã phá qua C (${fmtP(cBody)})`;
     }
 
+    // V13.4: Kẻ Fib Ext theo hướng xu hướng mới (B -> C -> điểm hồi)
+    // - Khi Đang chạy xu hướng mới (hồi 0.618): lấy điểm hồi là vùng 0.618
+    // - Khi Hồi nông · Đã chạy hẳn: lấy điểm hồi cực đại thực tế (maxRetrPrice)
+    let newExt = null;
+    if (status === 'confirmed_0618' || status === 'shallow_running') {
+      const extC = status === 'confirmed_0618' ? proj0618 : (Number.isFinite(maxRetrPrice) ? maxRetrPrice : proj0618);
+      const extSign = newSide === 'short' ? -1 : 1;
+      newExt = {
+        anchorLabel: status === 'confirmed_0618' ? '0.618' : `${maxRetrPct.toFixed(0)}%`,
+        anchorC: extC,
+        anchorT: status === 'confirmed_0618' ? (hit0618T || maxRetrT || 0) : (maxRetrT || brokeCT || 0),
+        sign: extSign,
+        leg: projLeg,
+        ext085:  extC + extSign * projLeg * 0.85,
+        ext1:    extC + extSign * projLeg * 1.0,
+        ext1272: extC + extSign * projLeg * 1.272,
+        ext1414: extC + extSign * projLeg * 1.414,
+        ext1886: extC + extSign * projLeg * 1.886,
+        ext2618: extC + extSign * projLeg * 2.618
+      };
+    }
+
     return {
       newSide,
       newDirLbl: newSide === 'short' ? '▼ GIẢM MỚI' : '▲ TĂNG MỚI',
       projLeg, proj0618, proj05, zoneTouch0618,
       bPrice, cPrice, bBody, cBody,
-      maxRetrPct, hit0618, hit0618T, brokeC, brokeCT, invB, invBT,
-      status, statusCls, statusLbl, detail
+      maxRetrPct, maxRetrPrice, maxRetrT,
+      hit0618, hit0618T, brokeC, brokeCT, invB, invBT,
+      status, statusCls, statusLbl, detail, newExt
     };
   }
 
@@ -7347,7 +7441,7 @@
     host.innerHTML = `
       <div class="fx-live-hd">
         <div>
-          <div class="fx-live-title">📐 Fib Ext Trực Tiếp V13.3 (Pivot) (M15 · H1 · H4 · SWING ${_swBarsCard}n)</div>
+          <div class="fx-live-title">📐 Fib Ext Trực Tiếp V13.4 (Pivot) (M15 · H1 · H4 · SWING ${_swBarsCard}n)</div>
           <div class="fx-live-sub">${symMeta().label} · Hồi ≥ <b>${(Math.max(0.1, Math.min(0.786, Number(state.cfg?.fibExtMinRetrace) || 0.236)) * 100).toFixed(1)}%</b> · Nến đóng · ${isFinite(liveDisp) ? `Giá: <b class="mono">${fmtP(liveDisp)}</b>` : 'Đang chờ giá'}</div>
         </div>
         <div class="fx-filter-pills">
@@ -7425,7 +7519,7 @@
               const dBadge = p.newSide === 'short' ? '<span style="color:#b91c1c;font-weight:800">▼ GIẢM</span>' : '<span style="color:#047857;font-weight:800">▲ TĂNG</span>';
               return `<tr class="fx-brk-row ${isInsp ? 'is-inspecting' : ''}" data-fx-inspect="${lb.tf}|${lb.maxBars || 0}|${lb.label || lb.tf.toUpperCase()}" title="Chạm để soi đường dự phóng 0.618 trên biểu đồ">
                 <td><b>${lb.label || lb.tf.toUpperCase()}</b><div>${dBadge}</div></td>
-                <td class="mono" style="text-align:left;font-size:8.8px"><b style="color:#7e22ce">0.618: ${fmtP(p.proj0618)}</b><div style="color:var(--text-3)">C: ${fmtP(p.cPrice)} · Hồi max ${p.maxRetrPct.toFixed(1)}%</div></td>
+                <td class="mono" style="text-align:left;font-size:8.8px"><b style="color:#7e22ce">0.618: ${fmtP(p.proj0618)}</b><div style="color:var(--text-3)">C: ${fmtP(p.cPrice)} · Hồi max ${p.maxRetrPct.toFixed(1)}%</div>${p.newExt ? `<div style="margin-top:2px;color:#0284c7;font-size:8.2px"><b>Fib Ext mới (${p.newExt.anchorLabel}):</b> 0.85: ${fmtP(p.newExt.ext085)} · <b>1.414★: ${fmtP(p.newExt.ext1414)}</b> · 1.886: ${fmtP(p.newExt.ext1886)}</div>` : ''}</td>
                 <td style="text-align:right"><span class="fx-proj-pill ${p.statusCls}">${p.statusLbl}</span><div style="font-size:8px;color:var(--text-3);margin-top:2px">${p.detail}</div></td>
               </tr>`;
             }).join('');
