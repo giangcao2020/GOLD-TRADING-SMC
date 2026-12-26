@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-<title>XAUUSD / BTCUSDT SMC PRO V13.2 — Pivot Sync & Per-TF Config · Telegram 24/7</title>
+<title>XAUUSD / BTCUSDT SMC PRO V13.3 — Dự phóng 0.618 C phá A & Bộ vẽ Fibo Ext · Telegram 24/7</title>
 <link rel="stylesheet" href="style.css?v=95" />
 
 
@@ -154,6 +154,19 @@
   .fx-brk-row.is-inspecting { background:rgba(239,68,68,.09); }
   .fx-sw-row:hover { background:rgba(244,63,94,.06); }
   .fx-sw-pills { display:flex; flex-wrap:wrap; gap:4px; margin:5px 0 6px; }
+  .fx-proj-wrap { margin-top: 8px; border: 1px solid rgba(168,85,247,0.38); border-radius: 8px; background: rgba(168,85,247,0.06); padding: 7px 8px; }
+  .fx-proj-hd { display:flex; align-items:center; justify-content:space-between; gap:6px; font-size:10.5px; font-weight:800; color:#7e22ce; margin-bottom:5px; flex-wrap:wrap; }
+  .fx-proj-sub { font-size:9px; font-weight:600; color:var(--text-3); }
+  .fx-proj-pill { display:inline-block; font-size:8.4px; font-weight:800; padding:2px 6px; border-radius:999px; white-space:nowrap; }
+  .fx-proj-pill.confirmed { background:rgba(16,185,129,0.16); color:#047857; border:1px solid rgba(16,185,129,0.4); }
+  .fx-proj-pill.shallow { background:rgba(2,132,199,0.16); color:#0369a1; border:1px solid rgba(2,132,199,0.45); }
+  .fx-proj-pill.waiting { background:rgba(245,158,11,0.16); color:#b45309; border:1px solid rgba(245,158,11,0.4); }
+  .fx-proj-pill.invalid { background:rgba(220,38,38,0.14); color:#b91c1c; border:1px solid rgba(220,38,38,0.35); }
+  [data-theme="dark"] .fx-proj-hd { color:#d8b4fe; }
+  [data-theme="dark"] .fx-proj-pill.confirmed { color:#34d399; }
+  [data-theme="dark"] .fx-proj-pill.shallow { color:#38bdf8; }
+  [data-theme="dark"] .fx-proj-pill.waiting { color:#fbbf24; }
+  [data-theme="dark"] .fx-proj-pill.invalid { color:#f87171; }
 </style>
 </head>
 <body>
@@ -162,7 +175,7 @@
   <header class="topbar">
     <div class="brand">
       <div class="brand-badge">XP</div>
-      <span id="brandTitle">XAUUSD SMC PRO</span><span style="font-size:9.5px;font-weight:700;color:var(--gold);background:var(--gold-soft);padding:1px 5px;border-radius:4px">V13.2</span>
+      <span id="brandTitle">XAUUSD SMC PRO</span><span style="font-size:9.5px;font-weight:700;color:var(--gold);background:var(--gold-soft);padding:1px 5px;border-radius:4px">V13.3</span>
     </div>
     <div class="sep"></div>
 
@@ -241,6 +254,9 @@
     </button>
     <button class="tool-btn" data-tool="fib" title="Fibonacci thoái lui (có 0.705 OTE)">
       <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><line x1="4" y1="5" x2="20" y2="5"/><line x1="4" y1="10" x2="20" y2="10" stroke-dasharray="3 2"/><line x1="4" y1="15" x2="20" y2="15" stroke-dasharray="3 2"/><line x1="4" y1="19" x2="20" y2="19"/></svg>
+    </button>
+    <button class="tool-btn" data-tool="fibext" title="Fibonacci Extension (3 điểm A→B→C, có 1.414 ★)">
+      <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><polyline points="3,18 8,8 12,13 20,5"/><line x1="12" y1="13" x2="21" y2="13" stroke-dasharray="2 2"/><line x1="12" y1="9" x2="21" y2="9" stroke-dasharray="2 2"/><line x1="12" y1="17" x2="21" y2="17" stroke-dasharray="2 2"/></svg>
     </button>
     <button class="tool-btn" data-tool="rect" title="Hình chữ nhật (Order Block / Vùng giá)">
       <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="4" y="6" width="16" height="12" rx="1"/></svg>
@@ -368,6 +384,7 @@
       <button class="fav-btn" data-tool="trendline">Trend</button>
       <button class="fav-btn" data-tool="hline">Ngang</button>
       <button class="fav-btn" data-tool="fib">Fibo</button>
+      <button class="fav-btn" data-tool="fibext" style="color:#0284c7">F-Ext</button>
       <button class="fav-btn" data-tool="rect">OB</button>
       <button class="fav-btn" data-tool="fvg">FVG</button>
       <button class="fav-btn" data-tool="long" style="color:var(--up-t)">Long</button>
@@ -827,6 +844,6 @@
 
 <div id="toast"></div>
 
-<script src="app.js?v=208"></script>
+<script src="app.js?v=209"></script>
 </body>
 </html>

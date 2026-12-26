@@ -5456,7 +5456,24 @@
           ctx.font = 'bold 9.5px sans-serif';
           ctx.textAlign = 'right';
           ctx.fillStyle = 'rgba(220,38,38,0.90)';
-          ctx.fillText(`${tfLabel}: ${_tag} (chờ sóng mới) · A:${fmtP(extSetup.A.price)} B:${fmtP(extSetup.B.price)} C:${fmtP(extSetup.C.price)}`, PAD.left + layout.plotW - 8, PAD.top + (opts.waitYOffset || 18));
+          const _p0618 = typeof _evalCBrokeAProjection === 'function' ? _evalCBrokeAProjection(extSetup, tfArr, tfArr.length ? tfArr[tfArr.length - 1].c : NaN) : null;
+          const _pNote = _p0618 ? ` · DP 0.618: ${fmtP(_p0618.proj0618)} (${_p0618.statusLbl})` : '';
+          ctx.fillText(`${tfLabel}: ${_tag} (chờ sóng mới)${_pNote}`, PAD.left + layout.plotW - 8, PAD.top + (opts.waitYOffset || 18));
+          if (_p0618 && Number.isFinite(_p0618.proj0618)) {
+            const _yP = yOf(_p0618.proj0618);
+            const _iC = (() => { let bi = 0, bd = Infinity; for (let k = 0; k < arr.length; k++) { const d = Math.abs((arr[k].t || 0) - (extSetup.C?.t || 0)); if (d < bd) { bd = d; bi = k; } } return bi; })();
+            const _xS = xOf(Math.max(b.startIdx, _iC));
+            const _xE = PAD.left + layout.plotW;
+            ctx.strokeStyle = 'rgba(168,85,247,0.82)';
+            ctx.lineWidth = 1.5;
+            ctx.setLineDash([5, 3]);
+            ctx.beginPath(); ctx.moveTo(_xS, _yP); ctx.lineTo(_xE, _yP); ctx.stroke();
+            ctx.setLineDash([]);
+            ctx.fillStyle = '#7e22ce';
+            ctx.font = 'bold 9px monospace';
+            ctx.textAlign = 'right';
+            ctx.fillText(`${tfLabel} DP 0.618 (${_p0618.newSide === 'short' ? '▼' : '▲'}): ${fmtP(_p0618.proj0618)}`, _xE - 6, Math.max(PAD.top + 12, _yP - 4));
+          }
           ctx.restore();
         }
         return;
@@ -5550,6 +5567,32 @@
             ctx.font = 'bold 8.5px sans-serif'; ctx.textAlign = 'center';
             ctx.fillStyle = '#b91c1c';
             ctx.fillText(extSetup.brokenType === 'c_broke_a' ? 'PHÁ THÂN A' : 'PHÁ A', xb, yAConf - 9);
+          }
+        }
+
+        // V13.3: Đường dự phóng Retracement 0.618 khi C phá A trong chế độ soi sóng cũ
+        if (extSetup.brokenType === 'c_broke_a') {
+          const _gp = (typeof _evalCBrokeAProjection === 'function')
+            ? _evalCBrokeAProjection(extSetup, tfArr, tfArr.length ? tfArr[tfArr.length - 1].c : NaN)
+            : extSetup.proj0618;
+          if (_gp && Number.isFinite(_gp.proj0618)) {
+            const yP = yOf(_gp.proj0618);
+            const pCol = _gp.status === 'confirmed_0618' ? '#059669' : (_gp.status === 'shallow_running' ? '#0284c7' : (_gp.status === 'invalidated_b' ? '#dc2626' : '#9333ea'));
+            ctx.strokeStyle = pCol;
+            ctx.lineWidth = 2.0;
+            ctx.setLineDash([6, 3]);
+            ctx.beginPath(); ctx.moveTo(Math.min(xEndExt - 10, xC), yP); ctx.lineTo(xEndExt, yP); ctx.stroke();
+            ctx.setLineDash([]);
+            const pLbl = `DP 0.618 (${_gp.newSide === 'short' ? '▼' : '▲'}): ${fmtP(_gp.proj0618)} · ${_gp.statusLbl}`;
+            ctx.font = 'bold 9.2px monospace';
+            const pw = ctx.measureText(pLbl).width;
+            const px = Math.max(PAD.left + 8, xEndExt - pw - 14);
+            const py = Math.max(PAD.top + 14, Math.min(PAD.top + layout.plotH - 8, yP - 5));
+            ctx.fillStyle = pCol;
+            ctx.fillRect(px - 4, py - 9, pw + 8, 12);
+            ctx.fillStyle = '#fff';
+            ctx.textAlign = 'left';
+            ctx.fillText(pLbl, px, py);
           }
         }
 
@@ -6333,6 +6376,60 @@
         ctx.textAlign = 'left';
         ctx.fillText(`${l}${l === 0.705 ? ' OTE' : ''} (${fmtP(p)})`, x1 + 4, y - 2);
       });
+    } else if (d.type === 'fibext') {
+      const hasC = d.i3 != null && d.p3 != null;
+      const xA = xOf(d.i1), yA = yOf(d.p1);
+      const xB = xOf(d.i2), yB = yOf(d.p2);
+      const xC = hasC ? xOf(d.i3) : xB;
+      const yC = hasC ? yOf(d.p3) : yB;
+
+      // Vẽ đường nối A -> B -> C
+      ctx.strokeStyle = '#0284c7';
+      ctx.lineWidth = 1.6;
+      ctx.setLineDash([4, 3]);
+      ctx.beginPath();
+      ctx.moveTo(xA, yA);
+      ctx.lineTo(xB, yB);
+      if (hasC) ctx.lineTo(xC, yC);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // Điểm neo A, B, C
+      const anchors = [{ k: 'A', x: xA, y: yA }, { k: 'B', x: xB, y: yB }];
+      if (hasC) anchors.push({ k: 'C', x: xC, y: yC });
+      anchors.forEach(pt => {
+        ctx.fillStyle = '#0284c7';
+        ctx.beginPath(); ctx.arc(pt.x, pt.y, 3.6, 0, Math.PI * 2); ctx.fill();
+        ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.1; ctx.stroke();
+        ctx.fillStyle = '#0284c7';
+        ctx.font = 'bold 9.5px monospace';
+        ctx.textAlign = 'center';
+        ctx.fillText(pt.k, pt.x, pt.y - 7);
+      });
+
+      // Kéo các mốc Fib Extension từ điểm C theo biên độ A -> B
+      if (hasC) {
+        const leg = Math.abs(d.p2 - d.p1);
+        const sign = d.p2 >= d.p1 ? 1 : -1;
+        if (leg > 0) {
+          const xStart = xC;
+          const xEnd = Math.min(PAD.left + layout.plotW - 4, Math.max(xStart + 90, xC + 110));
+          const extLvls = [0, 0.382, 0.5, 0.618, 0.786, 0.85, 1, 1.272, 1.414, 1.618, 1.886, 2.618];
+          extLvls.forEach(l => {
+            const p = d.p3 + sign * leg * l;
+            const y = yOf(p);
+            const isStar = l === 1.414;
+            const isKey = l === 0.618 || l === 0.85 || l === 1 || l === 1.618;
+            ctx.strokeStyle = isStar ? '#0284c7' : (l === 0.618 ? '#a855f7' : (isKey ? '#0ea5e9' : 'rgba(100,116,139,0.65)'));
+            ctx.lineWidth = isStar ? 2.0 : (isKey ? 1.2 : 0.9);
+            ctx.beginPath(); ctx.moveTo(xStart, y); ctx.lineTo(xEnd, y); ctx.stroke();
+            ctx.fillStyle = isStar ? '#0284c7' : (l === 0.618 ? '#a855f7' : cssVar('--text-2'));
+            ctx.font = isStar ? 'bold 10px monospace' : '9px monospace';
+            ctx.textAlign = 'left';
+            ctx.fillText(`${l}${isStar ? ' ★' : ''} (${fmtP(p)})`, xStart + 4, y - 2);
+          });
+        }
+      }
     } else if (d.type === 'long' || d.type === 'short') {
       const maxRight = PAD.left + layout.plotW - 6;
       const rawX1 = Math.min(xOf(d.i1), xOf(d.i2));
@@ -6896,6 +6993,110 @@
     return { label: ext.side === 'long' ? 'THIÊN TĂNG' : 'THIÊN GIẢM', cls: 'neutral', smcTag, detail: `Bias: ${bias}`, stateBias: bias, lastEv };
   }
 
+  // V13.3: Dự phóng Retracement 0.618 khi C phá qua A (chuẩn bị đảo chiều xu hướng mới)
+  // Dùng râu nến B/C để kéo Fib 0.618, dùng THÂN NẾN (close/body) để xác nhận phá C hoặc phá B.
+  function _evalCBrokeAProjection(ext, arr, curPrice) {
+    if (!ext || ext.brokenType !== 'c_broke_a' || !ext.B || !ext.C) return null;
+    const origLong = ext.side === 'long'; // A(L)->B(H)->C(L phá A) => xu hướng mới là GIẢM (short)
+    const newSide = origLong ? 'short' : 'long';
+    const bPrice = Number(ext.B.price);
+    const cPrice = Number(ext.C.price);
+    const projLeg = Math.abs(bPrice - cPrice);
+    if (!Number.isFinite(projLeg) || projLeg <= 0) return null;
+
+    // Retracement 0.618 trên chân B -> C (đo ngược từ C về phía B)
+    const proj0618 = newSide === 'short' ? (cPrice + projLeg * 0.618) : (cPrice - projLeg * 0.618);
+    const proj05   = newSide === 'short' ? (cPrice + projLeg * 0.500) : (cPrice - projLeg * 0.500);
+    // Vùng chạm 0.618 (chấp nhận từ 0.58 đến sát B để bao vùng Retracement 0.618)
+    const zoneTouch0618 = newSide === 'short' ? (cPrice + projLeg * 0.58) : (cPrice - projLeg * 0.58);
+
+    const bBody = newSide === 'short'
+      ? (Number.isFinite(ext.B.bodyHi) ? ext.B.bodyHi : bPrice)
+      : (Number.isFinite(ext.B.bodyLo) ? ext.B.bodyLo : bPrice);
+    const cBody = newSide === 'short'
+      ? (Number.isFinite(ext.C.bodyLo) ? ext.C.bodyLo : cPrice)
+      : (Number.isFinite(ext.C.bodyHi) ? ext.C.bodyHi : cPrice);
+
+    const cT = Number(ext.C.t || ext.invalidatedAT || 0);
+    const bars = Array.isArray(arr) ? arr : [];
+    const closedBars = bars.length > 1 ? bars.slice(0, -1) : bars;
+
+    let hit0618 = false, hit0618T = 0;
+    let invB = false, invBT = 0;
+    let brokeC = false, brokeCT = 0;
+    let maxRetr = 0;
+
+    for (let k = 0; k < closedBars.length; k++) {
+      const bar = closedBars[k];
+      if (!bar || (cT && Number(bar.t || 0) <= cT)) continue;
+      const retr = newSide === 'short' ? (Number(bar.h) - cPrice) / projLeg : (cPrice - Number(bar.l)) / projLeg;
+      if (Number.isFinite(retr) && retr > maxRetr) maxRetr = retr;
+
+      const barInvB = newSide === 'short' ? Number(bar.c) > bBody : Number(bar.c) < bBody;
+      if (barInvB && !invB) {
+        invB = true;
+        invBT = Number(bar.t || 0);
+        if (!hit0618) break;
+      }
+
+      const barTouch0618 = newSide === 'short' ? Number(bar.h) >= zoneTouch0618 : Number(bar.l) <= zoneTouch0618;
+      if (barTouch0618 && !hit0618) {
+        hit0618 = true;
+        hit0618T = Number(bar.t || 0);
+      }
+
+      const barBrokeC = newSide === 'short' ? Number(bar.c) < cBody : Number(bar.c) > cBody;
+      if (barBrokeC && !brokeC) {
+        brokeC = true;
+        brokeCT = Number(bar.t || 0);
+      }
+    }
+
+    // Kiểm tra thêm giá live hiện tại
+    if (Number.isFinite(curPrice) && curPrice > 0) {
+      const liveRetr = newSide === 'short' ? (curPrice - cPrice) / projLeg : (cPrice - curPrice) / projLeg;
+      if (Number.isFinite(liveRetr) && liveRetr > maxRetr) maxRetr = liveRetr;
+      if (!hit0618 && (newSide === 'short' ? curPrice >= zoneTouch0618 : curPrice <= zoneTouch0618)) {
+        hit0618 = true;
+        hit0618T = Date.now();
+      }
+      if (!brokeC && (newSide === 'short' ? curPrice < cBody : curPrice > cBody)) {
+        brokeC = true;
+        brokeCT = Date.now();
+      }
+    }
+
+    const maxRetrPct = Math.max(0, Math.min(200, maxRetr * 100));
+    let status = 'waiting_0618', statusCls = 'waiting', statusLbl = '⏳ Chờ hồi 0.618';
+    let detail = `Chờ giá hồi về ${fmtP(proj0618)} (hồi max ${maxRetrPct.toFixed(1)}%)`;
+
+    if (invB) {
+      status = 'invalidated_b';
+      statusCls = 'invalid';
+      statusLbl = '✕ Hủy (phá B)';
+      detail = `Nến đóng vượt thân B (${fmtP(bBody)})`;
+    } else if (hit0618) {
+      status = 'confirmed_0618';
+      statusCls = 'confirmed';
+      statusLbl = '✓ Đang chạy xu hướng mới';
+      detail = `Đã hồi về vùng 0.618 (${fmtP(proj0618)})${hit0618T ? ' · ' + _fxFmtT(hit0618T) : ''}`;
+    } else if (brokeC) {
+      status = 'shallow_running';
+      statusCls = 'shallow';
+      statusLbl = '⚡ Hồi nông · Đã chạy hẳn';
+      detail = `Chỉ hồi ${maxRetrPct.toFixed(1)}% (<61.8%) nhưng đã phá qua C (${fmtP(cBody)})`;
+    }
+
+    return {
+      newSide,
+      newDirLbl: newSide === 'short' ? '▼ GIẢM MỚI' : '▲ TĂNG MỚI',
+      projLeg, proj0618, proj05, zoneTouch0618,
+      bPrice, cPrice, bBody, cBody,
+      maxRetrPct, hit0618, hit0618T, brokeC, brokeCT, invB, invBT,
+      status, statusCls, statusLbl, detail
+    };
+  }
+
   function _fibExtEvalFrame(tfCfg, livePrice) {
     const arr = state.candles[keyOf(state.sym, tfCfg.tf)] || [];
     const extOpts = tfCfg.maxBars ? { maxBars: tfCfg.maxBars } : {};
@@ -6924,6 +7125,8 @@
     const before085 = isFinite(curPrice) && (isLong ? curPrice < ext.ext085 : curPrice > ext.ext085);
     const pct = _fibExtProgressPct(ext, curPrice);
     const trend = _fibExtAssessTrend(tfCfg.tf, arr, ext, isBroken);
+    const proj0618 = (isBroken && ext.brokenType === 'c_broke_a') ? _evalCBrokeAProjection(ext, arr, curPrice) : null;
+    if (proj0618) ext.proj0618 = proj0618;
 
     let dirty = false;
     if (ext.lastCompleted1414 && (!rec.lastCompleted || rec.lastCompleted.key !== ext.lastCompleted1414.key)) {
@@ -6932,7 +7135,7 @@
     }
     if (isBroken) {
       const brokenAt = ext.invalidatedAT || ext.C?.t || Date.now();
-      if (!rec.lastBroken || rec.lastBroken.key !== wKey || rec.lastBroken.trend?.label !== trend.label) {
+      if (!rec.lastBroken || rec.lastBroken.key !== wKey || rec.lastBroken.trend?.label !== trend.label || rec.lastBroken.proj0618?.status !== proj0618?.status) {
         rec.lastBroken = {
           key: wKey,
           tf: tfCfg.tf,
@@ -6948,6 +7151,7 @@
           B: { price: ext.B.price, t: ext.B.t, label: ext.B.label, kind: ext.B.kind },
           C: { price: ext.C.price, t: ext.C.t, label: ext.C.label, kind: ext.C.kind },
           trend,
+          proj0618,
           extSnapshot: ext,
           savedAt: Date.now()
         };
@@ -7143,7 +7347,7 @@
     host.innerHTML = `
       <div class="fx-live-hd">
         <div>
-          <div class="fx-live-title">📐 Fib Ext Trực Tiếp V13.2 (Pivot) (M15 · H1 · H4 · SWING ${_swBarsCard}n)</div>
+          <div class="fx-live-title">📐 Fib Ext Trực Tiếp V13.3 (Pivot) (M15 · H1 · H4 · SWING ${_swBarsCard}n)</div>
           <div class="fx-live-sub">${symMeta().label} · Hồi ≥ <b>${(Math.max(0.1, Math.min(0.786, Number(state.cfg?.fibExtMinRetrace) || 0.236)) * 100).toFixed(1)}%</b> · Nến đóng · ${isFinite(liveDisp) ? `Giá: <b class="mono">${fmtP(liveDisp)}</b>` : 'Đang chờ giá'}</div>
         </div>
         <div class="fx-filter-pills">
@@ -7175,7 +7379,7 @@
             brokenType: r.ext.brokenType || 'broken_wick_close',
             brokenAt: r.ext.invalidatedAT || r.ext.C?.t || 0,
             A: r.ext.A, B: r.ext.B, C: r.ext.C,
-            trend: r.trend, extSnapshot: r.ext, isCurrent: true
+            trend: r.trend, proj0618: r.ext.proj0618 || null, extSnapshot: r.ext, isCurrent: true
           } : r.waveRec?.lastBroken;
           if (lb && lb.A && lb.B && lb.C) brkList.push(lb);
         });
@@ -7206,6 +7410,40 @@
               <tbody>${brkRows}</tbody>
             </table>
           </div>
+          ${(() => {
+            const projList = brkList.filter(lb => lb.brokenType === 'c_broke_a').map(lb => {
+              const liveArr = state.candles[keyOf(state.sym, lb.tf)] || [];
+              const liveP = isFinite(tickerPrice) && tickerPrice > 0 ? tickerPrice : (liveArr.length ? liveArr[liveArr.length - 1].c : NaN);
+              const p = (typeof _evalCBrokeAProjection === 'function')
+                ? _evalCBrokeAProjection(lb.extSnapshot || lb, liveArr, liveP)
+                : lb.proj0618;
+              return p ? { lb, p } : null;
+            }).filter(Boolean);
+            if (!projList.length) return '';
+            const pRows = projList.map(({ lb, p }) => {
+              const isInsp = !!(state.fxInspectWave && state.fxInspectWave.sym === state.sym && state.fxInspectWave.tf === lb.tf && (Number(state.fxInspectWave.maxBars) || 0) === (Number(lb.maxBars) || 0));
+              const dBadge = p.newSide === 'short' ? '<span style="color:#b91c1c;font-weight:800">▼ GIẢM</span>' : '<span style="color:#047857;font-weight:800">▲ TĂNG</span>';
+              return `<tr class="fx-brk-row ${isInsp ? 'is-inspecting' : ''}" data-fx-inspect="${lb.tf}|${lb.maxBars || 0}|${lb.label || lb.tf.toUpperCase()}" title="Chạm để soi đường dự phóng 0.618 trên biểu đồ">
+                <td><b>${lb.label || lb.tf.toUpperCase()}</b><div>${dBadge}</div></td>
+                <td class="mono" style="text-align:left;font-size:8.8px"><b style="color:#7e22ce">0.618: ${fmtP(p.proj0618)}</b><div style="color:var(--text-3)">C: ${fmtP(p.cPrice)} · Hồi max ${p.maxRetrPct.toFixed(1)}%</div></td>
+                <td style="text-align:right"><span class="fx-proj-pill ${p.statusCls}">${p.statusLbl}</span><div style="font-size:8px;color:var(--text-3);margin-top:2px">${p.detail}</div></td>
+              </tr>`;
+            }).join('');
+            return `<div class="fx-proj-wrap">
+              <div class="fx-proj-hd">
+                <span>🎯 Dự phóng Retracement 0.618 (khi C phá A đảo chiều)</span>
+                <span class="fx-proj-sub">Hồi về 0.618 = xác nhận · Hồi nông phá C = chạy hẳn</span>
+              </div>
+              <div class="fx-tbl-wrap">
+                <table class="fx-tbl">
+                  <thead>
+                    <tr><th>Khung</th><th style="text-align:left">Vùng dự phóng 0.618</th><th style="text-align:right">Theo dõi xu hướng mới</th></tr>
+                  </thead>
+                  <tbody>${pRows}</tbody>
+                </table>
+              </div>
+            </div>`;
+          })()}
         </div>`;
       })()}
     `;
@@ -13903,6 +14141,18 @@
       const d = list[k];
       if (d.type === 'hline' && Math.abs(y - yOf(d.p1)) <= tol) return d;
       if ((d.type === 'trendline' || d.type === 'channel') && distSeg(x, y, xOf(d.i1), yOf(d.p1), xOf(d.i2), yOf(d.p2)) <= tol) return d;
+      if (d.type === 'fibext') {
+        if (distSeg(x, y, xOf(d.i1), yOf(d.p1), xOf(d.i2), yOf(d.p2)) <= tol) return d;
+        if (d.i3 != null && d.p3 != null) {
+          if (distSeg(x, y, xOf(d.i2), yOf(d.p2), xOf(d.i3), yOf(d.p3)) <= tol) return d;
+          const xC = xOf(d.i3), yC = yOf(d.p3);
+          const leg = Math.abs(d.p2 - d.p1);
+          const sign = d.p2 >= d.p1 ? 1 : -1;
+          const xE = Math.min(PAD.left + layout.plotW - 4, Math.max(xC + 90, xC + 110));
+          const y0 = yC, yMax = yOf(d.p3 + sign * leg * 2.618);
+          if (x >= xC - tol && x <= xE + tol && y >= Math.min(y0, yMax) - tol && y <= Math.max(y0, yMax) + tol) return d;
+        }
+      }
       if (d.type === 'rect' || d.type === 'fvg' || d.type === 'ruler' || d.type === 'fib') {
         const x1 = Math.min(xOf(d.i1), xOf(d.i2)), x2 = Math.max(xOf(d.i1), xOf(d.i2));
         const y1 = Math.min(yOf(d.p1), yOf(d.p2)), y2 = Math.max(yOf(d.p1), yOf(d.p2));
@@ -13946,6 +14196,7 @@
     }
     if (d.i1 != null && d.p1 != null && Math.hypot(x - xOf(d.i1), y - yOf(d.p1)) <= tol) return 'pt1';
     if (d.i2 != null && d.p2 != null && Math.hypot(x - xOf(d.i2), y - yOf(d.p2)) <= tol) return 'pt2';
+    if (d.i3 != null && d.p3 != null && Math.hypot(x - xOf(d.i3), y - yOf(d.p3)) <= tol) return 'pt3';
     return null;
   }
 
@@ -13954,7 +14205,7 @@
     if (!bar) return;
     const obj = getDraws().find(d => d.id === state.selectedDrawId);
     if (!obj) { bar.classList.remove('show'); return; }
-    const names = { hline: 'Đường ngang', trendline: 'Trendline', channel: 'Kênh song song', rect: 'Hộp / OB', fvg: 'FVG', fib: 'Fibonacci', long: 'Vị thế LONG', short: 'Vị thế SHORT', text: 'Ghi chú', ruler: 'Thước đo' };
+    const names = { hline: 'Đường ngang', trendline: 'Trendline', channel: 'Kênh song song', rect: 'Hộp / OB', fvg: 'FVG', fib: 'Fibonacci', fibext: 'Fibo Extension', long: 'Vị thế LONG', short: 'Vị thế SHORT', text: 'Ghi chú', ruler: 'Thước đo' };
     $('#selDrawLbl').textContent = `${obj.locked ? '🔒 ' : ''}${names[obj.type] || obj.type}`;
     const lockBtn = $('#btnLockSelected');
     if (lockBtn) lockBtn.textContent = obj.locked ? '🔓 Mở khoá' : '🔒 Khoá';
@@ -14037,14 +14288,27 @@
           sl: isLong ? pt.price - atr * 1.4 : pt.price + atr * 1.4,
           tp: isLong ? pt.price + atr * 2.8 : pt.price - atr * 2.8
         };
+      } else if (state.tool === 'fibext') {
+        state.draft = { id: uid(), type: 'fibext', i1: pt.idx, p1: pt.price, i2: pt.idx, p2: pt.price, i3: null, p3: null, step: 2 };
+        toast('Chọn điểm B (kết thúc sóng đẩy A→B)');
       } else {
         state.draft = { id: uid(), type: state.tool, i1: pt.idx, p1: pt.price, i2: pt.idx, p2: pt.price };
       }
       renderChart();
+    } else if (state.draft.type === 'fibext' && state.draft.step === 2) {
+      state.draft.i2 = pt.idx;
+      state.draft.p2 = pt.price;
+      state.draft.i3 = pt.idx;
+      state.draft.p3 = pt.price;
+      state.draft.step = 3;
+      toast('Chọn điểm C (điểm hồi quy để chiếu Fibo Ext)');
+      renderChart();
     } else {
-      // Complete 2-click drawing
+      // Complete drawing (2-click or 3-click fibext)
       pushUndo();
-      getDraws().push({ ...state.draft });
+      const finished = { ...state.draft };
+      delete finished.step;
+      getDraws().push(finished);
       state.draft = null;
       saveDraws(); renderChart();
       if (!state.stayDraw) setTool('cursor');
@@ -14073,6 +14337,7 @@
             if (state.drag.handle === 'p1') d.p1 = pt.price;
             else if (state.drag.handle === 'pt1') { d.i1 = pt.idx; d.p1 = pt.price; }
             else if (state.drag.handle === 'pt2') { d.i2 = pt.idx; d.p2 = pt.price; }
+            else if (state.drag.handle === 'pt3') { d.i3 = pt.idx; d.p3 = pt.price; }
             else if (state.drag.handle === 'entry') d.entry = pt.price;
             else if (state.drag.handle === 'sl') d.sl = pt.price;
             else if (state.drag.handle === 'tp') d.tp = pt.price;
@@ -14085,6 +14350,9 @@
             } else {
               d.i1 = orig.i1 + di; d.i2 = orig.i2 + di;
               d.p1 = orig.p1 + dp; d.p2 = orig.p2 + dp;
+              if (d.type === 'fibext' && orig.i3 != null && orig.p3 != null) {
+                d.i3 = orig.i3 + di; d.p3 = orig.p3 + dp;
+              }
             }
           }
           saveDraws();
@@ -14112,6 +14380,9 @@
       if (state.draft.type === 'long' || state.draft.type === 'short') {
         state.draft.i2 = Math.max(state.draft.i1 + 3, pt.idx);
         state.draft.tp = pt.price;
+      } else if (state.draft.type === 'fibext' && state.draft.step === 3) {
+        state.draft.i3 = pt.idx;
+        state.draft.p3 = pt.price;
       } else {
         state.draft.i2 = pt.idx;
         state.draft.p2 = pt.price;
@@ -14255,7 +14526,7 @@
 
   function renderObjListModal() {
     const list = getDraws();
-    const names = { hline: 'Đường ngang', trendline: 'Trendline', channel: 'Kênh song song', rect: 'Hộp / OB', fvg: 'FVG 50%', fib: 'Fibonacci OTE', long: 'Vị thế LONG', short: 'Vị thế SHORT', text: 'Ghi chú', ruler: 'Thước đo' };
+    const names = { hline: 'Đường ngang', trendline: 'Trendline', channel: 'Kênh song song', rect: 'Hộp / OB', fvg: 'FVG 50%', fib: 'Fibonacci OTE', fibext: 'Fibo Extension (A-B-C)', long: 'Vị thế LONG', short: 'Vị thế SHORT', text: 'Ghi chú', ruler: 'Thước đo' };
     $('#objListBody').innerHTML = list.length ? list.map((d, i) => `
       <div class="kv-row" style="align-items:center">
         <span><b>${i + 1}. ${d.locked ? '🔒 ' : ''}${names[d.type] || d.type}</b> ${d.text ? `“${d.text}”` : ''}</span>
