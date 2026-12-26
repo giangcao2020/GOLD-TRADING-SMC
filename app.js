@@ -7520,7 +7520,7 @@
     host.innerHTML = `
       <div class="fx-live-hd">
         <div>
-          <div class="fx-live-title">📐 Fib Ext Trực Tiếp V13.8 (M15 · H1 · H4 · D1 · SW${_swBarsCard} riêng)</div>
+          <div class="fx-live-title">📐 Fib Ext Trực Tiếp V13.9 (M15 · H1 · H4 · D1 · SW${_swBarsCard} riêng)</div>
           <div class="fx-live-sub">${symMeta().label} · Hồi ≥ <b>${(Math.max(0.1, Math.min(0.786, Number(state.cfg?.fibExtMinRetrace) || 0.236)) * 100).toFixed(1)}%</b> · Nến đóng · ${isFinite(liveDisp) ? `Giá: <b class="mono">${fmtP(liveDisp)}</b>` : 'Đang chờ giá'}</div>
         </div>
         <div class="fx-filter-pills">
@@ -7631,6 +7631,56 @@
           })()}
         </div>`;
       })()}
+      ${(() => {
+        const coreLabels = ['M15', 'H1', 'H4', 'D1'];
+        const items = coreLabels.map(lbl => {
+          const r = rows.find(x => x.label === lbl && !(Number(x.maxBars) > 0));
+          const ext = r?.ext || null;
+          if (!ext || !ext.A || !ext.B || !ext.C) {
+            return { lbl, ok: false, mode: '—', a: '—', b: '—', c: '—', maxPct: '0.0', line: `${lbl} | Chưa có sóng` };
+          }
+          const isProj = r.status === 'expired' && ext.brokenType === 'c_broke_a';
+          const mode = isProj ? 'C phá A' : 'Hiệu lực';
+          let maxNum = 0;
+          if (isProj) {
+            const liveArr = state.candles[keyOf(state.sym, r.tf)] || [];
+            const liveP = isFinite(tickerPrice) && tickerPrice > 0 ? tickerPrice : (liveArr.length ? liveArr[liveArr.length - 1].c : NaN);
+            const p = (typeof _evalCBrokeAProjection === 'function') ? _evalCBrokeAProjection(ext, liveArr, liveP, r.tf) : ext.proj0618;
+            if (p && Number.isFinite(p.maxRetrPct)) maxNum = p.maxRetrPct;
+          }
+          const dec = (symMeta().dec != null) ? symMeta().dec : 2;
+          const aS = Number(ext.A.price).toFixed(dec);
+          const bS = Number(ext.B.price).toFixed(dec);
+          const cS = Number(ext.C.price).toFixed(dec);
+          const mS = maxNum.toFixed(1);
+          const line = `${lbl} | ${mode} | A=${aS} | B=${bS} | C=${cS} | Max=${mS}%`;
+          return { lbl, ok: true, mode, isProj, a: fmtP(ext.A.price), b: fmtP(ext.B.price), c: fmtP(ext.C.price), maxPct: mS, line };
+        });
+        const allText = [`${symMeta().label} · Web V13.9 → Pine V14.4`, ...items.map(it => it.line)].join('\n');
+        const trs = items.map(it => `<tr>
+          <td><b>${it.lbl}</b></td>
+          <td><span class="fx-st-mini ${it.ok ? (it.isProj ? 'waitnew' : 'valid') : 'done'}">${it.mode}</span></td>
+          <td class="mono">${it.a}</td>
+          <td class="mono">${it.b}</td>
+          <td class="mono">${it.c}</td>
+          <td class="mono">${it.ok ? (it.isProj ? it.maxPct + '%' : '—') : '—'}</td>
+          <td>${it.ok ? `<button type="button" class="fx-pill" style="padding:1px 6px;font-size:8.6px" data-fx-copy-txt="${it.line.replace(/"/g, '&quot;')}">Copy</button>` : '—'}</td>
+        </tr>`).join('');
+        return `<div class="fx-proj-wrap" style="margin-top:8px">
+          <div class="fx-proj-hd" style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap">
+            <span>📋 Copy thông số sang TradingView (Pine V14.4)</span>
+            <button type="button" class="fx-pill active" style="padding:2px 8px;font-size:8.8px" data-fx-copy-txt="${allText.replace(/"/g, '&quot;')}">Copy 4 khung</button>
+          </div>
+          <div class="fx-tbl-wrap">
+            <table class="fx-tbl">
+              <thead>
+                <tr><th>Khung</th><th>TT</th><th>A</th><th>B</th><th>C</th><th>Max%</th><th>Copy</th></tr>
+              </thead>
+              <tbody>${trs}</tbody>
+            </table>
+          </div>
+        </div>`;
+      })()}
     `;
 
     Array.from(host.querySelectorAll('.fx-tbl-wrap')).forEach((el, idx) => { if (_prevFxScrollLefts[idx] > 0) el.scrollLeft = _prevFxScrollLefts[idx]; });
@@ -7639,6 +7689,36 @@
       btn.addEventListener('click', () => {
         state.fibExtLiveFilter = btn.dataset.fxFilter;
         renderFibExtLiveCard();
+      });
+    });
+    host.querySelectorAll('[data-fx-copy-txt]').forEach(btn => {
+      btn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        const txt = btn.getAttribute('data-fx-copy-txt') || '';
+        const done = () => {
+          const old = btn.textContent;
+          btn.textContent = '✓ Đã copy';
+          setTimeout(() => { btn.textContent = old; }, 1600);
+        };
+        const fallback = () => {
+          try {
+            const ta = document.createElement('textarea');
+            ta.value = txt;
+            ta.style.position = 'fixed';
+            ta.style.opacity = '0';
+            document.body.appendChild(ta);
+            ta.focus();
+            ta.select();
+            document.execCommand('copy');
+            document.body.removeChild(ta);
+            done();
+          } catch (_) {}
+        };
+        if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+          navigator.clipboard.writeText(txt).then(done).catch(fallback);
+        } else {
+          fallback();
+        }
       });
     });
     host.querySelectorAll('[data-fx-solo]').forEach(btn => {
