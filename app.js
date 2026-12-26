@@ -6889,17 +6889,41 @@
           ${cur && cur.status === 'active' ? `<div style="font-size:10px;color:var(--text-2);margin-top:2px">● Sóng hiện tại: <b>${cur.pattern}</b> (C: ${fmtP(cur.C)} → 1.414: ${fmtP(cur.ext1414)})</div>` : ''}
         </div>
       `;
-    }).join('') : `<div style="font-size:10.5px;color:var(--text-3);text-align:center;padding:8px 0">Không có khung nào đang hiệu lực. Chuyển sang <b>Tất cả (3)</b> để xem đủ M15/H1/H4.</div>`;
+    }).join('') : `<div style="font-size:10.5px;color:var(--text-3);text-align:center;padding:8px 0">Không có khung nào đang hiệu lực. Chuyển sang <b>Tất cả (${tfs.length})</b> để xem đủ ${tfs.map(x => x.label).join('/')}.</div>`;
+
+    const _fxTblStatusHtml = (r) => {
+      if (!r || !r.ext) return '<span class="fx-st-mini waitnew">CHỜ SÓNG MỚI</span>';
+      if (r.status === 'expired') return '<span class="fx-st-mini broken">PHÁ SÓNG</span>';
+      if (r.status === 'done1414') return '<span class="fx-st-mini done">ĐẠT 1.414</span>';
+      return '<span class="fx-st-mini valid">CÒN HIỆU LỰC</span>';
+    };
+    const _fxEndTimeHtml = (r) => {
+      const ext = r?.ext;
+      if (!ext) return '—';
+      if (r.status === 'expired') {
+        const tBrk = ext.invalidatedAT || r.waveRec?.lastBrokenT || 0;
+        return tBrk ? `<span style="color:#b91c1c">Phá ${_fxFmtT(tBrk)}</span>` : '<span style="color:#b91c1c">Đã phá</span>';
+      }
+      if (r.status === 'done1414') {
+        const tDone = ext.hit1414T || r.waveRec?.lastCompleted?.hit1414T || 0;
+        return tDone ? `<span style="color:#0369a1">HT ${_fxFmtT(tDone)}</span>` : '<span style="color:#0369a1">Đạt 1.414</span>';
+      }
+      return '<span style="color:#047857">Đang chạy</span>';
+    };
 
     const tblRows = rows.map(r => {
       const ext = r.ext;
       if (!ext) {
-        return `<tr><td><b>${r.label}</b></td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td></tr>`;
+        return `<tr><td><b>${r.label}</b></td><td>—</td><td>${_fxTblStatusHtml(r)}</td><td class="fx-t-cell">—</td><td class="fx-t-cell">—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td></tr>`;
       }
       const dTxt = ext.side === 'long' ? '<span style="color:#047857;font-weight:800">▲</span>' : '<span style="color:#b91c1c;font-weight:800">▼</span>';
+      const confTxt = ext.confirmT ? _fxFmtT(ext.confirmT) : '—';
       return `<tr>
         <td><b>${r.label}</b></td>
         <td>${dTxt}</td>
+        <td>${_fxTblStatusHtml(r)}</td>
+        <td class="fx-t-cell mono">${confTxt}</td>
+        <td class="fx-t-cell mono">${_fxEndTimeHtml(r)}</td>
         <td class="mono">${fmtP(ext.C.price)}</td>
         <td class="mono fx-c-sl">${fmtP(ext.sl)}</td>
         <td class="mono fx-c-tp">${fmtP(ext.ext085)}</td>
@@ -6929,7 +6953,7 @@
       <div class="fx-tbl-wrap">
         <table class="fx-tbl">
           <thead>
-            <tr><th>Khung</th><th>Hướng</th><th>C</th><th>SL</th><th>0.85</th><th style="color:#0284c7">1.414★</th><th>1.886</th></tr>
+            <tr><th>Khung</th><th>Hướng</th><th>Trạng thái</th><th>XN sóng</th><th>HT / Phá</th><th>C</th><th>SL</th><th>0.85</th><th style="color:#0284c7">1.414★</th><th>1.886</th></tr>
           </thead>
           <tbody>${tblRows}</tbody>
         </table>
@@ -6961,6 +6985,125 @@
         if (typeof toast === 'function') {
           toast(alreadySolo ? `Đã tắt lớp Fib Ext ${btn.dataset.fxTf.toUpperCase()}` : `Chỉ hiện Swing Fib Ext ${btn.dataset.fxTf.toUpperCase()} trên Canvas`);
         }
+      });
+    });
+
+    if (typeof renderSwingFibListCard === 'function') renderSwingFibListCard();
+  }
+
+  function renderSwingFibListCard() {
+    const host = $('#swingFibListCard');
+    if (!host) return;
+    const swBars = Math.max(15, Math.min(300, Math.floor(Number(state.cfg?.swingFibBars) || 50)));
+    const swTfs = [
+      { tf: '5m',  label: 'M5' },
+      { tf: '15m', label: 'M15' },
+      { tf: '30m', label: 'M30' },
+      { tf: '1h',  label: 'H1' },
+      { tf: '4h',  label: 'H4' },
+      { tf: '1d',  label: 'D1' }
+    ];
+    const tickerPrice = state.ticker[state.sym]?.price;
+    const logKey = 't49_sw_fibext_list_v1';
+    let allLog = {};
+    try { allLog = storage.get(logKey, {}) || {}; } catch (_) { allLog = {}; }
+    const symLog = allLog[state.sym] || {};
+
+    let cntValid = 0, cntDone = 0, cntBroken = 0, cntWait = 0;
+    const rows = swTfs.map(t => {
+      const ev = _fibExtEvalFrame({ tf: t.tf, label: t.label, indKey: 'fibext_swing50', maxBars: swBars }, tickerPrice);
+      const ext = ev.ext;
+      let stCls = 'waitnew', stLbl = 'CHỜ SÓNG MỚI', endTxt = '—';
+      if (!ext) {
+        cntWait++;
+      } else if (ev.status === 'expired') {
+        stCls = 'broken'; stLbl = 'PHÁ SÓNG';
+        const tBrk = ext.invalidatedAT || 0;
+        endTxt = tBrk ? `<span style="color:#b91c1c">Phá ${_fxFmtT(tBrk)}</span>` : '<span style="color:#b91c1c">Đã phá A</span>';
+        cntBroken++;
+      } else if (ev.status === 'done1414') {
+        stCls = 'done'; stLbl = 'ĐẠT 1.414';
+        const tDone = ext.hit1414T || 0;
+        endTxt = tDone ? `<span style="color:#0369a1">HT ${_fxFmtT(tDone)}</span>` : '<span style="color:#0369a1">Đạt 1.414</span>';
+        cntDone++;
+      } else {
+        stCls = 'valid'; stLbl = 'CÒN HIỆU LỰC';
+        endTxt = '<span style="color:#047857">Đang chạy</span>';
+        cntValid++;
+      }
+      const confT = ext?.confirmT || 0;
+      symLog[t.tf] = {
+        tf: t.tf, label: t.label, bars: swBars,
+        side: ext?.side || null, pattern: ext?.pattern || '',
+        status: stLbl, confirmT: confT,
+        hit1414T: ext?.hit1414T || 0, invalidatedAT: ext?.invalidatedAT || 0,
+        updatedAt: Date.now()
+      };
+      return { ...t, ev, ext, stCls, stLbl, confT, endTxt };
+    });
+
+    allLog[state.sym] = symLog;
+    try { storage.set(logKey, allLog); } catch (_) {}
+
+    const trHtml = rows.map(r => {
+      const ext = r.ext;
+      const isCur = state.tf === r.tf;
+      const badgeTf = `<b style="${isCur ? 'color:#be123c' : ''}">${r.label}</b><div style="font-size:8.5px;color:var(--text-3)">SW${swBars}</div>`;
+      if (!ext) {
+        return `<tr class="fx-sw-row" data-sw-tf="${r.tf}">
+          <td>${badgeTf}</td><td>—</td>
+          <td><span class="fx-st-mini ${r.stCls}">${r.stLbl}</span></td>
+          <td class="fx-t-cell mono">—</td><td class="fx-t-cell mono">—</td>
+          <td>—</td><td>—</td><td>—</td><td>—</td><td>—</td>
+        </tr>`;
+      }
+      const dTxt = ext.side === 'long' ? '<span style="color:#047857;font-weight:800">▲</span>' : '<span style="color:#b91c1c;font-weight:800">▼</span>';
+      return `<tr class="fx-sw-row" data-sw-tf="${r.tf}" title="Chạm để mở khung ${r.label} kèm SWING ${swBars}n">
+        <td>${badgeTf}</td>
+        <td>${dTxt}</td>
+        <td><span class="fx-st-mini ${r.stCls}">${r.stLbl}</span></td>
+        <td class="fx-t-cell mono">${r.confT ? _fxFmtT(r.confT) : '—'}</td>
+        <td class="fx-t-cell mono">${r.endTxt}</td>
+        <td class="mono">${fmtP(ext.C.price)}</td>
+        <td class="mono fx-c-sl">${fmtP(ext.sl)}</td>
+        <td class="mono fx-c-tp">${fmtP(ext.ext085)}</td>
+        <td class="mono fx-c-tp" style="color:#0284c7;font-weight:800">${fmtP(ext.ext1414)}</td>
+        <td class="mono fx-c-tp">${fmtP(ext.ext1886)}</td>
+      </tr>`;
+    }).join('');
+
+    host.innerHTML = `
+      <div class="fx-live-hd">
+        <div>
+          <div class="fx-live-title">📌 Danh sách SWING FIBONACCI EXT (${swBars} nến)</div>
+          <div class="fx-live-sub">${symMeta().label} · Tự động M5 · M15 · M30 · H1 · H4 · D1 · Chạm hàng để xem biểu đồ</div>
+        </div>
+      </div>
+      <div class="fx-sw-pills">
+        <span class="fx-st-mini valid">Còn hiệu lực: ${cntValid}</span>
+        <span class="fx-st-mini done">Đạt 1.414: ${cntDone}</span>
+        <span class="fx-st-mini broken">Phá sóng: ${cntBroken}</span>
+        <span class="fx-st-mini waitnew">Chờ sóng mới: ${cntWait}</span>
+      </div>
+      <div class="fx-tbl-wrap">
+        <table class="fx-tbl">
+          <thead>
+            <tr><th>Khung</th><th>Hướng</th><th>Trạng thái</th><th>XN sóng</th><th>HT / Phá</th><th>C</th><th>SL</th><th>0.85</th><th style="color:#0284c7">1.414★</th><th>1.886</th></tr>
+          </thead>
+          <tbody>${trHtml}</tbody>
+        </table>
+      </div>
+    `;
+
+    host.querySelectorAll('[data-sw-tf]').forEach(tr => {
+      tr.addEventListener('click', () => {
+        const tfTarget = tr.dataset.swTf;
+        if (!state.indicators.fibext_swing50) {
+          state.indicators.fibext_swing50 = true;
+          storage.set('t49_inds_v31', state.indicators);
+        }
+        if (typeof switchTf === 'function') switchTf(tfTarget);
+        if (typeof toast === 'function') toast(`Đã mở ${tfTarget.toUpperCase()} · SWING ${swBars}n`);
       });
     });
   }
@@ -10304,9 +10447,13 @@
         C: { ...C, label: C.tag },
         leg, ext085, ext1, ext1272, ext1414, ext1886, ext2618, sl,
         confirmIdx: startK,
+        confirmT: closed[Math.min(closed.length - 1, startK)]?.t || C.lockT || C.t || 0,
         completed1414: hit1414Idx !== -1,
         hit1414Idx,
         hit1414T: hit1414Idx !== -1 ? (closed[hit1414Idx].t || 0) : 0,
+        invalidatedAIdx,
+        invalidatedAT: invalidatedAIdx !== -1 ? (closed[invalidatedAIdx].t || 0) : (brokenCvsA ? (C.lockT || C.t || 0) : 0),
+        brokenType: brokenCvsA ? 'broken_c' : (invalidatedAIdx !== -1 ? 'broken_close' : ''),
         invalidatedA: brokenWave,
         brokenWave,
         waitingNewWave: brokenWave,

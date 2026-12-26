@@ -110,6 +110,16 @@
     background:var(--gold, #d97706); color:#fff; border-color:var(--gold, #d97706);
     box-shadow:0 1px 4px rgba(217,119,6,.28);
   }
+  .fx-st-mini { display:inline-block; padding:1.5px 5px; border-radius:99px; font-size:8.8px; font-weight:800; white-space:nowrap; letter-spacing:.01em; }
+  .fx-st-mini.valid { background:rgba(5,150,105,.14); color:#047857; }
+  .fx-st-mini.done { background:rgba(2,132,199,.14); color:#0369a1; }
+  .fx-st-mini.broken { background:rgba(220,38,38,.14); color:#b91c1c; }
+  .fx-st-mini.waitnew { background:rgba(100,116,139,.16); color:#475569; }
+  .fx-t-cell { font-size:9.3px; white-space:nowrap; color:var(--text-2); line-height:1.25; }
+  .fx-t-cell b { color:var(--text); font-weight:700; }
+  .fx-sw-row { cursor:pointer; }
+  .fx-sw-row:hover { background:rgba(244,63,94,.06); }
+  .fx-sw-pills { display:flex; flex-wrap:wrap; gap:4px; margin:5px 0 6px; }
 </style>
 </head>
 <body>
@@ -349,6 +359,7 @@
         <button class="btn-primary btn-scan-all" style="width:100%;margin-bottom:8px" data-scan-all>🔄 Quét toàn bộ dữ liệu</button>
         <div id="activeSignalCard"></div>
         <div class="card" id="fibExtLiveCard" style="margin-bottom:8px"></div>
+        <div class="card" id="swingFibListCard" style="margin-bottom:8px;padding:10px 10px 9px"></div>
         <div class="card" id="noTradePanelCard">
           <div class="card-hd">
             <span>🛡️ Ma trận H4×H1 &amp; Giải thích NO TRADE</span>
@@ -777,6 +788,6 @@
 
 <div id="toast"></div>
 
-<script src="app.js?v=201"></script>
+<script src="app.js?v=202"></script>
 </body>
 </html>
