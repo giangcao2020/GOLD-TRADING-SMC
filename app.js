@@ -74,7 +74,7 @@
     scaleLog: false,
     scaleAuto: true,
     indicators: storage.get('t49_inds_v31', { swing: true, bos: true, sweep: true, fvg: true, ifvg: true, ob: true, iob: true, fibauto: false, fibext_m15: false, fibext: true, fibext_h4: false, fibext_swing50: true, fibmtf: false, liq: true, chartpat: true, reversal: true, dailybias: true, ema50: true, vol: true, rsi: true, atr: true }),
-    cfg: storage.get('t49_cfg_v25', { swingLen: 5, fibLen: 5, iobLen: 3, swingFibBars: 50 }),
+    cfg: storage.get('t49_cfg_v25', { swingLen: 5, fibLen: 5, iobLen: 3, swingFibBars: 50, fibExtMinRetrace: 0.236 }),
     candles: {},      // key: `${sym}_${tf}` -> [{t,o,h,l,c,v}]
     rawCandles: {},   // unshifted PAXGUSDT candles to prevent offset drift
     spotXau: null,
@@ -6751,8 +6751,8 @@
     const wKey = _fxWaveKey(ext);
     const isLong = ext.side === 'long';
     const hit1414 = !!ext.completed1414 || (isFinite(curPrice) && (isLong ? curPrice >= ext.ext1414 : curPrice <= ext.ext1414));
-    // V12.9.1 (v=203): Chỉ tính nến ĐÃ ĐÓNG phá thân nến A — không dùng giá live/râu chạm SL
-    const slHit = !!ext.invalidatedA;
+    // V12.9.2 (v=205): Chỉ tính nến ĐÃ ĐÓNG sau C phá cực A (trước khi chạm 1.414) — áp dụng chung BTC & XAU
+    const slHit = !!ext.invalidatedA && !ext.completed1414;
     const overExt = isFinite(curPrice) && (isLong ? curPrice >= ext.ext1886 : curPrice <= ext.ext1886);
     const before085 = isFinite(curPrice) && (isLong ? curPrice < ext.ext085 : curPrice > ext.ext085);
     const pct = _fibExtProgressPct(ext, curPrice);
@@ -6781,12 +6781,14 @@
     }
     if (dirty) { hist[slot] = rec; _fxSaveHist(hist); }
 
-    if (ext.waitingNewWave || ext.brokenWave || slHit) {
-      const brkMsg = ext.brokenReason || `Nến đã đóng phá thân nến A (${fmtP(ext.invalidatedBodyLvl ?? ext.A?.price ?? ext.sl)}) — chờ cập nhật sóng mới`;
-      return { ...tfCfg, ext, price: curPrice, status: 'expired', statusLbl: 'CHỜ SÓNG MỚI', reason: brkMsg, pct: 0, waveRec: rec };
-    }
+    // V12.9.2 (v=205): Ưu tiên sóng ĐÃ CHẠM 1.414 trước — không bao giờ lật ngược thành PHÁ SÓNG khi giá đảo chiều về sau
     if (hit1414) {
-      return { ...tfCfg, ext, price: curPrice, status: 'done1414', statusLbl: 'ĐÃ CHẠM 1.414', reason: `Đã chạm 1.414 (${fmtP(ext.ext1414)}) — vẫn cập nhật ngay khi có sóng mới`, pct: Math.max(pct, 60), waveRec: rec };
+      return { ...tfCfg, ext, price: curPrice, status: 'done1414', statusLbl: 'ĐÃ CHẠM 1.414', reason: `Đã chạm 1.414 (${fmtP(ext.ext1414)}) · hồi ${(ext.retrace * 100 || 0).toFixed(1)}% — tự cập nhật khi có sóng mới`, pct: Math.max(pct, 60), waveRec: rec };
+    }
+    if (ext.waitingNewWave || ext.brokenWave || slHit) {
+      const brkMsg = ext.brokenReason || `Nến đã đóng phá cực A (${fmtP(ext.A?.price ?? ext.sl)}) — chờ sóng mới`;
+      const stLbl = ext.brokenType === 'c_broke_a' ? 'C PHÁ A' : 'PHÁ SÓNG';
+      return { ...tfCfg, ext, price: curPrice, status: 'expired', statusLbl: stLbl, reason: brkMsg, pct: 0, waveRec: rec };
     }
     if (overExt) {
       return { ...tfCfg, ext, price: curPrice, status: 'overext', statusLbl: 'QUÁ EXT', reason: `Đã vượt 1.886 (${fmtP(ext.ext1886)}), hạn chế đuổi giá`, pct, waveRec: rec };
@@ -6894,7 +6896,7 @@
 
     const _fxTblStatusHtml = (r) => {
       if (!r || !r.ext) return '<span class="fx-st-mini waitnew">CHỜ SÓNG MỚI</span>';
-      if (r.status === 'expired') return '<span class="fx-st-mini broken">PHÁ SÓNG</span>';
+      if (r.status === 'expired') return `<span class="fx-st-mini broken">${r.ext?.brokenType === 'c_broke_a' ? 'C PHÁ A' : 'PHÁ SÓNG'}</span>`;
       if (r.status === 'done1414') return '<span class="fx-st-mini done">ĐẠT 1.414</span>';
       return '<span class="fx-st-mini valid">CÒN HIỆU LỰC</span>';
     };
@@ -6938,7 +6940,7 @@
       <div class="fx-live-hd">
         <div>
           <div class="fx-live-title">📐 Fib Ext Trực Tiếp (M15 · H1 · H4 · SWING ${_swBarsCard}n)</div>
-          <div class="fx-live-sub">${symMeta().label} · Chỉ tính nến đóng · ${isFinite(liveDisp) ? `Giá: <b class="mono">${fmtP(liveDisp)}</b>` : 'Đang chờ giá'}</div>
+          <div class="fx-live-sub">${symMeta().label} · Hồi ≥ <b>${(Math.max(0.1, Math.min(0.786, Number(state.cfg?.fibExtMinRetrace) || 0.236)) * 100).toFixed(1)}%</b> · Nến đóng · ${isFinite(liveDisp) ? `Giá: <b class="mono">${fmtP(liveDisp)}</b>` : 'Đang chờ giá'}</div>
         </div>
         <div class="fx-filter-pills">
           <button type="button" class="fx-pill ${filter === 'valid' ? 'active' : ''}" data-fx-filter="valid">Hiệu lực (${validRows.length})</button>
@@ -7022,7 +7024,7 @@
       if (!ext) {
         cntWait++;
       } else if (ev.status === 'expired') {
-        stCls = 'broken'; stLbl = 'PHÁ SÓNG';
+        stCls = 'broken'; stLbl = ext?.brokenType === 'c_broke_a' ? 'C PHÁ A' : 'PHÁ SÓNG';
         const tBrk = ext.invalidatedAT || 0;
         endTxt = tBrk ? `<span style="color:#b91c1c">Phá ${_fxFmtT(tBrk)}</span>` : '<span style="color:#b91c1c">Đã phá A</span>';
         cntBroken++;
@@ -10402,9 +10404,16 @@
     return { pivs, closed, winStartIdx };
   }
 
+  // V12.9.2 (v=205): Chuẩn Trend-Based Fibonacci Extension (A→B→C) áp dụng thống nhất cho CẢ BTC/USDT và XAU/USD:
+  // - Long: A(L) < C(L) < B(H) | Short: B(L) < C(H) < A(H)
+  // - Tỷ lệ hồi quy C = |B-C| / |B-A| phải đạt ngưỡng tối thiểu minRetrace (cấu hình được, mặc định 0.236) và < 1.0
+  // - Vô hiệu sóng: chỉ quét nến ĐÃ ĐÓNG sau C, so sánh close với cực râu A.price (không dùng thân nến A chặt hơn râu)
+  // - Dừng ngay khi chạm TP 1.414 trước khi phá A: sóng đã đạt 1.414 KHÔNG BAO GIỜ bị lật ngược thành PHÁ SÓNG
   function detectH1FibExtension(h1Arr, swingLen = 5, sym = '', tfKey = '1h', opts = {}) {
     if (!h1Arr || h1Arr.length < 10) return null;
     const maxBars = Number(opts?.maxBars) > 0 ? Math.floor(Number(opts.maxBars)) : 0;
+    const rawMinRetr = opts?.minRetrace != null ? Number(opts.minRetrace) : Number(state.cfg?.fibExtMinRetrace);
+    const minRetrace = Number.isFinite(rawMinRetr) ? Math.max(0.10, Math.min(0.786, rawMinRetr)) : 0.236;
     const { pivs, closed, winStartIdx } = _getLockedSwingPivotsPdf(h1Arr, { maxBars });
     if (pivs.length < 3) return null;
 
@@ -10422,21 +10431,37 @@
         return null;
       }
       const isLong = side === 'long';
-      // V12.9.1 (v=203): Chỉ tính PHÁ SÓNG khi có nến ĐÃ ĐÓNG cửa vượt qua THÂN NẾN A (không tính râu quét qua A)
-      const aBodyLo = isFinite(Number(A.bodyLo)) ? Number(A.bodyLo) : Number(A.price);
-      const aBodyHi = isFinite(Number(A.bodyHi)) ? Number(A.bodyHi) : Number(A.price);
-      const aBodyLvl = isLong ? aBodyLo : aBodyHi;
+      const retrace = isLong ? (B.price - C.price) / leg : (C.price - B.price) / leg;
 
-      const invStartK = Math.max((A.idx ?? 0) + 1, (B.idx ?? A.idx ?? 0) + 1);
-      let invalidatedAIdx = -1;
-      for (let k = invStartK; k < closed.length; k++) {
-        const cPx = Number(closed[k].c);
-        if (isLong ? cPx < aBodyLo : cPx > aBodyHi) {
-          invalidatedAIdx = k;
-          break;
-        }
+      // Trường hợp C đã phá vượt cực A (retrace >= 1.0): KHÔNG phải sóng hồi Fib Ext hợp lệ
+      if (retrace >= 1.0) {
+        if (!allowBroken) return null;
+        const pat = `${A.tag}→${B.tag}→${C.tag}`;
+        return {
+          side, pattern: pat, isStrict: true, lockedPdf: true,
+          maxBars, winStartIdx,
+          winStartT: closed[0]?.t || 0,
+          A: { ...A, label: A.tag },
+          B: { ...B, label: B.tag },
+          C: { ...C, label: C.tag },
+          leg, retrace, minRetrace,
+          ext085: NaN, ext1: NaN, ext1272: NaN, ext1414: NaN, ext1886: NaN, ext2618: NaN,
+          sl: A.price,
+          invalidatedBodyLvl: A.price,
+          confirmIdx: Math.max(C.confirmIdx ?? (C.idx + 2), C.idx + 1),
+          confirmT: closed[Math.min(closed.length - 1, Math.max(C.confirmIdx ?? (C.idx + 2), C.idx + 1))]?.t || C.lockT || C.t || 0,
+          completed1414: false, hit1414Idx: -1, hit1414T: 0,
+          invalidatedAIdx: C.idx, invalidatedAT: C.t || 0,
+          brokenType: 'c_broke_a',
+          invalidatedA: true,
+          brokenWave: true,
+          waitingNewWave: true,
+          brokenReason: `C (${C.price.toFixed(2)}) phá cực A (${A.price.toFixed(2)}) — hồi ${(retrace * 100).toFixed(1)}% ≥ 100%, chờ sóng mới`
+        };
       }
-      if (invalidatedAIdx !== -1 && !allowBroken) return null;
+
+      // Lọc nhiễu: nhịp hồi C chưa đạt ngưỡng tối thiểu minRetrace (VD: 0.236)
+      if (retrace < minRetrace) return null;
 
       const ext085  = isLong ? (C.price + leg * 0.85)  : (C.price - leg * 0.85);
       const ext1    = isLong ? (C.price + leg * 1.0)   : (C.price - leg * 1.0);
@@ -10444,17 +10469,22 @@
       const ext1414 = isLong ? (C.price + leg * 1.414) : (C.price - leg * 1.414);
       const ext1886 = isLong ? (C.price + leg * 1.886) : (C.price - leg * 1.886);
       const ext2618 = isLong ? (C.price + leg * 2.618) : (C.price - leg * 2.618);
-      const sl = isLong ? Math.min(C.price, A.price) : Math.max(C.price, A.price);
+      const sl = A.price;
 
+      // Quét theo trình tự thời gian TỪ SAU C: ưu tiên sự kiện xảy ra trước (ĐẠT 1.414 hoặc PHÁ CỰC A)
       const startK = Math.max(C.confirmIdx ?? (C.idx + 2), C.idx + 1);
       let hit1414Idx = -1;
+      let invalidatedAIdx = -1;
       for (let k = startK; k < closed.length; k++) {
         const bar = closed[k];
-        if (hit1414Idx === -1) {
-          if (isLong ? Number(bar.h) >= ext1414 : Number(bar.l) <= ext1414) hit1414Idx = k;
-        }
+        const hitTp = isLong ? Number(bar.h) >= ext1414 : Number(bar.l) <= ext1414;
+        const brkA  = isLong ? Number(bar.c) < A.price  : Number(bar.c) > A.price;
+        if (hitTp) { hit1414Idx = k; break; }
+        if (brkA)  { invalidatedAIdx = k; break; }
       }
-      const brokenWave = invalidatedAIdx !== -1;
+      if (invalidatedAIdx !== -1 && !allowBroken) return null;
+
+      const brokenWave = invalidatedAIdx !== -1 && hit1414Idx === -1;
       const pat = `${A.tag}→${B.tag}→${C.tag}`;
       return {
         side, pattern: pat, isStrict: true, lockedPdf: true,
@@ -10463,8 +10493,9 @@
         A: { ...A, label: A.tag },
         B: { ...B, label: B.tag },
         C: { ...C, label: C.tag },
-        leg, ext085, ext1, ext1272, ext1414, ext1886, ext2618, sl,
-        invalidatedBodyLvl: aBodyLvl,
+        leg, retrace, minRetrace,
+        ext085, ext1, ext1272, ext1414, ext1886, ext2618, sl,
+        invalidatedBodyLvl: A.price,
         confirmIdx: startK,
         confirmT: closed[Math.min(closed.length - 1, startK)]?.t || C.lockT || C.t || 0,
         completed1414: hit1414Idx !== -1,
@@ -10472,17 +10503,17 @@
         hit1414T: hit1414Idx !== -1 ? (closed[hit1414Idx].t || 0) : 0,
         invalidatedAIdx,
         invalidatedAT: invalidatedAIdx !== -1 ? (closed[invalidatedAIdx].t || 0) : 0,
-        brokenType: invalidatedAIdx !== -1 ? 'broken_body_close' : '',
+        brokenType: brokenWave ? 'broken_wick_close' : '',
         invalidatedA: brokenWave,
         brokenWave,
         waitingNewWave: brokenWave,
-        brokenReason: invalidatedAIdx !== -1
-          ? `Nến đóng đã phá thân nến A (${aBodyLvl.toFixed(2)}) — chờ cập nhật sóng mới`
+        brokenReason: brokenWave
+          ? `Nến đóng sau C đã phá cực A (${A.price.toFixed(2)}) trước khi chạm 1.414 — chờ sóng mới`
           : ''
       };
     };
 
-    // Lưu lịch sử sóng gần nhất đã chạm 1.414 (chỉ để tham khảo, KHÔNG chặn sóng mới)
+    // Lưu lịch sử sóng gần nhất đã chạm 1.414 (chỉ để tham khảo)
     const validWaves = [];
     for (let i = 2; i < pivs.length; i++) {
       const w = buildWave(pivs[i - 2], pivs[i - 1], pivs[i], false);
@@ -10493,10 +10524,12 @@
       if (validWaves[i].completed1414) { lastCompleted1414 = validWaves[i]; break; }
     }
 
-    // V12.9.1 Audit Fix: CHỈ xét bộ 3 pivot khoá MỚI NHẤT — chỉ coi là phá sóng khi có nến ĐÃ ĐÓNG vượt THÂN NẾN A
-    // thì lập tức trả trạng thái chờ sóng mới (waitingNewWave: true), KHÔNG giữ/fallback về sóng cũ!
-    const nP = pivs.length;
-    const latest = buildWave(pivs[nP - 3], pivs[nP - 2], pivs[nP - 1], true);
+    // Tìm bộ 3 pivot MỚI NHẤT đạt ngưỡng hồi tối thiểu (bỏ qua nhịp nhiễu quá nông < minRetrace)
+    let latest = null;
+    for (let i = pivs.length - 1; i >= 2; i--) {
+      const w = buildWave(pivs[i - 2], pivs[i - 1], pivs[i], true);
+      if (w) { latest = w; break; }
+    }
     if (!latest) return null;
 
     latest.lastCompleted1414 = lastCompleted1414 ? {
@@ -13894,6 +13927,7 @@
     if ($('#cfgFibLen')) $('#cfgFibLen').value = state.cfg?.fibLen || 5;
     if ($('#cfgIobLen')) $('#cfgIobLen').value = state.cfg?.iobLen || 3;
     if ($('#cfgSwingFibBars')) $('#cfgSwingFibBars').value = state.cfg?.swingFibBars || 50;
+    if ($('#cfgFibExtMinRetrace')) $('#cfgFibExtMinRetrace').value = state.cfg?.fibExtMinRetrace ?? 0.236;
     $('#indGrid').innerHTML = INDICATOR_DEFS.map(d => {
       const on = Boolean(state.indicators[d.id]);
       return `<div class="ind-item ${on ? 'on' : ''}" data-ind="${d.id}">
@@ -14312,11 +14346,11 @@
     });
   }
   if ($('#btnQuickInd')) $('#btnQuickInd').addEventListener('click', () => { renderIndModal(); openModal('modalInd'); });
-  ['cfgSwingLen', 'cfgFibLen', 'cfgIobLen', 'cfgSwingFibBars'].forEach(id => {
+  ['cfgSwingLen', 'cfgFibLen', 'cfgIobLen', 'cfgSwingFibBars', 'cfgFibExtMinRetrace'].forEach(id => {
     const el = $('#' + id);
     if (!el) return;
     el.addEventListener('change', () => {
-      if (!state.cfg) state.cfg = { swingLen: 5, fibLen: 5, iobLen: 3, swingFibBars: 50 };
+      if (!state.cfg) state.cfg = { swingLen: 5, fibLen: 5, iobLen: 3, swingFibBars: 50, fibExtMinRetrace: 0.236 };
       if (id === 'cfgSwingFibBars') {
         const v = Math.max(15, Math.min(300, Math.floor(+el.value || 50)));
         el.value = v;
@@ -14325,6 +14359,18 @@
         renderChart();
         if (typeof renderFibExtLiveCard === 'function') renderFibExtLiveCard();
         toast(`Đã cập nhật SWING FIBONACCI EXT (${v} nến)`);
+        return;
+      }
+      if (id === 'cfgFibExtMinRetrace') {
+        const raw = Number(el.value);
+        const v = Number.isFinite(raw) ? +Math.max(0.10, Math.min(0.786, raw)).toFixed(3) : 0.236;
+        el.value = v;
+        state.cfg.fibExtMinRetrace = v;
+        storage.set('t49_cfg_v25', state.cfg);
+        renderChart();
+        if (typeof renderFibExtLiveCard === 'function') renderFibExtLiveCard();
+        if (typeof renderSignalsPanel === 'function') renderSignalsPanel();
+        toast(`Đã cập nhật hồi tối thiểu Fib Ext: ${(v * 100).toFixed(1)}% (BTC & XAU)`);
         return;
       }
       const v = Math.max(2, Math.min(20, +el.value || 5));
