@@ -7520,7 +7520,7 @@
     host.innerHTML = `
       <div class="fx-live-hd">
         <div>
-          <div class="fx-live-title">📐 Fib Ext Trực Tiếp V14.1 (M15 · H1 · H4 · D1 · SW${_swBarsCard} riêng)</div>
+          <div class="fx-live-title">📐 Fib Ext Trực Tiếp V14.2 (M15 · H1 · H4 · D1 · SW${_swBarsCard} riêng)</div>
           <div class="fx-live-sub">${symMeta().label} · Hồi ≥ <b>${(Math.max(0.1, Math.min(0.786, Number(state.cfg?.fibExtMinRetrace) || 0.236)) * 100).toFixed(1)}%</b> · Nến đóng · ${isFinite(liveDisp) ? `Giá: <b class="mono">${fmtP(liveDisp)}</b>` : 'Đang chờ giá'}</div>
         </div>
         <div class="fx-filter-pills">
@@ -7638,7 +7638,7 @@
           const r = rows.find(x => x.label === lbl && !(Number(x.maxBars) > 0));
           const ext = r?.ext || null;
           if (!ext || !ext.A || !ext.B || !ext.C) {
-            const pack = `${lbl}:0:0:0:0:0`;
+            const pack = `${lbl}:0:0:0:0:0:0:0:0`;
             return { lbl, ok: false, mode: '—', isProj: false, a: '—', b: '—', c: '—', maxPct: '0.0', pack, line: pack };
           }
           const isProj = r.status === 'expired' && ext.brokenType === 'c_broke_a';
@@ -7655,7 +7655,10 @@
           const bS = Number(ext.B.price).toFixed(dec);
           const cS = Number(ext.C.price).toFixed(dec);
           const mS = maxNum.toFixed(1);
-          const pack = `${lbl}:${mFlag}:${aS}:${bS}:${cS}:${mS}`;
+          const tAS = ext.A.t ? Math.floor(Number(ext.A.t) / 1000) : 0;
+          const tBS = ext.B.t ? Math.floor(Number(ext.B.t) / 1000) : 0;
+          const tCS = ext.C.t ? Math.floor(Number(ext.C.t) / 1000) : 0;
+          const pack = `${lbl}:${mFlag}:${aS}:${bS}:${cS}:${mS}:${tAS}:${tBS}:${tCS}`;
           return { lbl, ok: true, mode, isProj, a: fmtP(ext.A.price), b: fmtP(ext.B.price), c: fmtP(ext.C.price), maxPct: mS, pack, line: pack };
         });
         const allPack = items.map(it => it.pack).join(';');
