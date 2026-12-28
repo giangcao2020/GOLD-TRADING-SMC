@@ -12,10 +12,28 @@
     '1h': 3600000, '2h': 7200000, '4h': 14400000, '6h': 21600000, '8h': 28800000, '12h': 43200000,
     '1d': 86400000, '3d': 259200000, '1w': 604800000, '1M': 2592000000
   };
-  const MIN_SIGNAL_TF_SET = new Set(['5m', '15m', '30m', '45m', '1h', '2h', '4h', '6h', '8h', '12h', '1d', '3d', '1w', '1M']);
-  // Quy tắc V4.1: Chỉ cho phép vào lệnh trực tiếp tối đa từ M5, M15, H1 (KHÔNG vào trực tiếp H2, H4, D1, W1)
-  const DIRECT_ENTRY_TF_SET = new Set(['5m', '15m', '1h']);
-  const isSignalTfAllowed = (tf) => MIN_SIGNAL_TF_SET.has(tf);
+  // V14.4 (P0-01): Cấu hình khung thời gian trung tâm duy nhất (M5/M15/H1 vào lệnh trực tiếp; H2/H4/D1/W1 chỉ định hướng)
+  const SIGNAL_TF_POLICY = Object.freeze({
+    directEntry: ['5m', '15m', '1h'],
+    contextOnly: ['2h', '4h', '1d', '1w'],
+    directEntrySet: new Set(['5m', '15m', '1h']),
+    contextOnlySet: new Set(['2h', '4h', '1d', '1w']),
+    allowM5: true,
+    label: 'M5 / M15 / H1 (H2/H4/D1/W1 chỉ định hướng)'
+  });
+  const SIGNAL_FILTER_CONFIG_V144 = Object.freeze({
+    version: '14.4.0',
+    mode: 'shadow',                   // 'shadow' (gắn nhãn & audit, chưa chặn) | 'enforce' (chặn cứng)
+    conflictWindowMs: 90 * 60 * 1000, // Kế thừa ngưỡng 90 phút hiện có
+    h1M15WindowMs: 4 * 3600 * 1000,   // Kế thừa ngưỡng 4 giờ hiện có
+    dedupWindowMs: 15 * 60 * 1000,    // Kế thừa ngưỡng 15 phút hiện có
+    dedupEntryTolPct: 0.0015,         // Kế thừa ngưỡng 0.15% hiện có
+    rsiMode: 'soft_only',             // P0-02: chỉ tính soft score, không đánh rớt checklist 2 lần
+    protectOpenTrades: true           // P0-05: tuyệt đối không tự động expire lệnh OPEN
+  });
+  const MIN_SIGNAL_TF_SET = SIGNAL_TF_POLICY.directEntrySet;
+  const DIRECT_ENTRY_TF_SET = SIGNAL_TF_POLICY.directEntrySet;
+  const isSignalTfAllowed = (tf) => SIGNAL_TF_POLICY.directEntrySet.has(tf);
   const TF_LBL = {
     '1m': '1m', '3m': '3m', '5m': '5m', '15m': '15m', '30m': '30m', '45m': '45m',
     '1h': '1H', '2h': '2H', '4h': '4H', '6h': '6H', '8h': '8H', '12h': '12H',
@@ -4981,7 +4999,7 @@
       { label: '2. Cấu trúc BOS / CHoCH / MSS', ok: structOk, detail: structInfo.lastEvent ? `${structInfo.lastEvent.tag} ${structInfo.lastEvent.dir === 'up' ? 'Tăng ↑' : 'Giảm ↓'}` : (isLong ? (bosBull ? 'BOS Tăng' : 'Chưa phá đỉnh') : (bosBear ? 'BOS Giảm' : 'Chưa phá đáy')) },
       { label: '3. Vùng OB / FVG / OTE', ok: zoneOk, detail: zoneRef ? zoneRef.name : (inOte ? 'Đang trong OTE' : 'Giá chưa hồi vùng') },
       { label: '4. Thanh khoản (Sweep / EQH-L)', ok: liqOk, detail: (isLong ? sweepLow : sweepHigh) ? 'Đã quét SL' : (liqOk ? 'Sát vùng TK' : 'Chưa quét') },
-      { label: '5. Động lượng RSI14 (mềm)', ok: momOk, detail: rsiExt ? `RSI ${rsi.toFixed(1)} (${rsiSoftDelta}đ mềm)` : `RSI ${rsi.toFixed(1)} (+${rsiSoftDelta}đ)` },
+      { label: '5. Động lượng RSI14 (mềm)', ok: SIGNAL_FILTER_CONFIG_V144.rsiMode === 'soft_only' ? true : momOk, detail: rsiExt ? `RSI ${rsi.toFixed(1)} (${rsiSoftDelta}đ mềm · không khóa)` : `RSI ${rsi.toFixed(1)} (+${rsiSoftDelta}đ mềm)` },
       { label: '6. Khung nhỏ phản ứng OB / Xác nhận', ok: confirmOk, detail: matchOb ? ltfObRx.detail : (confirmOk ? 'Có nến xác nhận đóng cửa' : 'Chưa có nến xác nhận') },
       { label: '7. Risk/Reward (TP2 ≥ 1.5R / TP3 ≥ 2R)', ok: rrOk7, detail: `TP1 ${rr1.toFixed(1)}R · TP2 ${rr2.toFixed(1)}R · TP3 ${rr3.toFixed(1)}R` }
     ];
@@ -5001,8 +5019,8 @@
       status = 'skip'; statusLbl = 'SAI HƯỚNG SL/TP';
       reason = `Hình học SL/TP không hợp lệ cho ${isLong ? 'BUY (cần SL < Entry < TP)' : 'SELL (cần TP < Entry < SL)'}.`;
     } else if (!isSignalTfAllowed(tf)) {
-      status = 'skip'; statusLbl = 'KHÓA <M15';
-      reason = 'Chỉ lọc & vào lệnh từ khung M15 trở lên (không vào lệnh từ M5 / khung nhỏ hơn).';
+      status = 'skip'; statusLbl = 'KHUNG ĐỊNH HƯỚNG';
+      reason = `Khung ${TF_LBL[tf] || tf} chỉ dùng định hướng/đối chiếu. Khung vào lệnh trực tiếp: ${SIGNAL_TF_POLICY.label}.`;
     } else if (oppositeChoch) {
       status = 'wait'; statusLbl = 'CHỜ (NGƯỢC CHoCH)';
       reason = `Cảnh báo SMC: Khung ${TF_LBL[tf] || tf} vừa có ${lastEv.tag} ${lastEv.dir === 'up' ? 'Tăng ↑' : 'Giảm ↓'} ngược hướng ${isLong ? 'MUA (Long)' : 'BÁN (Short)'}. Không vào lệnh ngược cấu trúc — chờ xác nhận đồng pha.`;
@@ -8819,49 +8837,265 @@
     storage.set('t49_sig_hist_v48', state.sigHistory);
   }
 
+  function _v144MapTradeStatus(rawStatus) {
+    const s = String(rawStatus || '').toLowerCase();
+    if (s === 'open') return 'OPEN';
+    if (s === 'win') return 'WIN';
+    if (s === 'loss') return 'LOSS';
+    if (s === 'expired') return 'EXPIRED';
+    if (s === 'cancelled' || s === 'canceled') return 'CANCELLED';
+    return 'PENDING';
+  }
+
+  function _v144CheckGeometry(s) {
+    const entry = Number(s.plannedEntry ?? s.entry);
+    const sl = Number(s.sl);
+    const tp1 = Number(s.tp1);
+    const isLong = s.side === 'long' || s.side === 'buy';
+    if (!Number.isFinite(entry) || !Number.isFinite(sl) || !Number.isFinite(tp1)) {
+      return { valid: false, riskDistance: null, tp1R: null };
+    }
+    const valid = isLong ? (sl < entry && entry < tp1) : (tp1 < entry && entry < sl);
+    const riskDistance = Math.abs(entry - sl);
+    const tp1R = riskDistance > 0 ? Math.abs(tp1 - entry) / riskDistance : null;
+    return { valid, riskDistance, tp1R };
+  }
+
+  function _v144QualityRank(s) {
+    const mtfPts = s.mtfState === 'ALIGNED' ? 300 : (s.mtfState === 'PARTIAL' ? 100 : (s.mtfState === 'UNKNOWN' ? 50 : 0));
+    const tfPts = s.tf === '15m' ? 30 : (s.tf === '1h' ? 25 : 15);
+    const setupPts = Number(s.setupScore ?? s.score ?? 0) * 2;
+    const rrPts = Math.min(20, Number(s.tp1R ?? s.rr1 ?? 0) * 6);
+    const timeBonus = Math.floor(Number(s.time || 0) / 600000) * 0.001; // tie-breaker cuối cùng
+    return mtfPts + tfPts + setupPts + rrPts + timeBonus;
+  }
+
+  function runSignalConflictFilterV144(list) {
+    if (!Array.isArray(list)) return { list: [], audit: { mode: SIGNAL_FILTER_CONFIG_V144.mode, total: 0 } };
+    const cfg = SIGNAL_FILTER_CONFIG_V144;
+    const nowIso = new Date().toISOString();
+    const audit = {
+      version: cfg.version,
+      mode: cfg.mode,
+      updatedAt: nowIso,
+      total: list.length,
+      VALID: 0, WAIT: 0, CONFLICT: 0, INVALID: 0, DUPLICATE: 0,
+      openProtected: 0,
+      byReason: {}
+    };
+    const addReason = (arr, code) => {
+      if (!arr.includes(code)) arr.push(code);
+      audit.byReason[code] = (audit.byReason[code] || 0) + 1;
+    };
+
+    // Step 1–5: Adapter, Data Gate, MTF Gate, CHoCH Gate, Geometry Gate (independent signalStatus vs tradeStatus)
+    for (let i = 0; i < list.length; i++) {
+      const s = list[i];
+      if (!s || typeof s !== 'object') continue;
+      const tStatus = _v144MapTradeStatus(s.status);
+      s.tradeStatus = tStatus;
+      s.tradeReasons = Array.isArray(s.tradeReasons) ? s.tradeReasons : [];
+      s.signalReasons = [];
+      s.resolverVersion = cfg.version;
+      s.resolverAt = nowIso;
+      if (!s.signalId) s.signalId = `${s.sym || 'SYM'}_${s.tf || 'tf'}_${s.side || 'x'}_${s.time || i}`;
+      if (!s.canonicalTradeId) s.canonicalTradeId = s.signalId;
+      if (!s.tpMethod) s.tpMethod = s.setup ? `${s.setup}_tp` : 'native_strategy';
+
+      const geom = _v144CheckGeometry(s);
+      s.riskDistance = geom.riskDistance;
+      s.geometryValid = geom.valid;
+      if (geom.tp1R != null && s.tp1R == null) s.tp1R = Number(geom.tp1R.toFixed(2));
+
+      const entryVal = Number(s.plannedEntry ?? s.entry);
+      const tolBucket = Number.isFinite(entryVal) && entryVal > 0
+        ? Math.round(entryVal / Math.max(1e-6, entryVal * cfg.dedupEntryTolPct))
+        : 'na';
+      const waveKey = s.waveId || s.reEntryId || s.structEvent || s.setup || 'gen';
+      s.duplicateKey = `${s.sym}|${s.side}|${waveKey}|${tolBucket}`;
+
+      // MTF State classification
+      if (s.biasMatrixV95) {
+        const isLong = s.side === 'long' || s.side === 'buy';
+        const bm = s.biasMatrixV95;
+        if (bm.aligned && ((isLong && bm.action === 'buy_ok') || (!isLong && bm.action === 'sell_ok'))) s.mtfState = 'ALIGNED';
+        else if (bm.h4 === 'flat' && bm.h1 === 'flat') s.mtfState = 'UNKNOWN';
+        else if ((isLong && bm.h4 === 'dn' && bm.h1 === 'dn') || (!isLong && bm.h4 === 'up' && bm.h1 === 'up')) s.mtfState = 'COUNTER';
+        else s.mtfState = 'PARTIAL';
+      } else if (!s.mtfState) {
+        s.mtfState = 'UNKNOWN';
+      }
+
+      // Base signalStatus (shadow classification; does NOT mutate tradeStatus)
+      let sStatus = 'VALID';
+      if (!Number.isFinite(entryVal) || entryVal <= 0 || !geom.valid) {
+        sStatus = 'INVALID';
+        addReason(s.signalReasons, 'INVALID_SL_TP_GEOMETRY');
+      } else if (s.source === 'live' && !SIGNAL_TF_POLICY.directEntrySet.has(s.tf)) {
+        sStatus = 'WAIT';
+        addReason(s.signalReasons, 'CONTEXT_TF_ONLY');
+      }
+
+      // CHoCH Conflict Gate: distinguish PENDING vs OPEN
+      const hasOppChoch = !!(s.oppositeChoch || s.hasOppChochFlag || (typeof s.note === 'string' && s.note.includes('CHoCHngược')));
+      if (hasOppChoch) {
+        if (tStatus === 'OPEN') {
+          addReason(s.tradeReasons, 'STRUCTURE_REVERSAL');
+          addReason(s.tradeReasons, 'OPEN_TRADE_PROTECTED');
+        } else if (tStatus === 'PENDING') {
+          sStatus = 'CONFLICT';
+          addReason(s.signalReasons, 'OPPOSITE_CHOCH_BEFORE_FILL');
+        }
+      }
+
+      if (sStatus === 'VALID') {
+        if (s.mtfState === 'COUNTER') {
+          sStatus = 'WAIT';
+          addReason(s.signalReasons, 'MTF_COUNTER');
+        } else if (s.mtfState === 'PARTIAL') {
+          sStatus = 'WAIT';
+          addReason(s.signalReasons, 'MTF_PARTIAL');
+        } else if (s.mtfState === 'UNKNOWN') {
+          addReason(s.signalReasons, 'MTF_UNKNOWN');
+        }
+      }
+      if (geom.tp1R != null && geom.tp1R < 1.0) {
+        addReason(s.signalReasons, 'LOW_RR');
+      }
+      if (tStatus === 'OPEN') {
+        audit.openProtected++;
+        addReason(s.tradeReasons, 'OPEN_TRADE_PROTECTED');
+      }
+
+      s.signalStatus = sStatus;
+      s.resolverDecision = cfg.mode === 'shadow' ? `SHADOW_${sStatus}` : `ENFORCE_${sStatus}`;
+    }
+
+    // Step 6: Cross-builder Duplicate Resolver (PENDING only; keeps distinct reEntryId/waveId)
+    const pendingList = list.filter(x => x && x.tradeStatus === 'PENDING' && x.signalStatus !== 'INVALID');
+    const seenDup = new Map();
+    for (const s of pendingList) {
+      const k = s.duplicateKey;
+      if (!seenDup.has(k)) {
+        seenDup.set(k, s);
+      } else {
+        const prev = seenDup.get(k);
+        const dt = Math.abs((s.time || 0) - (prev.time || 0));
+        if (dt <= cfg.dedupWindowMs && (!s.reEntryId || s.reEntryId === prev.reEntryId)) {
+          const keep = _v144QualityRank(s) > _v144QualityRank(prev) ? s : prev;
+          const dup = keep === s ? prev : s;
+          keep.mergedSources = Array.from(new Set([...(keep.mergedSources || [keep.setup || keep.source || 'builder']), dup.setup || dup.source || 'builder']));
+          dup.signalStatus = 'DUPLICATE';
+          dup.parentSignalId = keep.signalId;
+          addReason(dup.signalReasons, 'DUPLICATE_SETUP');
+          dup.resolverDecision = cfg.mode === 'shadow' ? 'SHADOW_DUPLICATE' : 'ENFORCE_DUPLICATE';
+          seenDup.set(k, keep);
+        }
+      }
+    }
+
+    // Step 7: BUY/SELL Conflict Resolver (PENDING ONLY — OPEN is NEVER touched!)
+    const sortedPend = pendingList.filter(x => x.signalStatus !== 'DUPLICATE' && x.signalStatus !== 'INVALID')
+      .sort((a, b) => _v144QualityRank(b) - _v144QualityRank(a));
+    let grpSeq = 1;
+    for (let i = 0; i < sortedPend.length; i++) {
+      const a = sortedPend[i];
+      for (let j = i + 1; j < sortedPend.length; j++) {
+        const b = sortedPend[j];
+        if (a.sym !== b.sym || a.side === b.side) continue;
+        const dt = Math.abs((a.time || 0) - (b.time || 0));
+        if (dt <= cfg.conflictWindowMs) {
+          const ra = _v144QualityRank(a);
+          const rb = _v144QualityRank(b);
+          const gid = a.conflictGroupId || b.conflictGroupId || `CF_${a.sym}_${grpSeq++}`;
+          a.conflictGroupId = gid;
+          b.conflictGroupId = gid;
+          if (Math.abs(ra - rb) < 10) {
+            a.signalStatus = 'CONFLICT';
+            b.signalStatus = 'CONFLICT';
+            addReason(a.signalReasons, 'OPPOSITE_SIGNAL_PENDING');
+            addReason(b.signalReasons, 'OPPOSITE_SIGNAL_PENDING');
+            a.resolverDecision = cfg.mode === 'shadow' ? 'SHADOW_CONFLICT_TIE' : 'ENFORCE_CONFLICT_TIE';
+            b.resolverDecision = cfg.mode === 'shadow' ? 'SHADOW_CONFLICT_TIE' : 'ENFORCE_CONFLICT_TIE';
+          } else {
+            b.signalStatus = 'CONFLICT';
+            addReason(b.signalReasons, 'OPPOSITE_SIGNAL_PENDING');
+            b.resolverDecision = cfg.mode === 'shadow' ? 'SHADOW_CONFLICT_LOWER_RANK' : 'ENFORCE_CONFLICT_LOWER_RANK';
+          }
+        }
+      }
+    }
+
+    // Tally final audit counts
+    for (const s of list) {
+      if (!s || !s.signalStatus) continue;
+      if (audit[s.signalStatus] !== undefined) audit[s.signalStatus]++;
+    }
+    window.XAUPRO_V144_AUDIT = audit;
+    return { list, audit };
+  }
+
   function enforceConflictAndPriorityRules(list) {
     if (!Array.isArray(list) || !list.length) return list;
     let changed = false;
-    const active = list.filter(x => x.status === 'pending' || x.status === 'open');
-    // Rule 0: Cancel any leftover direct active entries from H2/H4/D1/W1
-    for (const s of active) {
-      if (s.source === 'live' && !DIRECT_ENTRY_TF_SET.has(s.tf)) {
-        s.status = 'expired';
-        s.cancelReason = 'Không vào trực tiếp H2/H4/D1 (chỉ M5/M15/H1)';
-        changed = true;
-      }
-    }
-    const stillActive = list
-      .filter(x => x.status === 'pending' || x.status === 'open')
-      .sort((a, b) => (b.time || 0) - (a.time || 0)); // Mới nhất trước
-    // Rule 1 (V4.3): Trong cùng khung giờ (<= 90 phút) không tồn tại cả BUY & SELL -> giữ setup MỚI NHẤT, còn lại chuyển Huỷ
-    for (let i = 0; i < stillActive.length; i++) {
-      const a = stillActive[i];
-      if (a.status !== 'pending' && a.status !== 'open') continue;
-      for (let j = i + 1; j < stillActive.length; j++) {
-        const b = stillActive[j];
-        if (b.status !== 'pending' && b.status !== 'open') continue;
-        if (a.sym !== b.sym) continue;
-        const dt = Math.abs((a.time || 0) - (b.time || 0));
-        if (dt <= 90 * 60 * 1000 && a.side !== b.side) {
-          b.status = 'expired';
-          b.cancelReason = 'Cùng khung giờ ngược hướng (giữ lệnh mới nhất)';
+    // V14.4: Always run Shadow/Enforce audit layer first (protects OPEN trades)
+    try { runSignalConflictFilterV144(list); } catch (_) {}
+
+    // In enforce mode, apply conflict filter decisions to PENDING ONLY (never OPEN)
+    if (SIGNAL_FILTER_CONFIG_V144.mode === 'enforce') {
+      for (const s of list) {
+        if (s.status === 'open') continue; // P0-05: OPEN strictly protected
+        if (s.status === 'pending' && (s.signalStatus === 'CONFLICT' || s.signalStatus === 'INVALID' || s.signalStatus === 'DUPLICATE')) {
+          s.status = 'expired';
+          s.cancelReason = `V14.4 ${s.signalStatus}: ${(s.signalReasons || []).join(', ')}`;
           changed = true;
         }
       }
     }
-    // Rule 2: Nếu H1 và M15 cùng hướng (trong 4h) -> ưu tiên M15, H1 chuyển sang Huỷ ('Mục tiêu xa')
-    const act2 = list.filter(x => x.status === 'pending' || x.status === 'open');
+
+    // P0-05: Rule 0, 1, 2 apply ONLY to PENDING signals — NEVER expire OPEN trades!
+    const pendingActive = list.filter(x => x.status === 'pending');
+    // Rule 0: Cancel leftover direct PENDING entries from H2/H4/D1/W1 (outside SIGNAL_TF_POLICY)
+    for (const s of pendingActive) {
+      if (s.source === 'live' && !DIRECT_ENTRY_TF_SET.has(s.tf)) {
+        s.status = 'expired';
+        s.cancelReason = `Khung định hướng (chỉ vào trực tiếp ${SIGNAL_TF_POLICY.label})`;
+        changed = true;
+      }
+    }
+    const stillPending = list
+      .filter(x => x.status === 'pending')
+      .sort((a, b) => _v144QualityRank(b) - _v144QualityRank(a)); // Ưu tiên chất lượng thay vì chỉ thời gian
+    // Rule 1 (V14.4): Trong cùng khung giờ (<= 90 phút) chỉ giải quyết giữa PENDING — bảo vệ OPEN
+    for (let i = 0; i < stillPending.length; i++) {
+      const a = stillPending[i];
+      if (a.status !== 'pending') continue;
+      for (let j = i + 1; j < stillPending.length; j++) {
+        const b = stillPending[j];
+        if (b.status !== 'pending') continue;
+        if (a.sym !== b.sym) continue;
+        const dt = Math.abs((a.time || 0) - (b.time || 0));
+        if (dt <= SIGNAL_FILTER_CONFIG_V144.conflictWindowMs && a.side !== b.side) {
+          if (SIGNAL_FILTER_CONFIG_V144.mode === 'enforce') {
+            b.status = 'expired';
+            b.cancelReason = 'OPPOSITE_SIGNAL_PENDING (V14.4 giữ setup chất lượng cao hơn)';
+            changed = true;
+          } else {
+            b.shadowConflictNote = 'V14.4 Shadow: OPPOSITE_SIGNAL_PENDING (giữ nguyên do đang ở chế độ Shadow)';
+          }
+        }
+      }
+    }
+    // Rule 2 (V14.4): H1 và M15 cùng hướng (trong 4h) -> liên kết parent-child, không tự xoá H1 khi khác vùng entry
+    const act2 = list.filter(x => x.status === 'pending');
     for (const m15 of act2) {
       if (m15.tf !== '15m') continue;
       for (const h1 of act2) {
         if (h1.tf !== '1h') continue;
         if (h1.sym !== m15.sym || h1.side !== m15.side) continue;
         const dt = Math.abs((m15.time || 0) - (h1.time || 0));
-        if (dt <= 4 * 3600 * 1000 && (h1.status === 'pending' || h1.status === 'open')) {
-          h1.status = 'expired';
-          h1.cancelReason = 'Mục tiêu xa (ưu tiên M15)';
-          changed = true;
+        if (dt <= SIGNAL_FILTER_CONFIG_V144.h1M15WindowMs) {
+          m15.parentSignalId = h1.signalId || h1.id || `${h1.sym}_1h_${h1.time}`;
         }
       }
     }
@@ -14205,7 +14439,7 @@
   }
 
   function runBotBacktestPast(botObj, sym, tf, days, startHr, endHr, riskPct = 1) {
-    if (!isSignalTfAllowed(tf)) { toast('Chỉ lọc & quét lệnh bot từ khung M15 trở lên'); return; }
+    if (!isSignalTfAllowed(tf)) { toast('Khung vào lệnh trực tiếp: ' + SIGNAL_TF_POLICY.label); return; }
     const arr = state.candles[keyOf(sym, tf)] || state.candles[keyOf(sym, '15m')] || state.candles[keyOf(sym, '1h')] || [];
     if (arr.length < 65) { toast('Chưa đủ nến lịch sử để quét cho ' + symMeta(sym).label); return; }
     const atrArr = calcATR(arr, 14);
@@ -15186,7 +15420,7 @@
   if ($('#btnAddCustomBot')) $('#btnAddCustomBot').addEventListener('click', async () => {
     const sym = $('#nbSym').value;
     const tf = $('#nbTf').value;
-    if (!isSignalTfAllowed(tf)) { toast('Chỉ tạo bot từ khung M15 trở lên'); return; }
+    if (!isSignalTfAllowed(tf)) { toast('Khung vào lệnh trực tiếp: ' + SIGNAL_TF_POLICY.label); return; }
     const setup = ($('#nbSetup') && $('#nbSetup').value) || 'h4';
     const startHr = Math.max(0, Math.min(23, +$('#nbStartHr').value || 0));
     const endHr = Math.max(0, Math.min(23, +$('#nbEndHr').value || 23));
@@ -16081,9 +16315,22 @@
       structuralPivot,
       atr,
       recentReversals,
-      openPositions
+      openPositions,
+      v144Audit: window.XAUPRO_V144_AUDIT || null,
+      v144Policy: {
+        mode: SIGNAL_FILTER_CONFIG_V144.mode,
+        directEntryTfs: SIGNAL_TF_POLICY.directEntry,
+        rsiMode: SIGNAL_FILTER_CONFIG_V144.rsiMode
+      }
     };
   }
+
+  window.XAUPRO_V144 = {
+    SIGNAL_TF_POLICY,
+    SIGNAL_FILTER_CONFIG_V144,
+    runSignalConflictFilterV144,
+    getAudit: () => window.XAUPRO_V144_AUDIT || null
+  };
 
   window.XAUPRO_AI_BRIDGE = {
     getSnapshot: _aiGetSnapshot,
