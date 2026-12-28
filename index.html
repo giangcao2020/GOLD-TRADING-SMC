@@ -3,8 +3,8 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-<title>XAUUSD / BTCUSDT SMC PRO V14.4 AI (Shadow Filter) — Trợ lý AI Nội bộ &amp; Gemini · Fibo Ext · Telegram 24/7</title>
-<link rel="stylesheet" href="style.css?v=97" />
+<title>XAUUSD / BTCUSDT SMC PRO V14.7 AI — Tổ hợp Chỉ báo (MACD·RSI·EMA×MA·ADX) · Fibo · Pivot · Telegram 24/7</title>
+<link rel="stylesheet" href="style.css?v=98" />
 
 
 
@@ -503,15 +503,16 @@
         <button class="btn-primary btn-scan-all" style="width:100%;margin-bottom:8px" data-scan-all>🔄 Quét toàn bộ dữ liệu</button>
         <div id="activeSignalCard"></div>
         <div class="card" id="aiAnalyzerCard" style="margin-bottom:8px"></div>
+        <div class="card" id="indicatorConfluenceCard" style="margin-bottom:8px">
+          <div class="card-hd">
+            <span>📊 Chỉ báo kỹ thuật (MACD · RSI · EMA×MA · ADX)</span>
+            <span id="indConfBadge" class="acc-pill mid" style="font-size:9px">Đang tính…</span>
+          </div>
+          <div id="indicatorConfluenceBody"></div>
+        </div>
         <div class="card" id="fibExtLiveCard" style="margin-bottom:8px"></div>
         <div class="card" id="swingFibListCard" style="margin-bottom:8px;padding:10px 10px 9px"></div>
-        <div class="card" id="noTradePanelCard">
-          <div class="card-hd">
-            <span>🛡️ Ma trận H4×H1 &amp; Giải thích NO TRADE</span>
-            <span id="ntBadge" class="acc-pill mid" style="font-size:9px">Đang tính…</span>
-          </div>
-          <div id="noTradePanelBody"></div>
-        </div>
+
                 <div class="card" id="aeKeyLevelsCard">
           <div class="card-hd">
             <span>🧭 Phụ trợ SMC: Vùng Phản Ứng (Key Levels)</span>
@@ -533,7 +534,6 @@
           </div>
           <div id="htfFibRetraceBody"></div>
         </div>
-<div id="ictM15H4Card"></div>
 
         <div class="card" id="smcEntryFilterCard">
           <div class="card-hd">
@@ -945,7 +945,7 @@
 
 <div id="toast"></div>
 
-<script src="app.js?v=223"></script>
-<script src="ai_analyzer.js?v=4"></script>
+<script src="app.js?v=224"></script>
+<script src="ai_analyzer.js?v=5"></script>
 </body>
 </html>

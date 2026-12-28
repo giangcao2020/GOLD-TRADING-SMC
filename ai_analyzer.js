@@ -128,23 +128,96 @@
     const agreements = [];
     const conflicts = [];
 
-    // 1. Ma trận H4 × H1 (Trọng số cao: 30 điểm)
-    const m = snap.mtfMatrix;
-    if (m) {
-      if (m.h4 === 'up' && m.h1 === 'up') {
-        bull += 30;
-        agreements.push(`Ma trận H4×H1: Đồng thuận TĂNG (H4 ${m.h4Lbl} · H1 ${m.h1Lbl}).`);
-      } else if (m.h4 === 'dn' && m.h1 === 'dn') {
-        bear += 30;
-        agreements.push(`Ma trận H4×H1: Đồng thuận GIẢM (H4 ${m.h4Lbl} · H1 ${m.h1Lbl}).`);
-      } else if (m.h4 === 'up' && m.h1 === 'dn') {
-        bull += 10; bear += 8;
-        conflicts.push(`Ngược pha H4/H1: H4 Tăng nhưng H1 đang hồi Giảm — hạn chế BUY đuổi.`);
-      } else if (m.h4 === 'dn' && m.h1 === 'up') {
-        bear += 10; bull += 8;
-        conflicts.push(`Ngược pha H4/H1: H4 Giảm nhưng H1 đang hồi Tăng — hạn chế SELL sớm.`);
+    // 1. Tổ hợp Chỉ báo Kỹ thuật đa khung (MACD · RSI · EMA×SMA · ADX · Stoch · BB · ST · VWAP — tối đa 38 điểm)
+    const indMtf = snap.indicatorsMTF;
+    const indSum = indMtf?.summary || null;
+    if (indMtf && indMtf.byTf && indSum && indSum.activeTfs > 0) {
+      const byTf = indMtf.byTf;
+      const focusTf = byTf[snap.activeTf] || byTf['1h'] || byTf['15m'] || Object.values(byTf)[0];
+      // 1a. EMA × SMA Crossover đa khung (tối đa 12 điểm)
+      let maBull = 0, maBear = 0;
+      const recentMaCross = [];
+      for (const k of ['15m', '1h', '4h', '1d']) {
+        const d = byTf[k];
+        if (!d?.maCross) continue;
+        if (d.maCross.dir === 'bull') maBull++;
+        else if (d.maCross.dir === 'bear') maBear++;
+        if (d.maCross.recentCross) recentMaCross.push(`${d.tfLbl} (${d.maCross.recentCross.name} ${d.maCross.recentCross.label})`);
+      }
+      if (maBull > maBear) {
+        bull += Math.min(12, maBull * 3 + (recentMaCross.length ? 2 : 0));
+        agreements.push(`EMA×SMA giao cắt: ${maBull}/${indSum.activeTfs} khung nghiêng TĂNG${recentMaCross.length ? ` · Mới cắt: ${recentMaCross.slice(0, 2).join(', ')}` : ''}.`);
+      } else if (maBear > maBull) {
+        bear += Math.min(12, maBear * 3 + (recentMaCross.length ? 2 : 0));
+        agreements.push(`EMA×SMA giao cắt: ${maBear}/${indSum.activeTfs} khung nghiêng GIẢM${recentMaCross.length ? ` · Mới cắt: ${recentMaCross.slice(0, 2).join(', ')}` : ''}.`);
       } else {
-        conflicts.push(`Ma trận H4×H1 chưa rõ xu hướng (${m.title || 'Sideway'}).`);
+        conflicts.push(`EMA×SMA giao cắt phân hóa (${maBull}▲ / ${maBear}▼) — chưa đồng thuận xu hướng.`);
+      }
+
+      // 1b. MACD (12,26,9) đa khung (tối đa 8 điểm)
+      let macdBull = 0, macdBear = 0;
+      const macdCrossList = [];
+      for (const k of ['15m', '1h', '4h', '1d']) {
+        const d = byTf[k];
+        if (!d?.macd) continue;
+        if (d.macd.dir === 'bull') macdBull++;
+        else if (d.macd.dir === 'bear') macdBear++;
+        if (d.macd.cross !== 'none') macdCrossList.push(`${d.tfLbl} ${d.macd.note}`);
+      }
+      if (macdBull > macdBear) {
+        bull += Math.min(8, macdBull * 2 + (macdCrossList.length ? 2 : 0));
+        agreements.push(`MACD (12,26,9): ${macdBull}/${indSum.activeTfs} khung động lượng TĂNG${macdCrossList.length ? ` · ${macdCrossList[0]}` : ''}.`);
+      } else if (macdBear > macdBull) {
+        bear += Math.min(8, macdBear * 2 + (macdCrossList.length ? 2 : 0));
+        agreements.push(`MACD (12,26,9): ${macdBear}/${indSum.activeTfs} khung động lượng GIẢM${macdCrossList.length ? ` · ${macdCrossList[0]}` : ''}.`);
+      }
+
+      // 1c. RSI (14) & Phân kỳ (tối đa 6 điểm)
+      if (focusTf?.rsi && focusTf.rsi.value != null) {
+        const rv = focusTf.rsi.value;
+        if (focusTf.rsi.divergence) {
+          conflicts.push(`Phát hiện phân kỳ RSI/MACD trên ${focusTf.tfLbl}: ${focusTf.rsi.divergence}.`);
+        }
+        if (rv >= 70) {
+          bear += 4;
+          conflicts.push(`RSI ${focusTf.tfLbl} quá mua (${rv}) — tránh BUY đuổi đỉnh.`);
+        } else if (rv <= 30) {
+          bull += 4;
+          conflicts.push(`RSI ${focusTf.tfLbl} quá bán (${rv}) — tránh SELL đuổi đáy.`);
+        } else if (rv >= 55) {
+          bull += 6;
+          agreements.push(`RSI ${focusTf.tfLbl}: ${rv} (${focusTf.rsi.zone}).`);
+        } else if (rv <= 45) {
+          bear += 6;
+          agreements.push(`RSI ${focusTf.tfLbl}: ${rv} (${focusTf.rsi.zone}).`);
+        }
+      }
+
+      // 1d. SuperTrend + VWAP + Stoch + Bollinger %B trên khung trọng tâm (tối đa 8 điểm)
+      if (focusTf) {
+        let fBull = 0, fBear = 0;
+        for (const sub of [focusTf.supertrend, focusTf.vwap, focusTf.stoch, focusTf.bb]) {
+          if (!sub) continue;
+          if (sub.dir === 'bull') fBull++;
+          else if (sub.dir === 'bear') fBear++;
+        }
+        if (fBull >= 3) {
+          bull += 8;
+          agreements.push(`Bộ xác nhận ${focusTf.tfLbl} (SuperTrend·VWAP·Stoch·BB): ${fBull}/4 đồng thuận MUA.`);
+        } else if (fBear >= 3) {
+          bear += 8;
+          agreements.push(`Bộ xác nhận ${focusTf.tfLbl} (SuperTrend·VWAP·Stoch·BB): ${fBear}/4 đồng thuận BÁN.`);
+        }
+      }
+
+      // 1e. ADX (14) Filter — lọc sức mạnh xu hướng (tối đa 4 điểm)
+      if (focusTf?.adx && focusTf.adx.value != null) {
+        if (focusTf.adx.isTrending) {
+          if (focusTf.adx.dir === 'bull') { bull += 4; agreements.push(`ADX ${focusTf.tfLbl} = ${focusTf.adx.value} (${focusTf.adx.strength} · +DI > -DI).`); }
+          else if (focusTf.adx.dir === 'bear') { bear += 4; agreements.push(`ADX ${focusTf.tfLbl} = ${focusTf.adx.value} (${focusTf.adx.strength} · -DI > +DI).`); }
+        } else if (focusTf.adx.isSideway) {
+          conflicts.push(`ADX ${focusTf.tfLbl} = ${focusTf.adx.value} < 20 (Sideway yếu) — ưu tiên đánh biên/Fibo OTE, tránh Breakout giả.`);
+        }
       }
     }
 
@@ -239,7 +312,6 @@
     };
     checkDir(snap.smcD1H4M15, 'SMC D1→H4→M15');
     checkDir(snap.intradayH1M15, 'Intraday H1/M15');
-    checkDir(snap.ictM15H4, 'ICT M15/H4');
 
     // 6. Structural Pivot đa khung D1 · W1 · MN (12 điểm)
     const pvMtf = snap.structuralPivotMTF || {};
@@ -353,13 +425,13 @@
       plan.push(`Điều kiện hủy: Nến đóng ngược qua SL hoặc gãy cấu trúc H1 hiện tại.`);
     } else if (bias === 'LEAN_BUY' || bias === 'LEAN_SELL') {
       plan.push(`Xu hướng đang ${bias === 'LEAN_BUY' ? 'nghiêng TĂNG' : 'nghiêng GIẢM'} nhưng còn mâu thuẫn/chưa qua đủ lọc Tầng A.`);
-      plan.push(`Chỉ giải ngân khi giá hồi về POI/OB sạch và đóng nến xác nhận (hoặc chờ H4×H1 đồng thuận lại).`);
+      plan.push(`Chỉ giải ngân khi giá hồi về POI/OB hoặc vùng Fibo Retracement sạch và chỉ báo (MACD·EMA×SMA·RSI) đồng thuận trở lại.`);
       if (levels) {
         plan.push(`Vùng theo dõi gần nhất: ${levels.side} ${levels.entry} (SL ${levels.sl}).`);
       }
     } else {
       plan.push(`Ưu tiên bảo toàn vốn — đứng ngoài quan sát vì tín hiệu phân tán hoặc vi phạm cổng NO TRADE.`);
-      plan.push(`Chờ ma trận H4×H1 đồng thuận trở lại hoặc có sóng Fib Ext mới chưa chạm 1.414.`);
+      plan.push(`Chờ tổ hợp chỉ báo (MACD·RSI·EMA×SMA·ADX) đồng thuận rõ ràng hoặc có nến đảo chiều tại vùng Fibo Retracement.`);
     }
 
     if (snap.killzone) {
@@ -376,6 +448,7 @@
       conflicts: conflicts.slice(0, 6),
       fibReversalScan: fibRevs.slice(0, 4),
       touchingFibLevels: (htfReact.touchingFibLevels || []).slice(0, 3),
+      indicatorSummary: indSum,
       plan,
       levels
     };
@@ -395,8 +468,8 @@
       '(Ghi rõ: BUY / SELL / ĐỨNG NGOÀI, điểm tin cậy /100 và lý do cốt lõi trong 1-2 câu.)',
       '### 2. Soi giá tại vùng Fibo Retracement & Nến đảo chiều (ƯU TIÊN)',
       '(Phân tích trực tiếp `fibReversalScan`, `fibRetracementMTF` và `htfPriceReaction`: giá đang nằm ở Discount/Premium/OTE của D1/W1/MN nào? Đã có nến đảo chiều nào rút râu/nhấn chìm ngay tại mốc Fibo chưa? Phản ứng mạnh hay yếu?)',
-      '### 3. Đồng thuận / Mâu thuẫn đa khung (Pivot D1–MN · H4×H1 · Fib Ext)',
-      '(Gạch đầu dòng ngắn gọn các yếu tố ủng hộ và cảnh báo ngược pha như `structuralPivotMTF` trên/dưới P, H4×H1, Tầng A, Fib Ext quá 1.886 / đã chạm 1.414 / C phá A.)',
+      '### 3. Đồng thuận Chỉ báo & Đa khung (MACD · RSI · EMA×SMA · ADX · Pivot D1–MN · Fib Ext)',
+      '(Đánh giá trực tiếp `indicatorsMTF`: giao cắt EMA9×SMA20 / EMA21×SMA50 / EMA50×SMA200, tín hiệu MACD & histogram, vùng RSI & phân kỳ, độ mạnh xu hướng ADX/DI, Stochastic, Bollinger %B, SuperTrend, VWAP — kết hợp `structuralPivotMTF`, Tầng A và Fib Ext.)',
       '### 4. Kịch bản ưu tiên (Entry / SL / TP)',
       '(Ưu tiên dùng mốc giá nến đảo chiều tại Fibo Retracement nếu có; nếu chưa có nến đảo chiều thì nêu rõ vùng Fibo/Pivot cần chờ.)',
       '### 5. Điều kiện hủy & Rủi ro cần tránh',
@@ -530,6 +603,12 @@
         </div>
         ` : ''}
 
+        ${local.indicatorSummary ? `
+        <div class="ai-ind-bar">
+          <span>📊 Chỉ báo (4 khung): <b class="${local.indicatorSummary.verdict === 'bull' ? 'up' : (local.indicatorSummary.verdict === 'bear' ? 'dn' : '')}">${esc(local.indicatorSummary.verdictLbl)}</b></span>
+          <span><b>${local.indicatorSummary.totalBull}▲</b> / <b>${local.indicatorSummary.totalBear}▼</b> / ${local.indicatorSummary.totalNeut}–</span>
+        </div>` : ''}
+
         ${(local.fibReversalScan && local.fibReversalScan.length) ? `
         <div class="ai-fib-scan">
           <div class="ai-fib-scan-hd"><span>🕯 Soi giá · Nến đảo chiều tại Fibo Retracement</span><span>${local.fibReversalScan.length} tín hiệu</span></div>
@@ -564,7 +643,7 @@
           <ul class="ai-list">${local.plan.map(x => `<li>${esc(x)}</li>`).join('')}</ul>
         </div>
       </div>
-      ` : `<div class="ai-empty">Bấm <b>⚡ Phân tích nhanh (0đ)</b> để tổng hợp toàn bộ tín hiệu H4×H1, Tầng A/B, Fib Ext Live và SMC tức thì.</div>`) : ''}
+      ` : `<div class="ai-empty">Bấm <b>⚡ Phân tích nhanh (0đ)</b> để tổng hợp chỉ báo đa khung (MACD · RSI · EMA×SMA · ADX · Stoch · BB · ST · VWAP), Pivot D1–MN, Fibo và SMC tức thì.</div>`) : ''}
 
       ${activeTab === 'gemini' ? `
       <div class="ai-body">

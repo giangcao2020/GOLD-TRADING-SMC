@@ -1679,6 +1679,470 @@
     return { st, dir };
   }
 
+  // ==================== V14.7 TECHNICAL INDICATOR SUITE (AI CONFLUENCE) ====================
+  function calcSMA(arr, period) {
+    const out = new Array(arr.length).fill(null);
+    if (!arr || arr.length < period) return out;
+    let sum = 0;
+    for (let i = 0; i < arr.length; i++) {
+      const v = Number(arr[i]?.c ?? arr[i]);
+      sum += v;
+      if (i >= period) sum -= Number(arr[i - period]?.c ?? arr[i - period]);
+      if (i >= period - 1) out[i] = sum / period;
+    }
+    return out;
+  }
+
+  function calcADX(arr, period = 14) {
+    const len = arr.length;
+    const adx = new Array(len).fill(null);
+    const plusDI = new Array(len).fill(null);
+    const minusDI = new Array(len).fill(null);
+    if (len < period * 2 + 2) return { adx, plusDI, minusDI };
+    const tr = new Array(len).fill(0);
+    const dmP = new Array(len).fill(0);
+    const dmM = new Array(len).fill(0);
+    for (let i = 1; i < len; i++) {
+      const hDiff = arr[i].h - arr[i - 1].h;
+      const lDiff = arr[i - 1].l - arr[i].l;
+      dmP[i] = (hDiff > lDiff && hDiff > 0) ? hDiff : 0;
+      dmM[i] = (lDiff > hDiff && lDiff > 0) ? lDiff : 0;
+      tr[i] = Math.max(
+        arr[i].h - arr[i].l,
+        Math.abs(arr[i].h - arr[i - 1].c),
+        Math.abs(arr[i].l - arr[i - 1].c)
+      );
+    }
+    let sTR = 0, sDP = 0, sDM = 0;
+    for (let i = 1; i <= period; i++) { sTR += tr[i]; sDP += dmP[i]; sDM += dmM[i]; }
+    const dxArr = new Array(len).fill(null);
+    for (let i = period; i < len; i++) {
+      if (i > period) {
+        sTR = sTR - sTR / period + tr[i];
+        sDP = sDP - sDP / period + dmP[i];
+        sDM = sDM - sDM / period + dmM[i];
+      }
+      const pDI = sTR > 0 ? (100 * sDP / sTR) : 0;
+      const mDI = sTR > 0 ? (100 * sDM / sTR) : 0;
+      plusDI[i] = pDI;
+      minusDI[i] = mDI;
+      const sumDI = pDI + mDI;
+      dxArr[i] = sumDI > 0 ? (100 * Math.abs(pDI - mDI) / sumDI) : 0;
+    }
+    let adxSum = 0, cnt = 0;
+    for (let i = period; i < period * 2; i++) {
+      if (dxArr[i] != null) { adxSum += dxArr[i]; cnt++; }
+    }
+    if (cnt === period) {
+      let prevAdx = adxSum / period;
+      adx[period * 2 - 1] = prevAdx;
+      for (let i = period * 2; i < len; i++) {
+        if (dxArr[i] != null) {
+          prevAdx = (prevAdx * (period - 1) + dxArr[i]) / period;
+          adx[i] = prevAdx;
+        }
+      }
+    }
+    return { adx, plusDI, minusDI };
+  }
+
+  function calcStoch(arr, kPeriod = 14, dPeriod = 3, smooth = 3) {
+    const len = arr.length;
+    const rawK = new Array(len).fill(null);
+    for (let i = kPeriod - 1; i < len; i++) {
+      let hi = -Infinity, lo = Infinity;
+      for (let j = i - kPeriod + 1; j <= i; j++) {
+        if (arr[j].h > hi) hi = arr[j].h;
+        if (arr[j].l < lo) lo = arr[j].l;
+      }
+      const rng = hi - lo;
+      rawK[i] = rng > 0 ? ((arr[i].c - lo) / rng) * 100 : 50;
+    }
+    const smoothArr = (src, p) => {
+      const out = new Array(src.length).fill(null);
+      for (let i = p - 1; i < src.length; i++) {
+        let s = 0, ok = true;
+        for (let j = i - p + 1; j <= i; j++) {
+          if (src[j] == null) { ok = false; break; }
+          s += src[j];
+        }
+        if (ok) out[i] = s / p;
+      }
+      return out;
+    };
+    const k = smoothArr(rawK, smooth);
+    const d = smoothArr(k, dPeriod);
+    return { k, d };
+  }
+
+  function _indRnd(v, d = 2) {
+    return (v != null && Number.isFinite(v)) ? Number(v.toFixed(d)) : null;
+  }
+
+  function evaluateIndicatorsForTf(sym, tf) {
+    const rawArr = state.candles?.[keyOf(sym, tf)] || [];
+    if (!rawArr.length || rawArr.length < 35) return null;
+    const cc = (typeof getClosedCandlesStrict === 'function') ? getClosedCandlesStrict(rawArr, tf) : { status: 'OK', candles: rawArr };
+    const arr = (cc.status === 'OK' && cc.candles && cc.candles.length >= 35) ? cc.candles : rawArr;
+    const i = arr.length - 1;
+    const p = i - 1;
+    const last = arr[i];
+    const price = Number(last.c);
+    const dec = Number.isFinite(symMeta(sym)?.dec) ? symMeta(sym).dec : 2;
+
+    // 1. MACD (12,26,9)
+    const macd = calcMACD(arr, 12, 26, 9);
+    const mNow = macd.macdLine[i], sNow = macd.sigLine[i], hNow = macd.hist[i];
+    const mPrev = macd.macdLine[p], sPrev = macd.sigLine[p], hPrev = macd.hist[p];
+    let macdDir = 'neutral', macdCross = 'none', macdNote = 'Trung tính';
+    if (mNow != null && sNow != null && mPrev != null && sPrev != null) {
+      if (mPrev <= sPrev && mNow > sNow) {
+        macdDir = 'bull'; macdCross = 'bull_cross'; macdNote = 'Vừa cắt LÊN (Golden)';
+      } else if (mPrev >= sPrev && mNow < sNow) {
+        macdDir = 'bear'; macdCross = 'bear_cross'; macdNote = 'Vừa cắt XUỐNG (Death)';
+      } else if (mNow > sNow) {
+        macdDir = 'bull';
+        macdNote = (hNow > hPrev) ? 'Tăng · Hist mở rộng' : 'Tăng · Hist yếu dần';
+      } else if (mNow < sNow) {
+        macdDir = 'bear';
+        macdNote = (hNow < hPrev) ? 'Giảm · Hist mở rộng' : 'Giảm · Hist yếu dần';
+      }
+    }
+
+    // 2. RSI (14) + Divergence
+    const rsiArr = calcRSI(arr, 14);
+    const rsiNow = rsiArr[i], rsiPrev = rsiArr[p];
+    const rsiSlope = (rsiNow != null && rsiPrev != null) ? (rsiNow - rsiPrev) : 0;
+    let rsiDir = 'neutral', rsiZone = 'Trung tính', rsiAlert = null;
+    if (rsiNow != null) {
+      if (rsiNow >= 70) { rsiDir = 'bear'; rsiZone = 'Quá mua (>70)'; rsiAlert = 'Cẩn trọng đảo chiều giảm'; }
+      else if (rsiNow <= 30) { rsiDir = 'bull'; rsiZone = 'Quá bán (<30)'; rsiAlert = 'Cẩn trọng bật tăng'; }
+      else if (rsiNow >= 55) { rsiDir = 'bull'; rsiZone = rsiSlope >= 0 ? 'Động lượng tăng' : 'Tăng nhẹ'; }
+      else if (rsiNow <= 45) { rsiDir = 'bear'; rsiZone = rsiSlope <= 0 ? 'Động lượng giảm' : 'Giảm nhẹ'; }
+      else { rsiDir = 'neutral'; rsiZone = 'Trung tính (45-55)'; }
+    }
+    const divRes = (typeof detectRsiMacdDivAt === 'function') ? _aiSafe(() => detectRsiMacdDivAt(arr, rsiArr, macd, i), null) : null;
+
+    // 3. EMA x SMA Crossovers
+    const ema9 = calcEMA(arr, 9);
+    const ema21 = calcEMA(arr, 21);
+    const ema50 = calcEMA(arr, 50);
+    const sma20 = calcSMA(arr, 20);
+    const sma50 = calcSMA(arr, 50);
+    const sma200 = calcSMA(arr, 200);
+
+    const checkCross = (fastA, slowA, name) => {
+      const fN = fastA[i], sN = slowA[i], fP = fastA[p], sP = slowA[p];
+      if (fN == null || sN == null) return { name, dir: 'neutral', cross: 'none', label: 'Thiếu nến', fast: null, slow: null };
+      let dir = fN > sN ? 'bull' : (fN < sN ? 'bear' : 'neutral');
+      let cross = 'none';
+      if (fP != null && sP != null) {
+        if (fP <= sP && fN > sN) cross = 'bull_cross';
+        else if (fP >= sP && fN < sN) cross = 'bear_cross';
+      }
+      const label = cross === 'bull_cross' ? 'Vừa cắt LÊN ↑' : (cross === 'bear_cross' ? 'Vừa cắt XUỐNG ↓' : (dir === 'bull' ? 'Nằm trên ↑' : 'Nằm dưới ↓'));
+      return { name, dir, cross, label, fast: _indRnd(fN, dec), slow: _indRnd(sN, dec) };
+    };
+
+    const crossFast = checkCross(ema9, sma20, 'EMA9 × SMA20');
+    const crossMid = checkCross(ema21, sma50, 'EMA21 × SMA50');
+    const crossSlow = checkCross(ema50, sma200, 'EMA50 × SMA200');
+    const maList = [crossFast, crossMid, crossSlow].filter(x => x.label !== 'Thiếu nến');
+    const maBullCnt = maList.filter(x => x.dir === 'bull').length;
+    const maBearCnt = maList.filter(x => x.dir === 'bear').length;
+    const maDir = maBullCnt > maBearCnt ? 'bull' : (maBearCnt > maBullCnt ? 'bear' : 'neutral');
+    const maRecentCross = maList.find(x => x.cross !== 'none') || null;
+    const maStack = (ema9[i] != null && ema21[i] != null && sma50[i] != null)
+      ? (price > ema9[i] && ema9[i] > ema21[i] && ema21[i] > sma50[i] ? 'Xếp lớp TĂNG chuẩn'
+        : (price < ema9[i] && ema9[i] < ema21[i] && ema21[i] < sma50[i] ? 'Xếp lớp GIẢM chuẩn' : 'Đang đan xen'))
+      : 'Chưa đủ nến xếp lớp';
+
+    // 4. ADX (14) + DI+/DI-
+    const adxObj = calcADX(arr, 14);
+    const adxNow = adxObj.adx[i], pDI = adxObj.plusDI[i], mDI = adxObj.minusDI[i];
+    let adxDir = 'neutral', adxStrength = 'Chưa đủ nến', isTrending = false, isSideway = false;
+    if (adxNow != null && pDI != null && mDI != null) {
+      isTrending = adxNow >= 25;
+      isSideway = adxNow < 20;
+      adxStrength = adxNow >= 35 ? 'Rất mạnh' : (adxNow >= 25 ? 'Xu hướng rõ' : (adxNow >= 20 ? 'Yếu/Chuyển pha' : 'Sideway'));
+      if (adxNow >= 20) {
+        if (pDI > mDI) adxDir = 'bull';
+        else if (mDI > pDI) adxDir = 'bear';
+      }
+    }
+
+    // 5. Stochastic (14,3,3)
+    const stoch = calcStoch(arr, 14, 3, 3);
+    const sk = stoch.k[i], sd = stoch.d[i], skP = stoch.k[p], sdP = stoch.d[p];
+    let stochDir = 'neutral', stochCross = 'none', stochNote = 'Trung tính';
+    if (sk != null && sd != null) {
+      if (skP != null && sdP != null && skP <= sdP && sk > sd) {
+        stochDir = 'bull'; stochCross = 'bull_cross'; stochNote = sk < 35 ? 'Cắt LÊN vùng đáy' : 'Vừa cắt LÊN';
+      } else if (skP != null && sdP != null && skP >= sdP && sk < sd) {
+        stochDir = 'bear'; stochCross = 'bear_cross'; stochNote = sk > 65 ? 'Cắt XUỐNG vùng đỉnh' : 'Vừa cắt XUỐNG';
+      } else if (sk <= 20) { stochDir = 'bull'; stochNote = 'Quá bán (<20)'; }
+      else if (sk >= 80) { stochDir = 'bear'; stochNote = 'Quá mua (>80)'; }
+      else { stochDir = sk > sd ? 'bull' : 'bear'; stochNote = sk > sd ? '%K trên %D' : '%K dưới %D'; }
+    }
+
+    // 6. Bollinger Bands (20,2)
+    const bb = calcBB(arr, 20, 2);
+    const bbU = bb.up[i], bbM = bb.mid[i], bbL = bb.dn[i];
+    const bbPctB = (bbU != null && bbL != null && bbU > bbL) ? ((price - bbL) / (bbU - bbL)) * 100 : null;
+    const bbWidthPct = (bbM != null && bbM > 0 && bbU != null && bbL != null) ? ((bbU - bbL) / bbM) * 100 : null;
+    let bbDir = 'neutral', bbNote = 'Giữa dải';
+    if (bbPctB != null) {
+      if (bbPctB >= 95) { bbDir = 'bear'; bbNote = 'Chạm biên trên'; }
+      else if (bbPctB <= 5) { bbDir = 'bull'; bbNote = 'Chạm biên dưới'; }
+      else if (bbPctB > 55) { bbDir = 'bull'; bbNote = 'Nửa trên BB'; }
+      else if (bbPctB < 45) { bbDir = 'bear'; bbNote = 'Nửa dưới BB'; }
+    }
+
+    // 7. SuperTrend (10,3)
+    const st = calcSuperTrend(arr, 10, 3);
+    const stDir = st.dir[i] === 1 ? 'bull' : (st.dir[i] === -1 ? 'bear' : 'neutral');
+    const stFlip = (st.dir[p] != null && st.dir[i] !== st.dir[p]);
+    const stVal = st.st[i];
+
+    // 8. VWAP
+    const vwapArr = calcVWAP(arr);
+    const vwapNow = vwapArr[i];
+    const vwapDir = vwapNow != null ? (price > vwapNow ? 'bull' : (price < vwapNow ? 'bear' : 'neutral')) : 'neutral';
+
+    // Vote summary (8 indicators)
+    const votes = [
+      { k: 'EMA×SMA', dir: maDir },
+      { k: 'MACD', dir: macdDir },
+      { k: 'RSI', dir: rsiDir },
+      { k: 'ADX/DI', dir: adxDir },
+      { k: 'Stoch', dir: stochDir },
+      { k: 'BB %B', dir: bbDir },
+      { k: 'SuperTrend', dir: stDir },
+      { k: 'VWAP', dir: vwapDir },
+    ];
+    const bullCount = votes.filter(v => v.dir === 'bull').length;
+    const bearCount = votes.filter(v => v.dir === 'bear').length;
+    const neutCount = votes.filter(v => v.dir === 'neutral').length;
+    const total = votes.length;
+    const bullPct = Math.round((bullCount / total) * 100);
+    const bearPct = Math.round((bearCount / total) * 100);
+    let verdict = 'neutral', verdictLbl = 'TRUNG LẬP';
+    if (bullCount >= 6) { verdict = 'bull'; verdictLbl = 'MUA MẠNH'; }
+    else if (bullCount >= 5 && bullCount - bearCount >= 2) { verdict = 'bull'; verdictLbl = 'NGHIÊNG MUA'; }
+    else if (bearCount >= 6) { verdict = 'bear'; verdictLbl = 'BÁN MẠNH'; }
+    else if (bearCount >= 5 && bearCount - bullCount >= 2) { verdict = 'bear'; verdictLbl = 'NGHIÊNG BÁN'; }
+
+    const alerts = [];
+    if (macdCross !== 'none') alerts.push(`MACD ${macdNote}`);
+    if (maRecentCross) alerts.push(`${maRecentCross.name}: ${maRecentCross.label}`);
+    if (stFlip) alerts.push(`SuperTrend vừa đảo ${stDir === 'bull' ? 'TĂNG ▲' : 'GIẢM ▼'}`);
+    if (divRes) alerts.push(`Phân kỳ RSI/MACD: ${divRes.label || divRes.type || 'Phát hiện'}`);
+    if (isSideway) alerts.push(`ADX ${adxNow.toFixed(1)} < 20 (Sideway — hạn chế đuổi giá)`);
+    else if (isTrending) alerts.push(`ADX ${adxNow.toFixed(1)} ≥ 25 (${adxStrength})`);
+
+    return {
+      tf,
+      tfLbl: (typeof TF_LBL === 'object' && TF_LBL[tf]) ? TF_LBL[tf] : tf,
+      price: _indRnd(price, dec),
+      macd: { line: _indRnd(mNow, dec + 2), signal: _indRnd(sNow, dec + 2), hist: _indRnd(hNow, dec + 2), histPrev: _indRnd(hPrev, dec + 2), dir: macdDir, cross: macdCross, note: macdNote },
+      rsi: { value: _indRnd(rsiNow, 1), prev: _indRnd(rsiPrev, 1), slope: _indRnd(rsiSlope, 2), dir: rsiDir, zone: rsiZone, alert: rsiAlert, divergence: divRes ? (divRes.label || divRes.type || true) : null },
+      maCross: { dir: maDir, stack: maStack, fast: crossFast, mid: crossMid, slow: crossSlow, recentCross: maRecentCross },
+      adx: { value: _indRnd(adxNow, 1), plusDI: _indRnd(pDI, 1), minusDI: _indRnd(mDI, 1), dir: adxDir, strength: adxStrength, isTrending, isSideway },
+      stoch: { k: _indRnd(sk, 1), d: _indRnd(sd, 1), dir: stochDir, cross: stochCross, note: stochNote },
+      bb: { pctB: _indRnd(bbPctB, 1), widthPct: _indRnd(bbWidthPct, 2), up: _indRnd(bbU, dec), mid: _indRnd(bbM, dec), dn: _indRnd(bbL, dec), dir: bbDir, note: bbNote },
+      supertrend: { value: _indRnd(stVal, dec), dir: stDir, flip: stFlip },
+      vwap: { value: _indRnd(vwapNow, dec), dir: vwapDir },
+      summary: { bullCount, bearCount, neutCount, total, bullPct, bearPct, verdict, verdictLbl },
+      alerts
+    };
+  }
+
+  function computeIndicatorsMTF(sym) {
+    const tfs = ['15m', '1h', '4h', '1d'];
+    const byTf = {};
+    let totalBull = 0, totalBear = 0, totalNeut = 0, activeCount = 0;
+    const crossAlerts = [];
+    for (const tf of tfs) {
+      const res = evaluateIndicatorsForTf(sym, tf);
+      if (!res) continue;
+      byTf[tf] = res;
+      activeCount++;
+      totalBull += res.summary.bullCount;
+      totalBear += res.summary.bearCount;
+      totalNeut += res.summary.neutCount;
+      if (res.macd.cross !== 'none') crossAlerts.push(`${res.tfLbl}: MACD ${res.macd.note}`);
+      if (res.maCross.recentCross) crossAlerts.push(`${res.tfLbl}: ${res.maCross.recentCross.name} ${res.maCross.recentCross.label}`);
+      if (res.supertrend.flip) crossAlerts.push(`${res.tfLbl}: SuperTrend đảo ${res.supertrend.dir === 'bull' ? 'TĂNG' : 'GIẢM'}`);
+      if (res.rsi.divergence) crossAlerts.push(`${res.tfLbl}: Phân kỳ RSI/MACD`);
+    }
+    const denom = Math.max(1, totalBull + totalBear + totalNeut);
+    const bullPct = Math.round((totalBull / denom) * 100);
+    const bearPct = Math.round((totalBear / denom) * 100);
+    let overallVerdict = 'neutral', overallLbl = 'TRUNG LẬP';
+    if (bullPct >= 62 && totalBull - totalBear >= 6) { overallVerdict = 'bull'; overallLbl = 'ĐỒNG THUẬN MUA'; }
+    else if (bearPct >= 62 && totalBear - totalBull >= 6) { overallVerdict = 'bear'; overallLbl = 'ĐỒNG THUẬN BÁN'; }
+    else if (bullPct > bearPct + 10) { overallVerdict = 'bull'; overallLbl = 'NGHIÊNG MUA'; }
+    else if (bearPct > bullPct + 10) { overallVerdict = 'bear'; overallLbl = 'NGHIÊNG BÁN'; }
+
+    return {
+      byTf,
+      summary: {
+        activeTfs: activeCount,
+        totalBull,
+        totalBear,
+        totalNeut,
+        bullPct,
+        bearPct,
+        verdict: overallVerdict,
+        verdictLbl: overallLbl,
+        crossAlerts: crossAlerts.slice(0, 6)
+      }
+    };
+  }
+
+  let _indConfTab = 'sum';
+  function renderIndicatorConfluenceCard() {
+    const body = $('#indicatorConfluenceBody');
+    const badge = $('#indConfBadge');
+    if (!body || !badge) return;
+    const mtf = computeIndicatorsMTF(state.sym);
+    if (!mtf || !mtf.summary.activeTfs) {
+      badge.className = 'acc-pill mid';
+      badge.textContent = 'Chờ dữ liệu';
+      body.innerHTML = `<div style="font-size:10.5px;color:var(--text-3)">Đang tải nến đa khung (M15 · H1 · H4 · D1)…</div>`;
+      return;
+    }
+    const ov = mtf.summary;
+    const clsMap = { bull: 'good', bear: 'bad', neutral: 'mid' };
+    badge.className = `acc-pill ${clsMap[ov.verdict] || 'mid'}`;
+    badge.textContent = `${ov.verdictLbl} · ${ov.verdict === 'bear' ? ov.bearPct : ov.bullPct}%`;
+
+    const tabs = [
+      { id: '15m', lbl: 'M15' },
+      { id: '1h', lbl: 'H1' },
+      { id: '4h', lbl: 'H4' },
+      { id: '1d', lbl: 'D1' },
+      { id: 'sum', lbl: 'Tổng hợp' }
+    ];
+    const tabsHtml = `<div class="ind-conf-tabs">${tabs.map(t =>
+      `<button type="button" class="ind-conf-tab ${_indConfTab === t.id ? 'active' : ''}" data-indtab="${t.id}">${t.lbl}</button>`
+    ).join('')}</div>`;
+
+    let contentHtml = '';
+    if (_indConfTab === 'sum' || !mtf.byTf[_indConfTab]) {
+      const nPct = Math.max(0, 100 - ov.bullPct - ov.bearPct);
+      const rows = ['15m', '1h', '4h', '1d'].map(tf => {
+        const d = mtf.byTf[tf];
+        if (!d) return '';
+        const pCol = d.summary.verdict === 'bull' ? 'var(--up-t)' : (d.summary.verdict === 'bear' ? 'var(--down-t)' : 'var(--text-3)');
+        const maShort = d.maCross.dir === 'bull' ? '↑' : (d.maCross.dir === 'bear' ? '↓' : '—');
+        const mShort = d.macd.dir === 'bull' ? '↑' : (d.macd.dir === 'bear' ? '↓' : '—');
+        const adxTxt = d.adx.value != null ? `${d.adx.value}${d.adx.isTrending ? '★' : ''}` : '—';
+        return `<tr>
+          <td>${d.tfLbl}</td>
+          <td style="color:${pCol};font-weight:800">${d.summary.bullCount}/${d.summary.total}▲</td>
+          <td>${d.rsi.value ?? '—'}</td>
+          <td>${mShort}</td>
+          <td>${maShort}</td>
+          <td>${adxTxt}</td>
+        </tr>`;
+      }).join('');
+      contentHtml = `
+        <div class="ind-conf-banner ${ov.verdict}">
+          <div class="ind-conf-b-top">
+            <span>Đồng thuận 4 khung: ${ov.verdictLbl}</span>
+            <span>${ov.totalBull}▲ · ${ov.totalBear}▼</span>
+          </div>
+          <div class="ind-conf-votes">
+            <span class="up">MUA ${ov.bullPct}%</span>
+            <span style="color:var(--text-3)">Trung tính ${nPct}%</span>
+            <span class="down">BÁN ${ov.bearPct}%</span>
+          </div>
+          <div class="ind-conf-bar">
+            <div class="seg-bull" style="width:${ov.bullPct}%"></div>
+            <div class="seg-neut" style="width:${nPct}%"></div>
+            <div class="seg-bear" style="width:${ov.bearPct}%"></div>
+          </div>
+        </div>
+        <table class="ind-conf-sum-tbl">
+          <thead><tr><th>Khung</th><th>Phiếu</th><th>RSI</th><th>MACD</th><th>EMA×MA</th><th>ADX</th></tr></thead>
+          <tbody>${rows}</tbody>
+        </table>
+        ${ov.crossAlerts.length ? `<div class="ind-conf-alerts"><b>⚡ Tín hiệu cắt mới:</b> ${ov.crossAlerts.map(a => `${a}`).join(' · ')}</div>` : ''}
+      `;
+    } else {
+      const d = mtf.byTf[_indConfTab];
+      const nPct = Math.max(0, 100 - d.summary.bullPct - d.summary.bearPct);
+      const pill = (dir) => `<span class="ind-conf-sig ${dir}">${dir === 'bull' ? 'MUA ▲' : (dir === 'bear' ? 'BÁN ▼' : 'CHỜ')}</span>`;
+      const fmtCross = (c) => c === 'bull_cross' ? '<b class="cross-up">Cắt LÊN ↑</b>' : (c === 'bear_cross' ? '<b class="cross-dn">Cắt XUỐNG ↓</b>' : '');
+      contentHtml = `
+        <div class="ind-conf-banner ${d.summary.verdict}">
+          <div class="ind-conf-b-top">
+            <span>${d.tfLbl}: ${d.summary.verdictLbl}</span>
+            <span>${d.summary.bullCount}▲ / ${d.summary.bearCount}▼ / ${d.summary.neutCount}–</span>
+          </div>
+          <div class="ind-conf-bar">
+            <div class="seg-bull" style="width:${d.summary.bullPct}%"></div>
+            <div class="seg-neut" style="width:${nPct}%"></div>
+            <div class="seg-bear" style="width:${d.summary.bearPct}%"></div>
+          </div>
+        </div>
+        <div class="ind-conf-grid">
+          <div class="ind-conf-item ${d.macd.dir}">
+            <div class="ind-conf-item-hd"><span>MACD (12,26,9)</span>${pill(d.macd.dir)}</div>
+            <div class="ind-conf-val">Hist: <b>${d.macd.hist ?? '—'}</b></div>
+            <div class="ind-conf-note">${d.macd.note}</div>
+          </div>
+          <div class="ind-conf-item ${d.rsi.dir}">
+            <div class="ind-conf-item-hd"><span>RSI (14)</span>${pill(d.rsi.dir)}</div>
+            <div class="ind-conf-val">RSI: <b>${d.rsi.value ?? '—'}</b> (${d.rsi.slope >= 0 ? '+' : ''}${d.rsi.slope ?? 0})</div>
+            <div class="ind-conf-note">${d.rsi.zone}${d.rsi.divergence ? ' · <b>Phân kỳ!</b>' : ''}</div>
+          </div>
+          <div class="ind-conf-item ${d.maCross.dir}" style="grid-column:span 2">
+            <div class="ind-conf-item-hd"><span>EMA × SMA (Giao cắt)</span>${pill(d.maCross.dir)}</div>
+            <div class="ind-conf-val">
+              9×20: <b>${d.maCross.fast.label}</b> · 21×50: <b>${d.maCross.mid.label}</b>${d.maCross.slow.label !== 'Thiếu nến' ? ` · 50×200: <b>${d.maCross.slow.label}</b>` : ''}
+            </div>
+            <div class="ind-conf-note">Cấu trúc: ${d.maCross.stack}${d.maCross.recentCross ? ` · ${fmtCross(d.maCross.recentCross.cross)}` : ''}</div>
+          </div>
+          <div class="ind-conf-item ${d.adx.dir}">
+            <div class="ind-conf-item-hd"><span>ADX (14)</span>${pill(d.adx.dir)}</div>
+            <div class="ind-conf-val"><b>${d.adx.value ?? '—'}</b> · +${d.adx.plusDI ?? '—'}/-${d.adx.minusDI ?? '—'}</div>
+            <div class="ind-conf-note">${d.adx.strength}</div>
+          </div>
+          <div class="ind-conf-item ${d.stoch.dir}">
+            <div class="ind-conf-item-hd"><span>Stoch (14,3,3)</span>${pill(d.stoch.dir)}</div>
+            <div class="ind-conf-val">%K <b>${d.stoch.k ?? '—'}</b> / %D <b>${d.stoch.d ?? '—'}</b></div>
+            <div class="ind-conf-note">${d.stoch.note}</div>
+          </div>
+          <div class="ind-conf-item ${d.bb.dir}">
+            <div class="ind-conf-item-hd"><span>Bollinger %B</span>${pill(d.bb.dir)}</div>
+            <div class="ind-conf-val"><b>${d.bb.pctB ?? '—'}%</b> (W ${d.bb.widthPct ?? '—'}%)</div>
+            <div class="ind-conf-note">${d.bb.note}</div>
+          </div>
+          <div class="ind-conf-item ${d.supertrend.dir}">
+            <div class="ind-conf-item-hd"><span>SuperTrend</span>${pill(d.supertrend.dir)}</div>
+            <div class="ind-conf-val"><b>${d.supertrend.value != null ? fmtP(d.supertrend.value, state.sym) : '—'}</b></div>
+            <div class="ind-conf-note">${d.supertrend.flip ? '<b>Vừa đảo chiều!</b>' : (d.supertrend.dir === 'bull' ? 'Hỗ trợ tăng' : 'Kháng cự giảm')}</div>
+          </div>
+          <div class="ind-conf-item ${d.vwap.dir}" style="grid-column:span 2">
+            <div class="ind-conf-item-hd"><span>VWAP (Phiên)</span>${pill(d.vwap.dir)}</div>
+            <div class="ind-conf-val">Mốc: <b>${d.vwap.value != null ? fmtP(d.vwap.value, state.sym) : '—'}</b> · Giá ${d.vwap.dir === 'bull' ? 'TRÊN' : 'DƯỚI'} VWAP</div>
+          </div>
+        </div>
+        ${d.alerts.length ? `<div class="ind-conf-alerts">${d.alerts.join(' · ')}</div>` : ''}
+      `;
+    }
+
+    body.innerHTML = tabsHtml + contentHtml;
+    body.querySelectorAll('[data-indtab]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        _indConfTab = btn.dataset.indtab;
+        renderIndicatorConfluenceCard();
+      });
+    });
+  }
+
   // ==================== NEW SMC INDICATORS (MÔ HÌNH NẾN, NẾN ĐẢO CHIỀU, BIAS DAILY) ====================
   // Classical Chart Patterns: Vai-Đầu-Vai (H&S / IH&S), Cốc & Tay Cầm, 2/3 Đỉnh Đáy, Tam giác, Cái nêm
   function detectChartPatterns(arr, swingLen = 4) {
@@ -8141,7 +8605,7 @@
     }).join('')}</div>`;
     const sig = evaluateSignal(state.sym, activeSigTf);
     renderFibExtLiveCard();
-    renderNoTradeReasonPanelV95(sig);
+    renderIndicatorConfluenceCard();
     if (!sig) {
       $('#activeSignalCard').innerHTML = `<div class="verdict-box">
         <div style="font-weight:800;font-size:13px">${symMeta().label} · ${TF_LBL[activeSigTf]}</div>
@@ -8211,7 +8675,6 @@
       } else { fallbackCopy(txt); }
     });
     $$('[data-sigtf]').forEach(b => b.addEventListener('click', () => selectSignalTf(b.dataset.sigtf)));
-    renderIctM15H4Card();
     $('#btnSendSigPaper').addEventListener('click', () => {
       prefillPaperFromSignal(true);
       switchSideTab('paper');
@@ -16966,7 +17429,7 @@
 
     const smcD1H4M15 = _aiTrimSetup(_aiSafe(() => evaluateSmcD1H4M15Setup(sym), null), dec);
     const intradayH1M15 = _aiTrimSetup(_aiSafe(() => evaluateIntradayH1M15(sym), null), dec);
-    const ictM15H4 = _aiTrimSetup(_aiSafe(() => evaluateIctM15H4(sym), null), dec);
+    const indicatorsMTF = _aiSafe(() => computeIndicatorsMTF(sym), null);
 
     const keyLevelsRaw = _aiSafe(() => getKeyLevelsForSym(sym), null);
     const keyLevels = Array.isArray(keyLevelsRaw)
@@ -17195,7 +17658,7 @@
       fibExtLive,
       smcD1H4M15,
       intradayH1M15,
-      ictM15H4,
+      indicatorsMTF,
       keyLevels,
       structuralPivot,
       structuralPivotMTF,
