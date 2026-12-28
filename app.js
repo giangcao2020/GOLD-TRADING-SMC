@@ -15853,4 +15853,244 @@
 
   document.getElementById('btnReportTg')?.addEventListener('click', sendTelegramFullReport);
   try { initTelegramUI(); } catch (_) {}
+
+  // =========================================================================
+  // XAUPRO AI BRIDGE (Read-only snapshot for Local Rule AI & Gemini API)
+  // =========================================================================
+  function _aiSafe(fn, fallback = null) {
+    try {
+      const v = fn();
+      return v === undefined ? fallback : v;
+    } catch (_) {
+      return fallback;
+    }
+  }
+
+  function _aiNum(v, dec = null) {
+    const n = Number(v);
+    if (!Number.isFinite(n)) return null;
+    return dec != null ? Number(n.toFixed(dec)) : n;
+  }
+
+  function _aiTrimFibRow(r, dec) {
+    if (!r) return null;
+    const ext = r.ext || null;
+    const proj = ext?.proj0618 || null;
+    return {
+      label: r.label || r.tf,
+      tf: r.tf,
+      status: r.status || 'expired',
+      statusLbl: r.statusLbl || '—',
+      reason: r.reason || '',
+      pct: _aiNum(r.pct, 1),
+      trend: r.trend ? (typeof r.trend === 'string' ? r.trend : (r.trend.label || r.trend.dir || r.trend.bias || null)) : null,
+      wave: ext ? {
+        side: ext.side,
+        pattern: ext.pattern || null,
+        A: _aiNum(ext.A?.price, dec),
+        B: _aiNum(ext.B?.price, dec),
+        C: _aiNum(ext.C?.price, dec),
+        sl: _aiNum(ext.sl, dec),
+        retracePct: _aiNum(Number(ext.retrace || 0) * 100, 1),
+        ext085: _aiNum(ext.ext085, dec),
+        ext1: _aiNum(ext.ext1, dec),
+        ext1272: _aiNum(ext.ext1272, dec),
+        ext1414: _aiNum(ext.ext1414, dec),
+        ext1886: _aiNum(ext.ext1886, dec),
+        ext2618: _aiNum(ext.ext2618, dec),
+        brokenType: ext.brokenType || null,
+        completed1414: !!ext.completed1414,
+        invalidatedA: !!ext.invalidatedA,
+        proj0618: proj ? {
+          side: proj.side || null,
+          entry: _aiNum(proj.entry ?? proj.p0618 ?? proj.level0618 ?? proj.price, dec),
+          target: _aiNum(proj.target ?? proj.tp ?? proj.ext1414, dec),
+          sl: _aiNum(proj.sl ?? proj.invalidation, dec),
+          status: proj.status || proj.label || null
+        } : null
+      } : null
+    };
+  }
+
+  function _aiTrimSignal(sig, dec) {
+    if (!sig) return null;
+    const checks = Array.isArray(sig.checks)
+      ? sig.checks.map(c => ({ label: c?.label || c?.name || '', ok: !!c?.ok, detail: c?.detail || c?.val || '' }))
+      : [];
+    return {
+      side: sig.side || null,
+      tf: sig.tf || state.tf,
+      grade: sig.grade || null,
+      score: _aiNum(sig.score, 0),
+      entry: _aiNum(sig.entry, dec),
+      sl: _aiNum(sig.sl, dec),
+      tp1: _aiNum(sig.tp1, dec),
+      tp2: _aiNum(sig.tp2, dec),
+      tp3: _aiNum(sig.tp3, dec),
+      rr1: _aiNum(sig.rr1, 2),
+      rr2: _aiNum(sig.rr2, 2),
+      rsi: _aiNum(sig.rsi, 1),
+      oppositeChoch: !!sig.oppositeChoch,
+      obBroken: !!(sig.ltfObRx && sig.ltfObRx.obBroken),
+      reason: sig.reason || sig.summary || sig.note || '',
+      checks
+    };
+  }
+
+  function _aiTrimSetup(obj, dec) {
+    if (!obj || typeof obj !== 'object') return null;
+    const out = {};
+    const keepKeys = ['status', 'state', 'side', 'bias', 'dir', 'direction', 'grade', 'score', 'title', 'label', 'summary', 'reason', 'note', 'ready', 'valid', 'aligned', 'action', 'entry', 'sl', 'tp1', 'tp2', 'tp3', 'rr', 'rr1', 'rr2', 'zone', 'poi'];
+    for (const k of keepKeys) {
+      if (obj[k] !== undefined && obj[k] !== null) {
+        if (typeof obj[k] === 'number') out[k] = _aiNum(obj[k], dec);
+        else if (typeof obj[k] === 'string' || typeof obj[k] === 'boolean') out[k] = obj[k];
+      }
+    }
+    return Object.keys(out).length ? out : null;
+  }
+
+  function _aiGetSnapshot(symOverride = null) {
+    const sym = symOverride || state.sym || 'PAXGUSDT';
+    const meta = _aiSafe(() => symMeta(sym), { id: sym, label: sym, dec: 2 });
+    const dec = Number.isFinite(meta?.dec) ? meta.dec : 2;
+    const tf = state.tf || '15m';
+    const arr = _aiSafe(() => state.candles?.[keyOf(sym, tf)] || [], []);
+    const livePrice = _aiSafe(() => {
+      const tp = Number(state.ticker?.[sym]?.price);
+      if (Number.isFinite(tp) && tp > 0) return tp;
+      return arr.length ? Number(arr[arr.length - 1].c) : null;
+    }, null);
+
+    const nowMs = Date.now();
+    const utcStr = new Date(nowMs).toISOString().replace('T', ' ').slice(0, 19) + ' UTC';
+    const utc7Str = new Date(nowMs + 7 * 3600 * 1000).toISOString().replace('T', ' ').slice(0, 19) + ' UTC+7';
+
+    const mtfMatrix = _aiSafe(() => evaluateMtfBiasMatrixV95(sym), null);
+    const activeSigRaw = _aiSafe(() => evaluateSignal(sym, tf), null);
+    const twoTier = _aiSafe(() => (activeSigRaw && mtfMatrix) ? evaluateTwoTierScoreV95(activeSigRaw, mtfMatrix) : null, null);
+    const dailyBias = _aiSafe(() => computeDailyBias(sym, arr), null);
+    const killzone = _aiSafe(() => getActiveKillzoneUtc7(nowMs), null);
+
+    const fibTfs = [
+      { tf: '15m', label: 'M15', indKey: 'fibext_m15' },
+      { tf: '1h', label: 'H1', indKey: 'fibext' },
+      { tf: '4h', label: 'H4', indKey: 'fibext_h4' },
+      { tf: '1d', label: 'D1', indKey: 'fibext_d1' },
+      { tf: '1h', label: 'SW50', indKey: 'fibext_swing50', maxBars: 50 }
+    ];
+    const fibExtLive = {};
+    for (const cfg of fibTfs) {
+      const prevSym = state.sym;
+      const evalRes = _aiSafe(() => {
+        if (prevSym !== sym) return null;
+        return _fibExtEvalFrame(cfg, livePrice);
+      }, null);
+      if (evalRes) fibExtLive[cfg.label] = _aiTrimFibRow(evalRes, dec);
+    }
+
+    const atr = {
+      m15: _aiNum(_aiSafe(() => getAtrForTf(sym, '15m', 14), null), dec),
+      h1: _aiNum(_aiSafe(() => getAtrForTf(sym, '1h', 14), null), dec),
+      h4: _aiNum(_aiSafe(() => getAtrForTf(sym, '4h', 14), null), dec),
+      d1: _aiNum(_aiSafe(() => getAtrForTf(sym, '1d', 14), null), dec)
+    };
+
+    const smcD1H4M15 = _aiTrimSetup(_aiSafe(() => evaluateSmcD1H4M15Setup(sym), null), dec);
+    const intradayH1M15 = _aiTrimSetup(_aiSafe(() => evaluateIntradayH1M15(sym), null), dec);
+    const ictM15H4 = _aiTrimSetup(_aiSafe(() => evaluateIctM15H4(sym), null), dec);
+
+    const keyLevelsRaw = _aiSafe(() => getKeyLevelsForSym(sym), null);
+    const keyLevels = Array.isArray(keyLevelsRaw)
+      ? keyLevelsRaw.slice(0, 8).map(lv => ({
+          label: lv?.label || lv?.name || lv?.type || '',
+          price: _aiNum(lv?.price ?? lv?.level, dec),
+          type: lv?.side || lv?.kind || lv?.type || ''
+        })).filter(x => x.price != null)
+      : (keyLevelsRaw && typeof keyLevelsRaw === 'object' ? {
+          support: Array.isArray(keyLevelsRaw.support) ? keyLevelsRaw.support.slice(0, 4).map(x => _aiNum(x?.price ?? x, dec)).filter(x => x != null) : [],
+          resistance: Array.isArray(keyLevelsRaw.resistance) ? keyLevelsRaw.resistance.slice(0, 4).map(x => _aiNum(x?.price ?? x, dec)).filter(x => x != null) : []
+        } : null);
+
+    const pivotRaw = _aiSafe(() => getStructuralPivotLadder(sym), null);
+    const structuralPivot = _aiTrimSetup(pivotRaw, dec);
+
+    const reversalsRaw = _aiSafe(() => detectReversalCandles(arr.slice(-30)), []);
+    const recentReversals = Array.isArray(reversalsRaw)
+      ? reversalsRaw.slice(-5).map(r => ({
+          type: r?.type || r?.name || r?.pattern || '',
+          side: r?.side || (r?.bull ? 'bull' : (r?.bear ? 'bear' : '')),
+          price: _aiNum(r?.price ?? r?.c, dec),
+          time: r?.t || r?.time || null
+        }))
+      : [];
+
+    const openPositions = _aiSafe(() => {
+      const list = state.autoPaper?.positions || state.paper?.positions || [];
+      return Array.isArray(list) ? list.filter(p => p && (!p.sym || p.sym === sym) && (!p.status || p.status === 'open')).slice(0, 5).map(p => ({
+        side: p.side || p.dir || null,
+        entry: _aiNum(p.entry, dec),
+        sl: _aiNum(p.sl, dec),
+        tp1: _aiNum(p.tp1 ?? p.tp, dec),
+        status: p.status || 'open'
+      })) : [];
+    }, []);
+
+    return {
+      version: 'XAUPRO_V14.3_AI',
+      symbol: sym,
+      label: meta?.label || sym,
+      activeTf: tf,
+      activeTfLbl: (typeof TF_LBL === 'object' && TF_LBL?.[tf]) ? TF_LBL[tf] : tf,
+      dec,
+      price: _aiNum(livePrice, dec),
+      timestampUtc: utcStr,
+      timestampUtc7: utc7Str,
+      killzone: killzone ? (typeof killzone === 'string' ? killzone : (killzone.name || killzone.label || JSON.stringify(killzone))) : null,
+      dailyBias: dailyBias ? (typeof dailyBias === 'string' ? { bias: dailyBias } : {
+        bias: dailyBias.bias || dailyBias.dir || dailyBias.side || null,
+        label: dailyBias.label || dailyBias.title || null,
+        note: dailyBias.note || dailyBias.reason || null
+      }) : null,
+      mtfMatrix: mtfMatrix ? {
+        h4: mtfMatrix.h4,
+        h1: mtfMatrix.h1,
+        h4Lbl: mtfMatrix.h4Lbl,
+        h1Lbl: mtfMatrix.h1Lbl,
+        action: mtfMatrix.action,
+        aligned: !!mtfMatrix.aligned,
+        title: mtfMatrix.title,
+        note: mtfMatrix.note
+      } : null,
+      activeSignal: _aiTrimSignal(activeSigRaw, dec),
+      twoTierScore: twoTier ? {
+        tierAPass: !!twoTier.tierAPass,
+        score100: _aiNum(twoTier.score100, 0),
+        tierGrade: twoTier.tierGrade || null,
+        verdict: twoTier.verdict || null,
+        rsiSoftDelta: _aiNum(twoTier.rsiSoftDelta, 0),
+        rsiExt: !!twoTier.rsiExt,
+        failedA: Array.isArray(twoTier.failedA) ? twoTier.failedA.map(x => `${x.label}: ${x.detail}`) : [],
+        breakdown: Array.isArray(twoTier.breakdown) ? twoTier.breakdown : []
+      } : null,
+      fibExtLive,
+      smcD1H4M15,
+      intradayH1M15,
+      ictM15H4,
+      keyLevels,
+      structuralPivot,
+      atr,
+      recentReversals,
+      openPositions
+    };
+  }
+
+  window.XAUPRO_AI_BRIDGE = {
+    getSnapshot: _aiGetSnapshot,
+    fmtP: (v, sym) => _aiSafe(() => fmtP(v, sym || state.sym), String(v ?? '—')),
+    toast: (msg) => _aiSafe(() => toast(msg), null),
+    getActiveSymbol: () => state.sym || 'PAXGUSDT',
+    getActiveTf: () => state.tf || '15m'
+  };
+
 })();

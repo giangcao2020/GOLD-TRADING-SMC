@@ -1,0 +1,608 @@
+(() => {
+  'use strict';
+
+  const KEY_STORAGE = 't49_gemini_api_key_v1';
+  const MODEL_STORAGE = 't49_gemini_model_v1';
+  const DEFAULT_MODEL = 'gemini-2.5-flash';
+  const MODELS = [
+    { id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash (Nhanh · Miễn phí tốt)' },
+    { id: 'gemini-2.5-pro', label: 'Gemini 2.5 Pro (Phân tích sâu)' },
+    { id: 'gemini-2.0-flash', label: 'Gemini 2.0 Flash (Dự phòng)' }
+  ];
+
+  let lastLocalResult = null;
+  let lastGeminiText = '';
+  let lastGeminiMeta = '';
+  let lastError = '';
+  let isLoadingGemini = false;
+  let settingsOpen = false;
+  let activeTab = 'local'; // 'local' | 'gemini'
+
+  function esc(str) {
+    return String(str ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  function getSavedKey() {
+    try { return (localStorage.getItem(KEY_STORAGE) || '').trim(); } catch (_) { return ''; }
+  }
+
+  function saveKey(k) {
+    try {
+      if (k) localStorage.setItem(KEY_STORAGE, k.trim());
+      else localStorage.removeItem(KEY_STORAGE);
+    } catch (_) {}
+  }
+
+  function getSavedModel() {
+    try {
+      const m = (localStorage.getItem(MODEL_STORAGE) || '').trim();
+      return MODELS.some(x => x.id === m) ? m : DEFAULT_MODEL;
+    } catch (_) {
+      return DEFAULT_MODEL;
+    }
+  }
+
+  function saveModel(m) {
+    try { localStorage.setItem(MODEL_STORAGE, m); } catch (_) {}
+  }
+
+  function fmtNum(v, dec = 2) {
+    const n = Number(v);
+    if (!Number.isFinite(n)) return '—';
+    return n.toFixed(dec);
+  }
+
+  function toast(msg) {
+    if (window.XAUPRO_AI_BRIDGE?.toast) window.XAUPRO_AI_BRIDGE.toast(msg);
+  }
+
+  function getSnapshot() {
+    if (!window.XAUPRO_AI_BRIDGE?.getSnapshot) return null;
+    try { return window.XAUPRO_AI_BRIDGE.getSnapshot(); } catch (_) { return null; }
+  }
+
+  // Safe lightweight Markdown -> HTML for Gemini response
+  function renderSimpleMarkdown(md) {
+    const lines = String(md || '').replace(/\r\n/g, '\n').split('\n');
+    const out = [];
+    let inList = false;
+
+    const inlineFmt = (s) => {
+      let t = esc(s);
+      t = t.replace(/`([^`]+)`/g, '<code>$1</code>');
+      t = t.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+      t = t.replace(/\*([^*\n]+)\*/g, '<em>$1</em>');
+      return t;
+    };
+
+    for (const raw of lines) {
+      const line = raw.trim();
+      if (!line) {
+        if (inList) { out.push('</ul>'); inList = false; }
+        continue;
+      }
+      if (/^#{1,4}\s+/.test(line)) {
+        if (inList) { out.push('</ul>'); inList = false; }
+        out.push(`<div class="ai-md-h">${inlineFmt(line.replace(/^#{1,4}\s+/, ''))}</div>`);
+        continue;
+      }
+      if (/^[-*•]\s+/.test(line)) {
+        if (!inList) { out.push('<ul class="ai-md-ul">'); inList = true; }
+        out.push(`<li>${inlineFmt(line.replace(/^[-*•]\s+/, ''))}</li>`);
+        continue;
+      }
+      if (inList) { out.push('</ul>'); inList = false; }
+      out.push(`<p class="ai-md-p">${inlineFmt(line)}</p>`);
+    }
+    if (inList) out.push('</ul>');
+    return out.join('');
+  }
+
+  // =========================================================================
+  // METHOD 3: LOCAL RULE-BASED AI ENGINE (0đ · Chạy trực tiếp trên trình duyệt)
+  // =========================================================================
+  function runLocalRuleAi(snap) {
+    if (!snap) {
+      return {
+        bias: 'WAIT',
+        biasLbl: 'CHƯA CÓ DỮ LIỆU',
+        score: 0,
+        bullPts: 0,
+        bearPts: 0,
+        agreements: [],
+        conflicts: ['Chưa lấy được snapshot từ biểu đồ. Hãy bấm "Quét toàn bộ dữ liệu" rồi thử lại.'],
+        plan: ['Đứng ngoài chờ dữ liệu nến tải đầy đủ.'],
+        levels: null
+      };
+    }
+
+    const dec = Number.isFinite(snap.dec) ? snap.dec : 2;
+    let bull = 0;
+    let bear = 0;
+    const agreements = [];
+    const conflicts = [];
+
+    // 1. Ma trận H4 × H1 (Trọng số cao: 30 điểm)
+    const m = snap.mtfMatrix;
+    if (m) {
+      if (m.h4 === 'up' && m.h1 === 'up') {
+        bull += 30;
+        agreements.push(`Ma trận H4×H1: Đồng thuận TĂNG (H4 ${m.h4Lbl} · H1 ${m.h1Lbl}).`);
+      } else if (m.h4 === 'dn' && m.h1 === 'dn') {
+        bear += 30;
+        agreements.push(`Ma trận H4×H1: Đồng thuận GIẢM (H4 ${m.h4Lbl} · H1 ${m.h1Lbl}).`);
+      } else if (m.h4 === 'up' && m.h1 === 'dn') {
+        bull += 10; bear += 8;
+        conflicts.push(`Ngược pha H4/H1: H4 Tăng nhưng H1 đang hồi Giảm — hạn chế BUY đuổi.`);
+      } else if (m.h4 === 'dn' && m.h1 === 'up') {
+        bear += 10; bull += 8;
+        conflicts.push(`Ngược pha H4/H1: H4 Giảm nhưng H1 đang hồi Tăng — hạn chế SELL sớm.`);
+      } else {
+        conflicts.push(`Ma trận H4×H1 chưa rõ xu hướng (${m.title || 'Sideway'}).`);
+      }
+    }
+
+    // 2. Daily Bias (10 điểm)
+    const db = (snap.dailyBias?.bias || snap.dailyBias?.label || '').toLowerCase();
+    if (db.includes('up') || db.includes('bull') || db.includes('tăng')) {
+      bull += 10;
+      agreements.push(`Daily Bias: Nghiêng TĂNG.`);
+    } else if (db.includes('dn') || db.includes('down') || db.includes('bear') || db.includes('giảm')) {
+      bear += 10;
+      agreements.push(`Daily Bias: Nghiêng GIẢM.`);
+    }
+
+    // 3. Tín hiệu chủ động & Tầng A/B (25 điểm)
+    const sig = snap.activeSignal;
+    const t2 = snap.twoTierScore;
+    if (sig && sig.side) {
+      const isLong = sig.side === 'long';
+      const dirTxt = isLong ? 'BUY ▲' : 'SELL ▼';
+      if (t2) {
+        if (t2.tierAPass) {
+          if (isLong) bull += 25; else bear += 25;
+          agreements.push(`Tín hiệu ${dirTxt} (${snap.activeTfLbl}) ĐẠT Tầng A · Điểm ${t2.score100}/100 (Hạng ${t2.tierGrade}).`);
+        } else {
+          if (isLong) bull += 8; else bear += 8;
+          const failStr = (t2.failedA || []).slice(0, 2).join('; ');
+          conflicts.push(`Tầng A CHƯA ĐẠT (${t2.verdict || 'NO TRADE'}): ${failStr || 'Thiếu điều kiện lọc cứng.'}`);
+        }
+        if (t2.rsiExt) {
+          conflicts.push(`RSI đang ở vùng cực trị (${fmtNum(sig.rsi, 1)}) — cẩn trọng nhịp hồi kỹ thuật.`);
+        }
+      } else {
+        if (isLong) bull += 14; else bear += 14;
+        agreements.push(`Tín hiệu ${snap.activeTfLbl}: ${dirTxt}${sig.grade ? ` (Hạng ${sig.grade})` : ''}.`);
+      }
+      if (sig.oppositeChoch) conflicts.push(`Cảnh báo: Có CHoCH ngược chiều gần nhất.`);
+      if (sig.obBroken) conflicts.push(`Cảnh báo: OB/POI đã bị đóng nến xuyên phá.`);
+    } else {
+      conflicts.push(`Khung ${snap.activeTfLbl} chưa có tín hiệu vào lệnh chủ động rõ ràng.`);
+    }
+
+    // 4. Fib Ext Live đa khung M15 · H1 · H4 · D1 (20 điểm)
+    const fib = snap.fibExtLive || {};
+    const fibKeys = ['M15', 'H1', 'H4', 'D1'];
+    let fLong = 0, fShort = 0, fDone = 0, fOver = 0, fBroken = 0;
+    const cBrokeAItems = [];
+    for (const k of fibKeys) {
+      const r = fib[k];
+      if (!r || !r.wave) continue;
+      if (r.status === 'done1414') { fDone++; continue; }
+      if (r.status === 'expired') {
+        fBroken++;
+        if (r.wave.brokenType === 'c_broke_a' && r.wave.proj0618) {
+          cBrokeAItems.push(`${k} (${r.wave.proj0618.entry != null ? fmtNum(r.wave.proj0618.entry, dec) : '—'})`);
+        }
+        continue;
+      }
+      if (r.status === 'overext') fOver++;
+      if (r.wave.side === 'long') fLong++;
+      if (r.wave.side === 'short') fShort++;
+    }
+    if (fLong > 0 && fShort === 0) {
+      const pts = Math.min(20, fLong * 6);
+      bull += pts;
+      agreements.push(`Fib Ext Live: ${fLong} khung đang hiệu lực cùng hướng BUY ▲.`);
+    } else if (fShort > 0 && fLong === 0) {
+      const pts = Math.min(20, fShort * 6);
+      bear += pts;
+      agreements.push(`Fib Ext Live: ${fShort} khung đang hiệu lực cùng hướng SELL ▼.`);
+    } else if (fLong > 0 && fShort > 0) {
+      bull += fLong * 3;
+      bear += fShort * 3;
+      conflicts.push(`Fib Ext Live ngược pha giữa các khung (${fLong}▲ / ${fShort}▼).`);
+    }
+    if (fOver > 0) conflicts.push(`Có ${fOver} khung Fib Ext đã QUÁ 1.886 — hạn chế đuổi giá.`);
+    if (fDone > 0) conflicts.push(`Có ${fDone} khung đã CHẠM 1.414 — ưu tiên chờ sóng mới hoặc quản trị chốt lời.`);
+    if (cBrokeAItems.length > 0) {
+      conflicts.push(`C phá A (chờ dự phóng 0.618) ở khung: ${cBrokeAItems.join(', ')}.`);
+    }
+
+    // 5. Bộ setup SMC / Intraday / ICT (15 điểm)
+    const checkDir = (obj, label) => {
+      if (!obj) return;
+      const raw = `${obj.side || ''} ${obj.bias || ''} ${obj.dir || ''} ${obj.direction || ''} ${obj.title || ''}`.toLowerCase();
+      if (raw.includes('long') || raw.includes('buy') || raw.includes('bull') || raw.includes('tăng')) {
+        bull += 5;
+        agreements.push(`${label}: Nghiêng BUY.`);
+      } else if (raw.includes('short') || raw.includes('sell') || raw.includes('bear') || raw.includes('giảm')) {
+        bear += 5;
+        agreements.push(`${label}: Nghiêng SELL.`);
+      }
+    };
+    checkDir(snap.smcD1H4M15, 'SMC D1→H4→M15');
+    checkDir(snap.intradayH1M15, 'Intraday H1/M15');
+    checkDir(snap.ictM15H4, 'ICT M15/H4');
+
+    // Tính điểm & kết luận
+    const totalActive = Math.max(1, bull + bear);
+    const diff = bull - bear;
+    const dominant = Math.max(bull, bear);
+    const rawConf = Math.round((dominant / totalActive) * 100);
+    const strengthBonus = Math.min(20, Math.round(Math.abs(diff) / 3));
+    const confidence = Math.max(15, Math.min(96, Math.round((rawConf * 0.7) + strengthBonus + (t2?.tierAPass ? 10 : -8))));
+
+    let bias = 'WAIT';
+    let biasLbl = 'ĐỨNG NGOÀI / CHỜ';
+    const hardBlock = t2 && !t2.tierAPass;
+
+    if (Math.abs(diff) >= 18 && !hardBlock && confidence >= 60) {
+      bias = diff > 0 ? 'BUY' : 'SELL';
+      biasLbl = diff > 0 ? 'ƯU TIÊN TĂNG (BUY ▲)' : 'ƯU TIÊN GIẢM (SELL ▼)';
+    } else if (Math.abs(diff) >= 12) {
+      bias = diff > 0 ? 'LEAN_BUY' : 'LEAN_SELL';
+      biasLbl = diff > 0 ? 'NGHIÊNG TĂNG — CHỜ XÁC NHẬN' : 'NGHIÊNG GIẢM — CHỜ XÁC NHẬN';
+    }
+
+    // Kế hoạch hành động
+    const plan = [];
+    let levels = null;
+    if (sig && sig.entry != null && sig.sl != null) {
+      levels = {
+        side: sig.side === 'long' ? 'BUY' : 'SELL',
+        entry: fmtNum(sig.entry, dec),
+        sl: fmtNum(sig.sl, dec),
+        tp1: sig.tp1 != null ? fmtNum(sig.tp1, dec) : null,
+        tp2: sig.tp2 != null ? fmtNum(sig.tp2, dec) : null,
+        rr1: sig.rr1 != null ? `${fmtNum(sig.rr1, 2)}R` : null
+      };
+    }
+
+    if (bias === 'BUY' || bias === 'SELL') {
+      plan.push(`Kịch bản chính: ${bias === 'BUY' ? 'Canh BUY' : 'Canh SELL'} thuận dòng tiền khi nến M15/H1 đóng cửa xác nhận.`);
+      if (levels) {
+        plan.push(`Mốc tham chiếu: Entry ${levels.entry} · SL ${levels.sl}${levels.tp1 ? ` · TP1 ${levels.tp1}` : ''}${levels.tp2 ? ` · TP2 ${levels.tp2}` : ''}.`);
+      }
+      plan.push(`Điều kiện hủy: Nến đóng ngược qua SL hoặc gãy cấu trúc H1 hiện tại.`);
+    } else if (bias === 'LEAN_BUY' || bias === 'LEAN_SELL') {
+      plan.push(`Xu hướng đang ${bias === 'LEAN_BUY' ? 'nghiêng TĂNG' : 'nghiêng GIẢM'} nhưng còn mâu thuẫn/chưa qua đủ lọc Tầng A.`);
+      plan.push(`Chỉ giải ngân khi giá hồi về POI/OB sạch và đóng nến xác nhận (hoặc chờ H4×H1 đồng thuận lại).`);
+      if (levels) {
+        plan.push(`Vùng theo dõi gần nhất: ${levels.side} ${levels.entry} (SL ${levels.sl}).`);
+      }
+    } else {
+      plan.push(`Ưu tiên bảo toàn vốn — đứng ngoài quan sát vì tín hiệu phân tán hoặc vi phạm cổng NO TRADE.`);
+      plan.push(`Chờ ma trận H4×H1 đồng thuận trở lại hoặc có sóng Fib Ext mới chưa chạm 1.414.`);
+    }
+
+    if (snap.killzone) {
+      plan.push(`Phiên hiện tại: ${snap.killzone}.`);
+    }
+
+    return {
+      bias,
+      biasLbl,
+      score: confidence,
+      bullPts: bull,
+      bearPts: bear,
+      agreements: agreements.slice(0, 6),
+      conflicts: conflicts.slice(0, 6),
+      plan,
+      levels
+    };
+  }
+
+  // =========================================================================
+  // METHOD 2: GEMINI API (Key lưu cục bộ trong localStorage trình duyệt)
+  // =========================================================================
+  async function askGeminiAi(snap, apiKey, model) {
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+    const systemText = [
+      'Bạn là chuyên gia phân tích giao dịch SMC & Fibonacci Extension (XAU/USD, BTC/USDT).',
+      'Chỉ dựa ĐÚNG vào dữ liệu JSON snapshot được cung cấp bên dưới. TUYỆT ĐỐI KHÔNG tự bịa mức giá không có trong dữ liệu.',
+      'Trả lời ngắn gọn, súc tích bằng tiếng Việt, tối ưu đọc trên màn hình điện thoại theo đúng 4 mục sau:',
+      '### 1. Bias tổng & Điểm tin cậy',
+      '(Ghi rõ: BUY / SELL / ĐỨNG NGOÀI, điểm tin cậy /100 và lý do cốt lõi trong 1-2 câu.)',
+      '### 2. Đồng thuận / Mâu thuẫn đa khung',
+      '(Gạch đầu dòng ngắn gọn các yếu tố ủng hộ và các cảnh báo ngược pha như H4×H1, Tầng A, Fib Ext quá 1.886 / đã chạm 1.414 / C phá A.)',
+      '### 3. Kịch bản ưu tiên (Entry / SL / TP)',
+      '(Dùng đúng các mốc giá có trong snapshot; nếu chưa đủ điều kiện vào lệnh thì nêu vùng cần chờ.)',
+      '### 4. Điều kiện hủy & Rủi ro cần tránh',
+      '(1-2 gạch đầu dòng thật thực tế để bảo toàn vốn.)'
+    ].join('\n');
+
+    const payload = {
+      contents: [
+        {
+          role: 'user',
+          parts: [
+            { text: `${systemText}\n\nDỮ LIỆU SNAPSHOT:\n\`\`\`json\n${JSON.stringify(snap)}\n\`\`\`` }
+          ]
+        }
+      ],
+      generationConfig: {
+        temperature: 0.25,
+        maxOutputTokens: 900
+      }
+    };
+
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const msg = data?.error?.message || `HTTP ${res.status}`;
+      throw new Error(msg);
+    }
+
+    const text = data?.candidates?.[0]?.content?.parts?.map(p => p?.text || '').join('').trim();
+    if (!text) {
+      throw new Error('Gemini không trả về nội dung phân tích.');
+    }
+    return text;
+  }
+
+  // =========================================================================
+  // UI RENDER & EVENTS
+  // =========================================================================
+  function getBiasClass(bias) {
+    if (bias === 'BUY' || bias === 'LEAN_BUY') return 'up';
+    if (bias === 'SELL' || bias === 'LEAN_SELL') return 'dn';
+    return 'flat';
+  }
+
+  function render() {
+    const root = document.getElementById('aiAnalyzerCard');
+    if (!root) return;
+
+    const savedKey = getSavedKey();
+    const savedModel = getSavedModel();
+    const hasKey = Boolean(savedKey);
+    const snap = getSnapshot();
+    const symLbl = snap?.label || snap?.symbol || '—';
+    const pxStr = snap?.price != null ? fmtNum(snap.price, snap.dec ?? 2) : '—';
+
+    const local = lastLocalResult;
+    const tone = local ? getBiasClass(local.bias) : 'flat';
+
+    root.innerHTML = `
+      <div class="ai-hd">
+        <div>
+          <div class="ai-title">🤖 Trợ Lý AI Tổng Hợp Tín Hiệu</div>
+          <div class="ai-sub">${esc(symLbl)} · Giá ${esc(pxStr)} · ${hasKey ? 'Gemini sẵn sàng' : 'Chế độ Nội bộ (0đ)'}</div>
+        </div>
+        <button type="button" class="ai-icon-btn" id="aiBtnToggleSettings" title="Cài đặt Gemini API">⚙️ ${hasKey ? 'Key ✓' : 'Key'}</button>
+      </div>
+
+      ${settingsOpen ? `
+      <div class="ai-settings">
+        <div class="ai-set-note">🔒 API Key chỉ lưu cục bộ trong <code>localStorage</code> trình duyệt của bạn, không gửi lên GitHub.</div>
+        <div class="ai-row">
+          <input type="password" id="aiInputKey" class="ai-input" placeholder="Dán Gemini API key (AIza...)" value="${esc(savedKey)}" autocomplete="off" />
+          <button type="button" class="ai-btn-mini" id="aiBtnEye">👁</button>
+        </div>
+        <div class="ai-row">
+          <select id="aiSelectModel" class="ai-select">
+            ${MODELS.map(m => `<option value="${esc(m.id)}" ${m.id === savedModel ? 'selected' : ''}>${esc(m.label)}</option>`).join('')}
+          </select>
+        </div>
+        <div class="ai-row-actions">
+          <button type="button" class="ai-btn-mini primary" id="aiBtnSaveKey">Lưu cài đặt</button>
+          <button type="button" class="ai-btn-mini danger" id="aiBtnClearKey">Xoá Key</button>
+          <button type="button" class="ai-btn-mini" id="aiBtnCopyJson">📋 Copy JSON</button>
+        </div>
+      </div>
+      ` : ''}
+
+      <div class="ai-actions">
+        <button type="button" class="ai-btn ai-btn-local ${activeTab === 'local' ? 'active' : ''}" id="aiBtnRunLocal">⚡ Phân tích nhanh (0đ)</button>
+        <button type="button" class="ai-btn ai-btn-gemini ${activeTab === 'gemini' ? 'active' : ''}" id="aiBtnRunGemini" ${isLoadingGemini ? 'disabled' : ''}>
+          ${isLoadingGemini ? '⏳ Đang hỏi Gemini…' : '✨ Phân tích Gemini AI'}
+        </button>
+      </div>
+
+      <div class="ai-tabs">
+        <button type="button" class="ai-tab ${activeTab === 'local' ? 'active' : ''}" id="aiTabLocal">Nội bộ (Rule-based)</button>
+        <button type="button" class="ai-tab ${activeTab === 'gemini' ? 'active' : ''}" id="aiTabGemini">Gemini AI</button>
+      </div>
+
+      ${activeTab === 'local' ? (local ? `
+      <div class="ai-body">
+        <div class="ai-verdict-row ${tone}">
+          <span class="ai-verdict-lbl">${esc(local.biasLbl)}</span>
+          <span class="ai-score-pill">${local.score}/100</span>
+        </div>
+        <div class="ai-meter"><div class="ai-meter-fill ${tone}" style="width:${local.score}%"></div></div>
+        <div class="ai-meta-pts">Lực Tăng: <b>${local.bullPts}</b> · Lực Giảm: <b>${local.bearPts}</b></div>
+
+        ${local.levels ? `
+        <div class="ai-lv-grid">
+          <div class="ai-lv"><span>${esc(local.levels.side)}</span><b>${esc(local.levels.entry)}</b></div>
+          <div class="ai-lv"><span>SL</span><b>${esc(local.levels.sl)}</b></div>
+          <div class="ai-lv"><span>TP1</span><b>${esc(local.levels.tp1 || '—')}</b></div>
+          <div class="ai-lv"><span>TP2</span><b>${esc(local.levels.tp2 || '—')}</b></div>
+        </div>
+        ` : ''}
+
+        ${local.agreements.length ? `
+        <div class="ai-sec">
+          <div class="ai-sec-hd ok">✅ Điểm đồng thuận</div>
+          <ul class="ai-list">${local.agreements.map(x => `<li>${esc(x)}</li>`).join('')}</ul>
+        </div>` : ''}
+
+        ${local.conflicts.length ? `
+        <div class="ai-sec">
+          <div class="ai-sec-hd warn">⚠️ Mâu thuẫn / Cảnh báo</div>
+          <ul class="ai-list">${local.conflicts.map(x => `<li>${esc(x)}</li>`).join('')}</ul>
+        </div>` : ''}
+
+        <div class="ai-sec">
+          <div class="ai-sec-hd">🎯 Kế hoạch hành động</div>
+          <ul class="ai-list">${local.plan.map(x => `<li>${esc(x)}</li>`).join('')}</ul>
+        </div>
+      </div>
+      ` : `<div class="ai-empty">Bấm <b>⚡ Phân tích nhanh (0đ)</b> để tổng hợp toàn bộ tín hiệu H4×H1, Tầng A/B, Fib Ext Live và SMC tức thì.</div>`) : ''}
+
+      ${activeTab === 'gemini' ? `
+      <div class="ai-body">
+        ${isLoadingGemini ? `<div class="ai-empty">⏳ Gemini đang đọc toàn bộ tín hiệu đa khung &amp; Fib Ext…</div>` : ''}
+        ${!isLoadingGemini && lastError ? `<div class="ai-err">❌ ${esc(lastError)}</div>` : ''}
+        ${!isLoadingGemini && !lastError && lastGeminiText ? `
+          <div class="ai-gemini-meta">${esc(lastGeminiMeta)}</div>
+          <div class="ai-md">${renderSimpleMarkdown(lastGeminiText)}</div>
+        ` : ''}
+        ${!isLoadingGemini && !lastError && !lastGeminiText ? `
+          <div class="ai-empty">${hasKey
+            ? 'Bấm <b>✨ Phân tích Gemini AI</b> để gửi snapshot tín hiệu hiện tại cho Gemini tổng hợp.'
+            : 'Chưa có Gemini API Key. Bấm <b>⚙️ Key</b> ở góc trên để dán key (chỉ lưu trên máy bạn) hoặc dùng <b>⚡ Phân tích nhanh (0đ)</b>.'}</div>
+        ` : ''}
+      </div>
+      ` : ''}
+    `;
+
+    bindEvents();
+  }
+
+  function bindEvents() {
+    document.getElementById('aiBtnToggleSettings')?.addEventListener('click', () => {
+      settingsOpen = !settingsOpen;
+      render();
+    });
+
+    document.getElementById('aiBtnEye')?.addEventListener('click', () => {
+      const inp = document.getElementById('aiInputKey');
+      if (inp) inp.type = inp.type === 'password' ? 'text' : 'password';
+    });
+
+    document.getElementById('aiBtnSaveKey')?.addEventListener('click', () => {
+      const k = document.getElementById('aiInputKey')?.value || '';
+      const m = document.getElementById('aiSelectModel')?.value || DEFAULT_MODEL;
+      saveKey(k);
+      saveModel(m);
+      settingsOpen = false;
+      toast(k.trim() ? 'Đã lưu Gemini API Key trên máy bạn' : 'Đã lưu lựa chọn model');
+      render();
+    });
+
+    document.getElementById('aiBtnClearKey')?.addEventListener('click', () => {
+      saveKey('');
+      lastGeminiText = '';
+      lastError = '';
+      toast('Đã xoá Gemini API Key khỏi trình duyệt');
+      render();
+    });
+
+    document.getElementById('aiBtnCopyJson')?.addEventListener('click', async () => {
+      const snap = getSnapshot();
+      if (!snap) { toast('Chưa có dữ liệu snapshot'); return; }
+      const txt = JSON.stringify(snap, null, 2);
+      try {
+        await navigator.clipboard.writeText(txt);
+        toast('Đã copy JSON snapshot tín hiệu');
+      } catch (_) {
+        const ta = document.createElement('textarea');
+        ta.value = txt;
+        document.body.appendChild(ta);
+        ta.select();
+        try { document.execCommand('copy'); toast('Đã copy JSON snapshot tín hiệu'); } catch (__) {}
+        ta.remove();
+      }
+    });
+
+    document.getElementById('aiTabLocal')?.addEventListener('click', () => {
+      activeTab = 'local';
+      render();
+    });
+
+    document.getElementById('aiTabGemini')?.addEventListener('click', () => {
+      activeTab = 'gemini';
+      render();
+    });
+
+    document.getElementById('aiBtnRunLocal')?.addEventListener('click', () => {
+      activeTab = 'local';
+      lastLocalResult = runLocalRuleAi(getSnapshot());
+      render();
+    });
+
+    document.getElementById('aiBtnRunGemini')?.addEventListener('click', async () => {
+      const key = getSavedKey();
+      if (!key) {
+        activeTab = 'gemini';
+        settingsOpen = true;
+        lastError = 'Bạn chưa nhập Gemini API Key. Hãy dán key vào ô cài đặt ở trên rồi bấm Lưu.';
+        render();
+        return;
+      }
+      const snap = getSnapshot();
+      if (!snap) {
+        activeTab = 'gemini';
+        lastError = 'Chưa lấy được dữ liệu biểu đồ. Hãy bấm "Quét toàn bộ dữ liệu" trước.';
+        render();
+        return;
+      }
+      const model = getSavedModel();
+      activeTab = 'gemini';
+      isLoadingGemini = true;
+      lastError = '';
+      render();
+
+      try {
+        const reply = await askGeminiAi(snap, key, model);
+        lastGeminiText = reply;
+        lastGeminiMeta = `${model} · ${snap.label} (${snap.activeTfLbl}) · ${snap.timestampUtc7}`;
+      } catch (err) {
+        lastError = err?.message || 'Không gọi được Gemini API. Kiểm tra lại Key hoặc kết nối mạng.';
+      } finally {
+        isLoadingGemini = false;
+        render();
+      }
+    });
+  }
+
+  function init() {
+    if (!document.getElementById('aiAnalyzerCard')) return;
+    render();
+    // Auto-run lightweight local rule summary once data warms up
+    setTimeout(() => {
+      const snap = getSnapshot();
+      if (snap && snap.price != null && !lastLocalResult) {
+        lastLocalResult = runLocalRuleAi(snap);
+        render();
+      }
+    }, 1800);
+  }
+
+  window.XAUPRO_AI_UI = {
+    refreshLocal: () => {
+      lastLocalResult = runLocalRuleAi(getSnapshot());
+      render();
+    },
+    render
+  };
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', init);
+  } else {
+    init();
+  }
+})();
