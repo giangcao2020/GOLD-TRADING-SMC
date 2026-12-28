@@ -3,9 +3,10 @@
 
   const KEY_STORAGE = 't49_gemini_api_key_v1';
   const MODEL_STORAGE = 't49_gemini_model_v1';
-  const DEFAULT_MODEL = 'gemini-2.5-flash';
+  const DEFAULT_MODEL = 'gemini-helium';
   const MODELS = [
-    { id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash (Nhanh · Miễn phí tốt)' },
+    { id: 'gemini-helium', label: 'Gemini Helium (Mặc định · Nhanh & Chính xác)' },
+    { id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash (Dự phòng nhanh)' },
     { id: 'gemini-2.5-pro', label: 'Gemini 2.5 Pro (Phân tích sâu)' },
     { id: 'gemini-2.0-flash', label: 'Gemini 2.0 Flash (Dự phòng)' }
   ];
