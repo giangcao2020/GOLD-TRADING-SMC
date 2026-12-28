@@ -7294,9 +7294,84 @@
     const proj0618 = (isBroken && ext.brokenType === 'c_broke_a') ? _evalCBrokeAProjection(ext, arr, curPrice, tfCfg.tf) : null;
     if (proj0618) ext.proj0618 = proj0618;
 
+    const _mergeHitTimes = (base, inc) => {
+      const keys = ['m085', 'm1', 'm1272', 'm1414', 'm1886', 'm2618'];
+      const out = {};
+      let changed = false;
+      for (const k of keys) {
+        const b = Number(base?.[k] || 0);
+        const n = Number(inc?.[k] || 0);
+        const pick = (b > 0 && n > 0) ? Math.min(b, n) : (b || n || 0);
+        out[k] = pick;
+        if (pick !== b) changed = true;
+      }
+      return { out, changed };
+    };
+    const _calcLiveHitTimes = (w, px, prev) => {
+      const baseHt = { ...(prev || {}), ...(w?.hitTimes || {}) };
+      if (!w || !isFinite(px)) return baseHt;
+      const nowT = (arr.length ? (arr[arr.length - 1].t || Date.now()) : Date.now());
+      const lng = w.side === 'long';
+      const checks = [
+        ['m085', w.ext085], ['m1', w.ext1], ['m1272', w.ext1272],
+        ['m1414', w.ext1414], ['m1886', w.ext1886], ['m2618', w.ext2618]
+      ];
+      for (const [k, lv] of checks) {
+        if (!Number(baseHt[k]) && isFinite(lv) && (lng ? px >= lv : px <= lv)) {
+          baseHt[k] = nowT;
+        }
+      }
+      return baseHt;
+    };
+
     let dirty = false;
-    if (ext.lastCompleted1414 && (!rec.lastCompleted || rec.lastCompleted.key !== ext.lastCompleted1414.key)) {
-      rec.lastCompleted = { ...ext.lastCompleted1414, savedAt: Date.now() };
+    if (ext.lastCompleted1414) {
+      const lcSrc = ext.lastCompleted1414;
+      if (!rec.lastCompleted || rec.lastCompleted.key !== lcSrc.key) {
+        rec.lastCompleted = {
+          ...lcSrc,
+          tf: tfCfg.tf,
+          label: tfCfg.label,
+          maxBars: tfCfg.maxBars || 0,
+          savedAt: Date.now()
+        };
+        dirty = true;
+      } else {
+        const needsBackfill = !Number.isFinite(Number(rec.lastCompleted.ext2618)) || !rec.lastCompleted.hitTimes;
+        if (needsBackfill) {
+          rec.lastCompleted.tA = rec.lastCompleted.tA || lcSrc.tA || 0;
+          rec.lastCompleted.tB = rec.lastCompleted.tB || lcSrc.tB || 0;
+          rec.lastCompleted.tC = rec.lastCompleted.tC || lcSrc.tC || 0;
+          rec.lastCompleted.ext085 = lcSrc.ext085;
+          rec.lastCompleted.ext1 = lcSrc.ext1;
+          rec.lastCompleted.ext1272 = lcSrc.ext1272;
+          rec.lastCompleted.ext1414 = lcSrc.ext1414;
+          rec.lastCompleted.ext1886 = lcSrc.ext1886;
+          rec.lastCompleted.ext2618 = lcSrc.ext2618;
+          rec.lastCompleted.tf = rec.lastCompleted.tf || tfCfg.tf;
+          rec.lastCompleted.label = rec.lastCompleted.label || tfCfg.label;
+          rec.lastCompleted.maxBars = rec.lastCompleted.maxBars ?? (tfCfg.maxBars || 0);
+          dirty = true;
+        }
+        if (rec.lastCompleted.tracking !== lcSrc.tracking && !lcSrc.tracking) {
+          rec.lastCompleted.tracking = false;
+          rec.lastCompleted.stoppedAt = lcSrc.stoppedAt || ext.confirmT || Date.now();
+          dirty = true;
+        }
+        const m = _mergeHitTimes(rec.lastCompleted.hitTimes, lcSrc.hitTimes);
+        if ((m.changed || needsBackfill) && (rec.lastCompleted.tracking !== false || needsBackfill)) {
+          rec.lastCompleted.hitTimes = m.out;
+          rec.lastCompleted.hit1414T = m.out.m1414 || rec.lastCompleted.hit1414T || 0;
+          rec.lastCompleted.hit1886T = m.out.m1886 || rec.lastCompleted.hit1886T || 0;
+          rec.lastCompleted.hit2618T = m.out.m2618 || rec.lastCompleted.hit2618T || 0;
+          dirty = true;
+        }
+      }
+    }
+    // Nếu đã sang sóng mới (khác key), dừng theo dõi sóng cũ đã lưu
+    if (rec.lastCompleted && rec.lastCompleted.key !== wKey && rec.lastCompleted.tracking !== false) {
+      rec.lastCompleted.tracking = false;
+      rec.lastCompleted.stoppedAt = ext.confirmT || Date.now();
       dirty = true;
     }
     if (isBroken) {
@@ -7329,13 +7404,41 @@
         dirty = true;
       }
     } else if (hit1414) {
+      const liveHt = _calcLiveHitTimes(ext, curPrice, rec.lastCompleted?.key === wKey ? rec.lastCompleted.hitTimes : null);
       if (!rec.lastCompleted || rec.lastCompleted.key !== wKey) {
         rec.lastCompleted = {
-          key: wKey, side: ext.side, pattern: ext.pattern,
+          key: wKey, tf: tfCfg.tf, label: tfCfg.label, maxBars: tfCfg.maxBars || 0,
+          side: ext.side, pattern: ext.pattern,
           A: ext.A.price, B: ext.B.price, C: ext.C.price,
-          ext1414: ext.ext1414, hit1414T: ext.hit1414T || Date.now(), savedAt: Date.now()
+          tA: ext.A.t || 0, tB: ext.B.t || 0, tC: ext.C.t || 0,
+          ext085: ext.ext085, ext1: ext.ext1, ext1272: ext.ext1272,
+          ext1414: ext.ext1414, ext1886: ext.ext1886, ext2618: ext.ext2618,
+          hit1414T: liveHt.m1414 || ext.hit1414T || Date.now(),
+          hit1886T: liveHt.m1886 || 0,
+          hit2618T: liveHt.m2618 || 0,
+          hitTimes: liveHt,
+          tracking: true,
+          stoppedAt: 0,
+          savedAt: Date.now()
         };
         dirty = true;
+      } else {
+        const m = _mergeHitTimes(rec.lastCompleted.hitTimes, liveHt);
+        if (m.changed || !rec.lastCompleted.tracking || !isFinite(rec.lastCompleted.ext2618)) {
+          rec.lastCompleted.hitTimes = m.out;
+          rec.lastCompleted.hit1414T = m.out.m1414 || rec.lastCompleted.hit1414T || 0;
+          rec.lastCompleted.hit1886T = m.out.m1886 || 0;
+          rec.lastCompleted.hit2618T = m.out.m2618 || 0;
+          rec.lastCompleted.ext085 = ext.ext085;
+          rec.lastCompleted.ext1 = ext.ext1;
+          rec.lastCompleted.ext1272 = ext.ext1272;
+          rec.lastCompleted.ext1414 = ext.ext1414;
+          rec.lastCompleted.ext1886 = ext.ext1886;
+          rec.lastCompleted.ext2618 = ext.ext2618;
+          rec.lastCompleted.tracking = true;
+          rec.lastCompleted.stoppedAt = 0;
+          dirty = true;
+        }
       }
       if (!rec.current || rec.current.key !== wKey || rec.current.status !== 'completed_1414') {
         rec.current = { key: wKey, side: ext.side, pattern: ext.pattern, C: ext.C.price, ext1414: ext.ext1414, status: 'completed_1414' };
@@ -7466,7 +7569,14 @@
             ${r.trend ? `<span class="fx-tr-pill ${r.trend.cls}">${r.trend.label}</span>` : ''}
             ${r.status === 'expired' ? `<button type="button" class="fx-inspect-btn ${(state.fxInspectWave && state.fxInspectWave.sym === state.sym && state.fxInspectWave.tf === r.tf && (Number(state.fxInspectWave.maxBars) || 0) === (Number(r.maxBars) || 0)) ? 'active' : ''}" data-fx-inspect="${r.tf}|${r.maxBars || 0}|${r.label}">${(state.fxInspectWave && state.fxInspectWave.sym === state.sym && state.fxInspectWave.tf === r.tf && (Number(state.fxInspectWave.maxBars) || 0) === (Number(r.maxBars) || 0)) ? '✕ Ẩn sóng cũ' : '👁 Soi sóng cũ'}</button>` : ''}
           </div>` : ''}
-          ${lc ? `<div style="font-size:10px;color:#0f766e;margin-top:4px">✔ Vừa hoàn thành 1.414: <b>${lc.pattern}</b> (${lc.side === 'long' ? 'BUY' : 'SELL'} · ${fmtP(lc.ext1414)}${lc.hit1414T ? ' · ' + _fxFmtT(lc.hit1414T) : ''})</div>` : ''}
+          ${lc ? (() => {
+            const ht = lc.hitTimes || {};
+            const topLbl = ht.m2618 ? '2.618' : (ht.m1886 ? '1.886' : '1.414');
+            const topPx = ht.m2618 ? lc.ext2618 : (ht.m1886 ? lc.ext1886 : lc.ext1414);
+            const topT = ht.m2618 || ht.m1886 || ht.m1414 || lc.hit1414T || 0;
+            const stTxt = lc.tracking === false ? ' · đã chuyển sóng mới' : '';
+            return `<div style="font-size:10px;color:#0f766e;margin-top:4px">✔ Vừa hoàn thành ${topLbl}: <b>${lc.pattern}</b> (${lc.side === 'long' ? 'BUY' : 'SELL'} · ${fmtP(topPx)}${topT ? ' · ' + _fxFmtT(topT) : ''}${stTxt})</div>`;
+          })() : ''}
           ${cur && cur.status === 'active' ? `<div style="font-size:10px;color:var(--text-2);margin-top:2px">● Sóng hiện tại: <b>${cur.pattern}</b> (C: ${fmtP(cur.C)} → 1.414: ${fmtP(cur.ext1414)})</div>` : ''}
         </div>
       `;
@@ -7632,6 +7742,75 @@
         </div>`;
       })()}
       ${(() => {
+        const doneList = rows.map(r => {
+          const lc = r.waveRec?.lastCompleted;
+          if (!lc || !Number.isFinite(Number(lc.ext1414))) return null;
+          return { r, lc };
+        }).filter(Boolean);
+        if (!doneList.length) return '';
+        const _cellDone = (px, ts, isTracking, mode) => {
+          if (!Number.isFinite(Number(px))) return '<td>—</td>';
+          const pxCol = mode === '1414' ? 'color:#0284c7;font-weight:800' : (mode === '2618' ? 'color:#7c3aed;font-weight:700' : '');
+          let tHtml = '';
+          if (ts > 0) {
+            const cls = mode === '2618' ? 'fx-done-t is-2618' : (mode === '1414' ? 'fx-done-t is-1414' : 'fx-done-t');
+            tHtml = `<span class="${cls}">${_fxFmtT(ts)}</span>`;
+          } else if (isTracking) {
+            tHtml = '<span class="fx-done-t is-wait">Đang chờ</span>';
+          } else {
+            tHtml = '<span class="fx-done-t is-stop">Dừng</span>';
+          }
+          return `<td class="mono fx-c-tp" style="${pxCol}">${fmtP(px)}${tHtml}</td>`;
+        };
+        const doneRows = doneList.map(({ r, lc }) => {
+          const ht = lc.hitTimes || {};
+          const t085 = ht.m085 || 0;
+          const t1 = ht.m1 || 0;
+          const t1272 = ht.m1272 || 0;
+          const t1414 = ht.m1414 || lc.hit1414T || 0;
+          const t1886 = ht.m1886 || lc.hit1886T || 0;
+          const t2618 = ht.m2618 || lc.hit2618T || 0;
+          const isTrk = lc.tracking !== false;
+          const dTxt = lc.side === 'long'
+            ? '<span style="color:#047857;font-weight:800">▲</span>'
+            : '<span style="color:#b91c1c;font-weight:800">▼</span>';
+          const stPill = t2618 > 0
+            ? '<span class="fx-st-mini valid">ĐẠT 2.618</span>'
+            : (t1886 > 0
+              ? '<span class="fx-st-mini done">ĐẠT 1.886</span>'
+              : '<span class="fx-st-mini done">ĐẠT 1.414</span>');
+          const stNote = isTrk
+            ? '<span class="fx-done-state-note live">Đang theo dõi</span>'
+            : `<span class="fx-done-state-note stopped">Đã chuyển sóng mới${lc.stoppedAt ? ' · ' + _fxFmtT(lc.stoppedAt) : ''}</span>`;
+          return `<tr class="fx-sw-row" data-sw-tf="${r.tf}" title="Sóng vừa hoàn thành ${r.label}: ${lc.pattern || ''}">
+            <td><b>${r.label}</b><span class="fx-done-pat">${lc.pattern || ''}</span></td>
+            <td>${dTxt}</td>
+            <td>${stPill}${stNote}</td>
+            <td class="mono">${Number.isFinite(Number(lc.C)) ? fmtP(lc.C) : '—'}${lc.tC ? `<span class="fx-done-t is-stop">${_fxFmtT(lc.tC)}</span>` : ''}</td>
+            ${_cellDone(lc.ext085, t085, isTrk, '')}
+            ${_cellDone(lc.ext1, t1, isTrk, '')}
+            ${_cellDone(lc.ext1272, t1272, isTrk, '')}
+            ${_cellDone(lc.ext1414, t1414, isTrk, '1414')}
+            ${_cellDone(lc.ext1886, t1886, isTrk, '')}
+            ${_cellDone(lc.ext2618, t2618, isTrk, '2618')}
+          </tr>`;
+        }).join('');
+        return `<div class="fx-done-wrap">
+          <div class="fx-done-hd">
+            <span>✅ Sóng vừa hoàn thành &amp; Mốc thời gian (tới 2.618)</span>
+            <span class="fx-done-sub">Tự dừng theo dõi khi tạo sóng mới</span>
+          </div>
+          <div class="fx-tbl-wrap">
+            <table class="fx-tbl">
+              <thead>
+                <tr><th>Khung</th><th>Hướng</th><th>Trạng thái</th><th>C</th><th>0.85</th><th>1</th><th>1.272</th><th style="color:#0284c7">1.414★</th><th>1.886</th><th style="color:#7c3aed">2.618</th></tr>
+              </thead>
+              <tbody>${doneRows}</tbody>
+            </table>
+          </div>
+        </div>`;
+      })()}
+      ${(() => {
         const coreLabels = ['M15', 'H1', 'H4', 'D1'];
         const dec = (symMeta().dec != null) ? symMeta().dec : 2;
         const items = coreLabels.map(lbl => {
@@ -7749,6 +7928,13 @@
         if (typeof toast === 'function') {
           toast(alreadySolo ? `Đã tắt lớp Fib Ext ${btn.dataset.fxTf.toUpperCase()}` : `Chỉ hiện Swing Fib Ext ${btn.dataset.fxTf.toUpperCase()} trên Canvas`);
         }
+      });
+    });
+
+    host.querySelectorAll('.fx-done-wrap [data-sw-tf]').forEach(tr => {
+      tr.addEventListener('click', () => {
+        const tfTarget = tr.dataset.swTf;
+        if (tfTarget && typeof switchTf === 'function') switchTf(tfTarget);
       });
     });
 
@@ -11223,7 +11409,7 @@
     const { pivs, closed, winStartIdx, pivotLen: usedPLen } = _getLockedSwingPivotsPdf(h1Arr, { maxBars, pivotLen: pLen });
     if (pivs.length < 3) return null;
 
-    const buildWave = (A, B, C, allowBroken = false) => {
+    const buildWave = (A, B, C, allowBroken = false, endScanIdx = closed.length) => {
       let side = null, leg = 0;
       if (A.kind === 'L' && B.kind === 'H' && C.kind === 'L') {
         leg = B.price - A.price;
@@ -11287,18 +11473,37 @@
       const ext2618 = isLong ? (C.price + leg * 2.618) : (C.price - leg * 2.618);
       const sl = A.price;
 
-      // Quét theo trình tự thời gian TỪ SAU C: ưu tiên sự kiện xảy ra trước (ĐẠT 1.414 hoặc PHÁ CỰC A)
+      // Quét theo trình tự thời gian TỪ SAU C: lưu thời gian chạm đủ các mốc 0.85 → 2.618, dừng khi tạo sóng mới (endScanIdx)
       const startK = Math.max(C.confirmIdx ?? (C.idx + usedPLen), C.idx + 1);
-      let hit1414Idx = -1;
+      const scanLimit = Math.max(startK, Math.min(closed.length, Number.isFinite(endScanIdx) ? endScanIdx : closed.length));
+      let hit085Idx = -1, hit1Idx = -1, hit1272Idx = -1, hit1414Idx = -1, hit1886Idx = -1, hit2618Idx = -1;
       let invalidatedAIdx = -1;
-      for (let k = startK; k < closed.length; k++) {
+      for (let k = startK; k < scanLimit; k++) {
         const bar = closed[k];
-        const hitTp = isLong ? Number(bar.h) >= ext1414 : Number(bar.l) <= ext1414;
-        const brkA  = isLong ? Number(bar.c) < aBody    : Number(bar.c) > aBody;
-        if (hitTp) { hit1414Idx = k; break; }
-        if (brkA)  { invalidatedAIdx = k; break; }
+        const hi = Number(bar.h), lo = Number(bar.l), cl = Number(bar.c);
+        if (hit085Idx === -1  && (isLong ? hi >= ext085  : lo <= ext085))  hit085Idx  = k;
+        if (hit1Idx === -1    && (isLong ? hi >= ext1    : lo <= ext1))    hit1Idx    = k;
+        if (hit1272Idx === -1 && (isLong ? hi >= ext1272 : lo <= ext1272)) hit1272Idx = k;
+        if (hit1414Idx === -1 && (isLong ? hi >= ext1414 : lo <= ext1414)) hit1414Idx = k;
+        if (hit1886Idx === -1 && (isLong ? hi >= ext1886 : lo <= ext1886)) hit1886Idx = k;
+        if (hit2618Idx === -1 && (isLong ? hi >= ext2618 : lo <= ext2618)) hit2618Idx = k;
+        if (hit1414Idx === -1) {
+          const brkA = isLong ? cl < aBody : cl > aBody;
+          if (brkA) { invalidatedAIdx = k; break; }
+        }
+        if (hit2618Idx !== -1) break;
       }
       if (invalidatedAIdx !== -1 && !allowBroken) return null;
+
+      const _tAt = (idx) => (idx !== -1 && closed[idx] ? (closed[idx].t || 0) : 0);
+      const hitTimes = {
+        m085:  _tAt(hit085Idx),
+        m1:    _tAt(hit1Idx),
+        m1272: _tAt(hit1272Idx),
+        m1414: _tAt(hit1414Idx),
+        m1886: _tAt(hit1886Idx),
+        m2618: _tAt(hit2618Idx)
+      };
 
       const brokenWave = invalidatedAIdx !== -1 && hit1414Idx === -1;
       const pat = `${A.tag}→${B.tag}→${C.tag}`;
@@ -11316,7 +11521,12 @@
         confirmT: closed[Math.min(closed.length - 1, startK)]?.t || C.lockT || C.t || 0,
         completed1414: hit1414Idx !== -1,
         hit1414Idx,
-        hit1414T: hit1414Idx !== -1 ? (closed[hit1414Idx].t || 0) : 0,
+        hit1414T: hitTimes.m1414,
+        completed1886: hit1886Idx !== -1,
+        hit1886T: hitTimes.m1886,
+        completed2618: hit2618Idx !== -1,
+        hit2618T: hitTimes.m2618,
+        hitTimes,
         invalidatedAIdx,
         invalidatedAT: invalidatedAIdx !== -1 ? (closed[invalidatedAIdx].t || 0) : 0,
         brokenType: brokenWave ? 'broken_wick_close' : '',
@@ -11329,31 +11539,58 @@
       };
     };
 
-    // Lưu lịch sử sóng gần nhất đã chạm 1.414 (chỉ để tham khảo)
-    const validWaves = [];
-    for (let i = 2; i < pivs.length; i++) {
-      const w = buildWave(pivs[i - 2], pivs[i - 1], pivs[i], false);
-      if (w) validWaves.push(w);
-    }
-    let lastCompleted1414 = null;
-    for (let i = validWaves.length - 1; i >= 0; i--) {
-      if (validWaves[i].completed1414) { lastCompleted1414 = validWaves[i]; break; }
-    }
-
     // Tìm bộ 3 pivot MỚI NHẤT đạt ngưỡng hồi tối thiểu (bỏ qua nhịp nhiễu quá nông < minRetrace)
     let latest = null;
+    let latestPivIdx = -1;
     for (let i = pivs.length - 1; i >= 2; i--) {
-      const w = buildWave(pivs[i - 2], pivs[i - 1], pivs[i], true);
-      if (w) { latest = w; break; }
+      const w = buildWave(pivs[i - 2], pivs[i - 1], pivs[i], true, closed.length);
+      if (w) { latest = w; latestPivIdx = i; break; }
     }
     if (!latest) return null;
+
+    // Lưu lịch sử sóng gần nhất đã chạm 1.414 — theo dõi mốc 0.85 → 2.618 nhưng DỪNG NGAY khi tạo sóng mới
+    let lastCompleted1414 = null;
+    let lastCompletedMeta = null;
+    for (let i = latestPivIdx; i >= 2; i--) {
+      // Nếu là sóng mới hơn bị hủy/chuyển thì sóng cũ chỉ được quét tới lúc sóng kế tiếp được xác nhận
+      let endScanIdx = closed.length;
+      let stoppedAt = 0;
+      let isCurrentWave = (i === latestPivIdx);
+      if (!isCurrentWave) {
+        for (let j = i + 1; j <= latestPivIdx; j++) {
+          const nw = buildWave(pivs[j - 2], pivs[j - 1], pivs[j], true, closed.length);
+          if (nw) {
+            endScanIdx = Math.max(0, Number.isFinite(nw.confirmIdx) ? nw.confirmIdx : closed.length);
+            stoppedAt = nw.confirmT || closed[Math.min(closed.length - 1, endScanIdx)]?.t || 0;
+            break;
+          }
+        }
+      }
+      const w = isCurrentWave ? latest : buildWave(pivs[i - 2], pivs[i - 1], pivs[i], false, endScanIdx);
+      if (w && w.completed1414) {
+        lastCompleted1414 = w;
+        lastCompletedMeta = { tracking: isCurrentWave, stoppedAt };
+        break;
+      }
+    }
 
     latest.lastCompleted1414 = lastCompleted1414 ? {
       side: lastCompleted1414.side,
       pattern: lastCompleted1414.pattern,
       A: lastCompleted1414.A.price, B: lastCompleted1414.B.price, C: lastCompleted1414.C.price,
+      tA: lastCompleted1414.A.t || 0, tB: lastCompleted1414.B.t || 0, tC: lastCompleted1414.C.t || 0,
+      ext085: lastCompleted1414.ext085,
+      ext1: lastCompleted1414.ext1,
+      ext1272: lastCompleted1414.ext1272,
       ext1414: lastCompleted1414.ext1414,
-      hit1414T: lastCompleted1414.hit1414T,
+      ext1886: lastCompleted1414.ext1886,
+      ext2618: lastCompleted1414.ext2618,
+      hit1414T: lastCompleted1414.hit1414T || 0,
+      hit1886T: lastCompleted1414.hit1886T || 0,
+      hit2618T: lastCompleted1414.hit2618T || 0,
+      hitTimes: { ...(lastCompleted1414.hitTimes || {}) },
+      tracking: !!lastCompletedMeta?.tracking,
+      stoppedAt: lastCompletedMeta?.stoppedAt || 0,
       key: `${lastCompleted1414.side}|${lastCompleted1414.A.t}|${lastCompleted1414.B.t}|${lastCompleted1414.C.t}`
     } : null;
     return latest;
