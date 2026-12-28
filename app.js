@@ -1513,7 +1513,8 @@
           fetchKlines(_symLoad, '4h', 360),
           fetchKlines(_symLoad, '30m', 400),
           fetchKlines(_symLoad, '1d', 250),
-          fetchKlines(_symLoad, '1w', 60)
+          fetchKlines(_symLoad, '1w', 60),
+          fetchKlines(_symLoad, '1M', 36)
         ]);
         if (_symLoad === state.sym) refreshUI();
       }, 150);
@@ -6649,7 +6650,7 @@
     try { renderPaperAllSummary(); } catch (e) { console.error('renderPaperAllSummary error:', e); }
     try { renderPaper(); } catch (e) { console.error('renderPaper error:', e); }
     try { renderAutoBots(); } catch (e) { console.error('renderAutoBots error:', e); }
-    try { renderAeKeyLevelsCard(); renderStructuralPivotCard(); } catch (e) { console.error('renderAe/Struct error:', e); }
+    try { renderAeKeyLevelsCard(); renderStructuralPivotCard(); renderHtfFibRetraceCard(); } catch (e) { console.error('renderAe/Struct error:', e); }
     try { renderSignalHistoryCard(); } catch (e) { console.error('renderSignalHistoryCard error:', e); }
     try { saveDraws(); } catch (e) {}
     if ($('#indCount')) $('#indCount').textContent = `(${Object.values(state.indicators).filter(Boolean).length})`;
@@ -13930,31 +13931,211 @@
   }
 
 
-  // V5.0: Structural Pivot Ladder — 3 vùng xoay trên (R1–R3), Vùng cân bằng (EQ), 3 vùng xoay dưới (S1–S3)
-  function getStructuralPivotLadder(sym) {
+  // ==================== V14.5: HTF STRUCTURAL PIVOT & FIBONACCI RETRACEMENT (D1 · W1 · MN) ====================
+  const _htfUiState = {
+    pivotTf: '1d',         // '4h' | '1d' | '1w' | '1M' | 'compare'
+    fibTf: '1d',           // '1d' | '1w' | '1M' | 'compare'
+    fibFlip: false,        // Đảo chiều swing thủ công nếu cần
+    showFibo: true,
+    showPivot: true,
+    showZones: true,
+    chartOpen: true,
+    loading: false,
+    hoverIdx: -1
+  };
+
+  const _HTF_META = {
+    '4h': { id: '4h', label: 'H4', full: '4 Giờ (H4)', lookback: 48, prevMin: 2 },
+    '1d': { id: '1d', label: 'Ngày (D1)', full: 'Khung Ngày (D1)', lookback: 60, prevMin: 2 },
+    '1w': { id: '1w', label: 'Tuần (W1)', full: 'Khung Tuần (W1)', lookback: 40, prevMin: 2 },
+    '1M': { id: '1M', label: 'Tháng (MN)', full: 'Khung Tháng (MN)', lookback: 24, prevMin: 2 }
+  };
+
+  function _aggregateBarsByBucket(bars, bucketFn) {
+    if (!Array.isArray(bars) || !bars.length) return [];
+    const map = new Map();
+    for (const b of bars) {
+      if (!b || !Number.isFinite(b.t)) continue;
+      const k = bucketFn(b.t);
+      const ex = map.get(k);
+      if (!ex) {
+        map.set(k, { t: b.t, o: b.o, h: b.h, l: b.l, c: b.c, v: b.v || 0 });
+      } else {
+        if (b.h > ex.h) ex.h = b.h;
+        if (b.l < ex.l) ex.l = b.l;
+        ex.c = b.c;
+        ex.v += (b.v || 0);
+      }
+    }
+    return [...map.values()].sort((a, b) => a.t - b.t);
+  }
+
+  function _dayBucketUtc(ms) {
+    const d = new Date(ms);
+    return `${d.getUTCFullYear()}-${d.getUTCMonth() + 1}-${d.getUTCDate()}`;
+  }
+
+  function _weekBucketUtc(ms) {
+    const d = new Date(ms);
+    const day = d.getUTCDay() || 7;
+    const monday = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() - day + 1));
+    return `${monday.getUTCFullYear()}-${monday.getUTCMonth() + 1}-${monday.getUTCDate()}`;
+  }
+
+  function _monthBucketUtc(ms) {
+    const d = new Date(ms);
+    return `${d.getUTCFullYear()}-${d.getUTCMonth() + 1}`;
+  }
+
+  // Trả về chuỗi nến HTF ưu tiên dữ liệu gốc, fallback tổng hợp từ khung nhỏ hơn nếu chưa tải
+  function getHtfBars(sym, tf) {
+    const raw = state.candles[keyOf(sym, tf)] || [];
+    if (raw.length >= 2) return { bars: raw, source: 'live', sourceLabel: `Live ${tf === '1M' ? 'MN' : tf.toUpperCase()}` };
+
+    const d1 = state.candles[keyOf(sym, '1d')] || [];
+    const h4 = state.candles[keyOf(sym, '4h')] || [];
+    const h1 = state.candles[keyOf(sym, '1h')] || [];
+
+    if (tf === '1M') {
+      if (d1.length >= 10) {
+        const agg = _aggregateBarsByBucket(d1, _monthBucketUtc);
+        if (agg.length >= 2) return { bars: agg, source: 'synth', sourceLabel: 'Tổng hợp từ D1' };
+      }
+      if (h4.length >= 20) {
+        const agg = _aggregateBarsByBucket(h4, _monthBucketUtc);
+        if (agg.length >= 2) return { bars: agg, source: 'synth', sourceLabel: 'Tổng hợp từ H4' };
+      }
+    }
+    if (tf === '1w') {
+      if (d1.length >= 5) {
+        const agg = _aggregateBarsByBucket(d1, _weekBucketUtc);
+        if (agg.length >= 2) return { bars: agg, source: 'synth', sourceLabel: 'Tổng hợp từ D1' };
+      }
+      if (h4.length >= 12) {
+        const agg = _aggregateBarsByBucket(h4, _weekBucketUtc);
+        if (agg.length >= 2) return { bars: agg, source: 'synth', sourceLabel: 'Tổng hợp từ H4' };
+      }
+    }
+    if (tf === '1d') {
+      if (h4.length >= 6) {
+        const agg = _aggregateBarsByBucket(h4, _dayBucketUtc);
+        if (agg.length >= 2) return { bars: agg, source: 'synth', sourceLabel: 'Tổng hợp từ H4' };
+      }
+      if (h1.length >= 24) {
+        const agg = _aggregateBarsByBucket(h1, _dayBucketUtc);
+        if (agg.length >= 2) return { bars: agg, source: 'synth', sourceLabel: 'Tổng hợp từ H1' };
+      }
+    }
+    if (tf === '4h') {
+      if (h1.length >= 8) {
+        const agg = _aggregateBarsByBucket(h1, ms => Math.floor(ms / 14400000));
+        if (agg.length >= 2) return { bars: agg, source: 'synth', sourceLabel: 'Tổng hợp từ H1' };
+      }
+    }
+    return { bars: [], source: 'none', sourceLabel: 'Chưa có dữ liệu' };
+  }
+
+  function _getLiveCurPrice(sym) {
+    return state.ticker[sym]?.price
+      || ((state.candles[keyOf(sym, '15m')] || []).slice(-1)[0]?.c)
+      || ((state.candles[keyOf(sym, '1h')] || []).slice(-1)[0]?.c)
+      || ((state.candles[keyOf(sym, '4h')] || []).slice(-1)[0]?.c)
+      || 0;
+  }
+
+  function _fmtDateShortUtc7(ms) {
+    if (!Number.isFinite(ms)) return '—';
+    const d = new Date(ms + 7 * 3600 * 1000);
+    const dd = String(d.getUTCDate()).padStart(2, '0');
+    const mm = String(d.getUTCMonth() + 1).padStart(2, '0');
+    const yy = String(d.getUTCFullYear()).slice(-2);
+    return `${dd}/${mm}/${yy}`;
+  }
+
+  // Tính Classic Floor Structural Pivot từ nến HTF đã đóng gần nhất
+  function computeHtfStructuralPivot(sym, tf = '1d') {
     const isXau = sym === 'PAXGUSDT';
-    const cur = state.ticker[sym]?.price || ((state.candles[keyOf(sym, '15m')] || []).slice(-1)[0]?.c) || 0;
+    const { bars, source, sourceLabel } = getHtfBars(sym, tf);
+    const cur = _getLiveCurPrice(sym);
+    if (!bars.length || !cur) return null;
+
+    const prev = bars.length >= 2 ? bars[bars.length - 2] : bars[bars.length - 1];
+    const currBar = bars[bars.length - 1];
+    const H = prev.h, L = prev.l, C = prev.c;
+    const rng = Math.max(isXau ? 1e-3 : 1e-6, H - L);
+    const P = (H + L + C) / 3;
+    const R1 = 2 * P - L;
+    const S1 = 2 * P - H;
+    const R2 = P + rng;
+    const S2 = P - rng;
+    const R3 = H + 2 * (P - L);
+    const S3 = L - 2 * (H - P);
+
+    const tol = isXau
+      ? (tf === '1M' ? 5.0 : (tf === '1w' ? 3.5 : 2.5))
+      : Math.max(15, cur * (tf === '1M' ? 0.004 : (tf === '1w' ? 0.003 : 0.0022)));
+
+    const mk = (id, label, price, kind, note) => {
+      const diff = cur - price;
+      const pct = price ? (diff / price) * 100 : 0;
+      const isTouch = Math.abs(diff) <= tol;
+      const status = isTouch ? 'ĐANG CHẠM' : (diff > 0 ? 'GIỮ TRÊN' : 'GÃY DƯỚI');
+      const stCls = isTouch ? 'sp-st-eq' : (diff > 0 ? 'sp-st-up' : 'sp-st-dn');
+      return { id, label, price, kind, note, diff, pct, isTouch, status, stCls };
+    };
+
+    const ladder = [
+      mk('R3', 'Kháng cự cực đại R3', R3, 'res', 'Chốt lời / đảo chiều sâu'),
+      mk('R2', 'Kháng cự mạnh R2', R2, 'res', 'Canh phản ứng bán R2'),
+      mk('R1', 'Kháng cự gần R1', R1, 'res', 'Vùng cản đầu tiên'),
+      mk('EQ', 'Pivot Cân Bằng (P)', P, 'eq', 'Ranh giới Tăng / Giảm'),
+      mk('S1', 'Hỗ trợ gần S1', S1, 'sup', 'Vùng đỡ đầu tiên'),
+      mk('S2', 'Hỗ trợ mạnh S2', S2, 'sup', 'Canh phản ứng mua S2'),
+      mk('S3', 'Hỗ trợ cực đại S3', S3, 'sup', 'Hỗ trợ quá bán sâu')
+    ];
+
+    let zoneText = 'Giằng co tại P';
+    if (cur >= R3) zoneText = 'Trên R3 (Quá mua cực đại)';
+    else if (cur >= R2) zoneText = 'R2 – R3 (Quá mua)';
+    else if (cur >= R1) zoneText = 'R1 – R2 (Tăng mạnh)';
+    else if (cur >= P) zoneText = 'P – R1 (Phe Mua chiếm ưu thế)';
+    else if (cur >= S1) zoneText = 'S1 – P (Phe Bán chiếm ưu thế)';
+    else if (cur >= S2) zoneText = 'S2 – S1 (Giảm mạnh)';
+    else if (cur >= S3) zoneText = 'S3 – S2 (Quá bán)';
+    else zoneText = 'Dưới S3 (Quá bán cực đại)';
+
+    const span = Math.max(1e-6, R3 - S3);
+    const gaugePct = Math.max(0, Math.min(100, ((cur - S3) / span) * 100));
+    const bias = Math.abs(cur - P) <= tol ? 'neutral' : (cur > P ? 'bull' : 'bear');
+
+    return {
+      tf, meta: _HTF_META[tf] || _HTF_META['1d'],
+      source, sourceLabel, bars, prev, currBar, cur,
+      P, R1, R2, R3, S1, S2, S3, rng, tol,
+      diffP: cur - P, gaugePct, zoneText, bias, ladder
+    };
+  }
+
+  // V5.0/V14.5: Giữ tương thích ngược cho AI Analyzer, Telegram & overlay biểu đồ chính (không còn hardcode eq=3660)
+  function getStructuralPivotLadder(sym) {
+    const pv = computeHtfStructuralPivot(sym, _htfUiState.pivotTf === 'compare' ? '1d' : _htfUiState.pivotTf);
+    if (pv && pv.ladder && pv.ladder.length) return pv.ladder;
+    const isXau = sym === 'PAXGUSDT';
+    const cur = _getLiveCurPrice(sym);
     const h4 = state.candles[keyOf(sym, '4h')] || state.candles[keyOf(sym, '1h')] || [];
-    let eq = 0, step = 0;
-    if (isXau) {
-      eq = 3660;
-      step = h4.length >= 20 ? Math.max(12, Math.min(45, (calcATR(h4, 14).slice(-1)[0] || 18) * 1.1)) : 20;
-    } else if (h4.length >= 20) {
+    if (!cur) return [];
+    let eq = cur, step = isXau ? 20 : cur * 0.012;
+    if (h4.length >= 12) {
       const win = h4.slice(-36);
       const hi = Math.max(...win.map(b => b.h));
       const lo = Math.min(...win.map(b => b.l));
       eq = (hi + lo) / 2;
-      step = Math.max(cur * 0.008, (hi - lo) / 6);
-    } else if (cur > 0) {
-      eq = cur;
-      step = cur * 0.012;
-    } else {
-      return [];
+      step = Math.max(isXau ? 10 : cur * 0.008, (hi - lo) / 6);
     }
     const tol = isXau ? 2.5 : Math.max(15, cur * 0.0022);
     const mk = (id, label, price, kind) => {
-      const diff = cur ? (cur - price) : 0;
-      const status = !cur ? '—' : (Math.abs(diff) <= tol ? 'ĐANG CHẠM' : (diff > 0 ? 'GIỮ TRÊN' : 'GÃY DƯỚI'));
+      const diff = cur - price;
+      const status = Math.abs(diff) <= tol ? 'ĐANG CHẠM' : (diff > 0 ? 'GIỮ TRÊN' : 'GÃY DƯỚI');
       const stCls = Math.abs(diff) <= tol ? 'sp-st-eq' : (diff > 0 ? 'sp-st-up' : 'sp-st-dn');
       return { id, label, price, kind, diff, status, stCls };
     };
@@ -13969,47 +14150,214 @@
     ];
   }
 
+  // Tính Fibonacci Retracement theo khung lớn (D1 / W1 / MN) + phát hiện phản ứng rút râu
+  function computeHtfFibRetracement(sym, tf = '1d', flip = false) {
+    const meta = _HTF_META[tf] || _HTF_META['1d'];
+    const { bars, source, sourceLabel } = getHtfBars(sym, tf);
+    const cur = _getLiveCurPrice(sym);
+    if (bars.length < 3 || !cur) return null;
+
+    const win = bars.slice(-meta.lookback);
+    let hiIdx = 0, loIdx = 0;
+    for (let i = 1; i < win.length; i++) {
+      if (win[i].h >= win[hiIdx].h) hiIdx = i;
+      if (win[i].l <= win[loIdx].l) loIdx = i;
+    }
+    const swingHigh = win[hiIdx];
+    const swingLow = win[loIdx];
+    const range = swingHigh.h - swingLow.l;
+    if (!(range > 0)) return null;
+
+    // Auto: Nếu đáy trước đỉnh -> sóng TĂNG (hồi giảm từ High về Low)
+    let isUp = loIdx < hiIdx;
+    if (flip) isUp = !isUp;
+
+    const ratios = [
+      { r: 0.000, lbl: '0.000', role: isUp ? 'Đỉnh Swing' : 'Đáy Swing', kind: 'edge' },
+      { r: 0.236, lbl: '0.236', role: 'Hồi nông', kind: 'norm' },
+      { r: 0.382, lbl: '0.382', role: 'Hồi kỹ thuật', kind: 'norm' },
+      { r: 0.500, lbl: '0.500', role: 'EQ Cân bằng', kind: 'eq' },
+      { r: 0.618, lbl: '0.618', role: 'Golden Ratio', kind: 'ote' },
+      { r: 0.705, lbl: '0.705', role: 'OTE (ICT)', kind: 'ote' },
+      { r: 0.786, lbl: '0.786', role: 'Hồi sâu', kind: 'ote' },
+      { r: 1.000, lbl: '1.000', role: isUp ? 'Gốc sóng (Đáy)' : 'Gốc sóng (Đỉnh)', kind: 'edge' }
+    ];
+
+    const isXau = sym === 'PAXGUSDT';
+    const tol = Math.max(range * 0.025, isXau ? 2.5 : cur * 0.0025);
+    const tailAfter = win.slice(Math.max(hiIdx, loIdx));
+
+    const levels = ratios.map(item => {
+      const price = isUp ? (swingHigh.h - range * item.r) : (swingLow.l + range * item.r);
+      const diff = cur - price;
+      const isTouch = Math.abs(diff) <= tol;
+      // Kiểm tra phản ứng nến đã từng chạm / rút râu tại mốc Fibo
+      let touchedCount = 0;
+      for (const b of tailAfter) {
+        if (b.l <= price + tol * 0.6 && b.h >= price - tol * 0.6) touchedCount++;
+      }
+      let tag = 'HỖ TRỢ', tagCls = 'sup';
+      if (isTouch) { tag = '● PHẢN ỨNG'; tagCls = 'touch'; }
+      else if (touchedCount >= 2 && item.r > 0 && item.r < 1) { tag = `TEST x${touchedCount}`; tagCls = 'tested'; }
+      else if (item.r === 0.5) { tag = 'EQ 50%'; tagCls = 'eq'; }
+      else if (diff < 0) { tag = 'KHÁNG CỰ'; tagCls = 'res'; }
+      return { ...item, price, diff, isTouch, touchedCount, tag, tagCls };
+    });
+
+    // % hồi hiện tại (0 = ở đỉnh/đáy mới, 100 = về gốc sóng)
+    const rawRetrPct = isUp ? ((swingHigh.h - cur) / range) * 100 : ((cur - swingLow.l) / range) * 100;
+    const retrPctClamped = Math.max(0, Math.min(100, rawRetrPct));
+    const inOte = rawRetrPct >= 61.8 && rawRetrPct <= 78.6;
+
+    // Xác định Premium / Discount (so với giá tuyệt đối trong biên High–Low)
+    const absPosPct = ((cur - swingLow.l) / range) * 100;
+    let zoneType = 'eq', zoneLabel = 'EQUILIBRIUM (~50%)', zoneAction = 'Quan sát chờ phá vỡ biên';
+    if (absPosPct < 45) {
+      zoneType = 'discount';
+      zoneLabel = 'DISCOUNT (Vùng Rẻ)';
+      zoneAction = isUp ? 'Thuận xu hướng TĂNG · Ưu tiên canh MUA' : 'Đang gần đáy sóng GIẢM · Tránh bán đuổi';
+    } else if (absPosPct > 55) {
+      zoneType = 'premium';
+      zoneLabel = 'PREMIUM (Vùng Đắt)';
+      zoneAction = !isUp ? 'Thuận xu hướng GIẢM · Ưu tiên canh BÁN' : 'Đang gần đỉnh sóng TĂNG · Tránh mua đuổi';
+    }
+
+    let nearest = levels[0];
+    for (const lv of levels) {
+      if (Math.abs(lv.diff) < Math.abs(nearest.diff)) nearest = lv;
+    }
+
+    return {
+      tf, meta, source, sourceLabel, win, hiIdx, loIdx,
+      swingHigh, swingLow, range, isUp, flip, cur,
+      levels, rawRetrPct, retrPctClamped, absPosPct, inOte,
+      zoneType, zoneLabel, zoneAction, nearest, tol
+    };
+  }
+
+  async function refreshHtfCandles(sym) {
+    if (_htfUiState.loading) return;
+    _htfUiState.loading = true;
+    renderStructuralPivotCard();
+    renderHtfFibRetraceCard();
+    try {
+      const targetSym = sym || state.sym || 'PAXGUSDT';
+      await fetchKlines(targetSym, '1d', 120);
+      await fetchKlines(targetSym, '1w', 60);
+      await fetchKlines(targetSym, '1M', 36);
+    } catch (e) {
+      console.warn('refreshHtfCandles warning:', e);
+    } finally {
+      _htfUiState.loading = false;
+      renderStructuralPivotCard();
+      renderHtfFibRetraceCard();
+      if (typeof drawChart === 'function') drawChart();
+    }
+  }
+
   function renderStructuralPivotCard() {
     const box = $('#structPivotBody');
     const badge = $('#spBadge');
     if (!box) return;
     const sym = state.sym || 'PAXGUSDT';
-    const zones = getKeyLevelsForSym(sym);
-    const piv = zones.find(z => z.type === 'pivot');
-    if (!piv) {
-      box.innerHTML = '<div style="font-size:10px;color:var(--text-3)">Đang tải dữ liệu H1/H4…</div>';
+    const curTf = _htfUiState.pivotTf || '1d';
+
+    const tabsHtml = `<div class="htf-tabs">
+      ${[
+        { id: '4h', lbl: 'H4' },
+        { id: '1d', lbl: 'Ngày' },
+        { id: '1w', lbl: 'Tuần' },
+        { id: '1M', lbl: 'Tháng' },
+        { id: 'compare', lbl: 'So sánh' }
+      ].map(t => `<button class="htf-tab ${curTf === t.id ? 'active' : ''}" data-sp-tf="${t.id}">${t.lbl}</button>`).join('')}
+      <button class="htf-refresh-btn" data-htf-refresh title="Tải trực tiếp nến D1 / W1 / MN">${_htfUiState.loading ? '⏳' : '🔄'} D1–MN</button>
+    </div>`;
+
+    if (curTf === 'compare') {
+      const list = ['1d', '1w', '1M'].map(tf => computeHtfStructuralPivot(sym, tf)).filter(Boolean);
+      if (!list.length) {
+        box.innerHTML = tabsHtml + '<div style="font-size:10px;color:var(--text-3)">Chưa đủ dữ liệu khung lớn. Bấm <b>🔄 D1–MN</b> để tải.</div>';
+        _bindHtfPivotEvents(sym);
+        return;
+      }
+      const bullCnt = list.filter(x => x.bias === 'bull').length;
+      const bearCnt = list.filter(x => x.bias === 'bear').length;
+      const summary = bullCnt === list.length ? `✅ ĐỒNG THUẬN TĂNG (${bullCnt}/${list.length} TRÊN PIVOT) → Ưu tiên canh Mua`
+        : (bearCnt === list.length ? `⚠️ ĐỒNG THUẬN GIẢM (${bearCnt}/${list.length} DƯỚI PIVOT) → Ưu tiên canh Bán`
+        : `⚖️ ĐA KHUNG PHÂN HÓA (${bullCnt} Tăng · ${bearCnt} Giảm) → Chờ xác nhận tại vùng P`);
+      if (badge) {
+        badge.className = `acc-pill ${bullCnt === list.length ? 'high' : (bearCnt === list.length ? 'low' : 'mid')}`;
+        badge.textContent = `${bullCnt}/${list.length} TRÊN P`;
+      }
+      box.innerHTML = tabsHtml + `<div class="sp-box">
+        <table class="htf-matrix">
+          <thead><tr><th>Khung</th><th>Pivot (P)</th><th>Vị trí</th><th>Vùng giá</th></tr></thead>
+          <tbody>
+            ${list.map(pv => `<tr>
+              <td>${pv.meta.label}<br><span class="htf-src-pill ${pv.source === 'live' ? 'live' : 'synth'}">${pv.sourceLabel}</span></td>
+              <td><b>${fmtP(pv.P, sym)}</b></td>
+              <td class="${pv.diffP >= 0 ? 'up' : 'down'}"><b>${pv.bias === 'neutral' ? 'CHẠM' : (pv.diffP > 0 ? 'TRÊN' : 'DƯỚI')}</b><br><small>${pv.diffP >= 0 ? '+' : ''}${fmtP(pv.diffP, sym)}</small></td>
+              <td style="font-size:8.8px">${pv.zoneText}</td>
+            </tr>`).join('')}
+          </tbody>
+        </table>
+        <div class="htf-confluence"><b>Tổng hợp HTF:</b> ${summary}</div>
+      </div>`;
+      _bindHtfPivotEvents(sym);
       return;
     }
-    const cur = state.ticker[sym]?.price || ((state.candles[keyOf(sym, '15m')] || []).slice(-1)[0]?.c) || 0;
-    const mid = (piv.lo + piv.hi) / 2;
-    const diff = cur ? (cur - mid) : 0;
-    const isXau = sym === 'PAXGUSDT';
-    const tol = isXau ? 2.5 : Math.max(10, cur * 0.0025);
-    const isTouch = Math.abs(diff) <= tol;
-    const st = evalReactionStrength(sym, piv);
-    const posTxt = isTouch ? 'ĐANG CHẠM' : (diff > 0 ? `TRÊN +${fmtP(diff, sym)}` : `DƯỚI ${fmtP(diff, sym)}`);
-    if (badge) {
-      badge.className = `acc-pill ${isTouch ? 'high' : (diff >= 0 ? 'high' : 'low')}`;
-      badge.textContent = isTouch ? `● Chạm Pivot · ${st.lvl}` : (diff >= 0 ? 'TRÊN PIVOT' : 'DƯỚI PIVOT');
+
+    const pv = computeHtfStructuralPivot(sym, curTf);
+    if (!pv) {
+      box.innerHTML = tabsHtml + `<div style="font-size:10px;color:var(--text-3)">Đang thiếu nến ${curTf.toUpperCase()}. Bấm <b>🔄 D1–MN</b> để tải dữ liệu khung lớn.</div>`;
+      _bindHtfPivotEvents(sym);
+      return;
     }
-    const lastUpd = fmtTimeUtc7(Date.now());
-    const ladder = getStructuralPivotLadder(sym);
-    box.innerHTML = `<div class="sp-box">
-      <div style="display:flex;justify-content:space-between;align-items:center">
-        <b>${piv.name}</b>
-        <b style="color:#38bdf8">${fmtP(piv.lo, sym)}–${fmtP(piv.hi, sym)}</b>
+
+    const isTouch = Math.abs(pv.diffP) <= pv.tol;
+    const posTxt = isTouch ? 'CHẠM PIVOT' : (pv.diffP > 0 ? `TRÊN +${fmtP(pv.diffP, sym)}` : `DƯỚI ${fmtP(pv.diffP, sym)}`);
+    if (badge) {
+      badge.className = `acc-pill ${isTouch ? 'mid' : (pv.diffP >= 0 ? 'high' : 'low')}`;
+      badge.textContent = `${pv.meta.label.split(' ')[0]} · ${isTouch ? 'CHẠM P' : (pv.diffP >= 0 ? 'TRÊN P' : 'DƯỚI P')}`;
+    }
+
+    const span = Math.max(1e-6, pv.R3 - pv.S3);
+    const pctOf = v => Math.max(0, Math.min(100, ((v - pv.S3) / span) * 100));
+
+    box.innerHTML = tabsHtml + `<div class="sp-box">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap">
+        <div><b>${pv.meta.full}</b> <span class="htf-src-pill ${pv.source === 'live' ? 'live' : 'synth'}">${pv.sourceLabel}</span></div>
+        <b style="color:#38bdf8">P: ${fmtP(pv.P, sym)}</b>
+      </div>
+      <div class="sp-gauge-wrap">
+        <div class="sp-gauge-head">
+          <span>S3 ${fmtP(pv.S3, sym)}</span>
+          <b style="color:var(--gold)">📍 ${fmtP(pv.cur, sym)}</b>
+          <span>R3 ${fmtP(pv.R3, sym)}</span>
+        </div>
+        <div class="sp-gauge-track">
+          ${[pv.S2, pv.S1, pv.P, pv.R1, pv.R2].map((val, idx) => `<span class="sp-gauge-tick ${idx === 2 ? 'eq' : ''}" style="left:${pctOf(val)}%"></span>`).join('')}
+          <span class="sp-gauge-pin" style="left:${pv.gaugePct}%" title="Giá hiện tại: ${fmtP(pv.cur, sym)}"></span>
+        </div>
+        <div class="sp-gauge-labels">
+          <span class="sp-gauge-lbl" style="left:${pctOf(pv.S2)}%">S2</span>
+          <span class="sp-gauge-lbl" style="left:${pctOf(pv.S1)}%">S1</span>
+          <span class="sp-gauge-lbl eq" style="left:${pctOf(pv.P)}%">P</span>
+          <span class="sp-gauge-lbl" style="left:${pctOf(pv.R1)}%">R1</span>
+          <span class="sp-gauge-lbl" style="left:${pctOf(pv.R2)}%">R2</span>
+        </div>
       </div>
       <div class="sp-grid">
-        <div class="sp-cell"><small>Vị trí giá</small><b class="${diff >= 0 ? 'up' : 'down'}">${posTxt}</b></div>
-        <div class="sp-cell"><small>Mức phản ứng</small><b style="color:${st.lvl === 'MẠNH' ? '#34d399' : (st.lvl === 'TRUNG BÌNH' ? 'var(--gold)' : 'var(--text-2)')}">${st.lvl}</b></div>
-        <div class="sp-cell"><small>Cập nhật</small><b>${lastUpd.slice(6, 11)}</b></div>
+        <div class="sp-cell"><small>Vị trí vs P</small><b class="${pv.diffP >= 0 ? 'up' : 'down'}">${posTxt}</b></div>
+        <div class="sp-cell"><small>Biên nến trước</small><b>${fmtP(pv.rng, sym)}</b></div>
+        <div class="sp-cell"><small>Nến gốc</small><b>${_fmtDateShortUtc7(pv.prev.t)}</b></div>
       </div>
-      <div class="sp-pred">${st.dir}</div>
+      <div class="sp-pred">Vùng hiện tại: <b>${pv.zoneText}</b></div>
       <table class="sp-lad">
-        <thead><tr><th>Vùng xoay</th><th>Giá</th><th>Trạng thái</th><th>Cách giá</th></tr></thead>
+        <thead><tr><th>Mốc</th><th>Giá</th><th>Trạng thái</th><th>Cách giá</th></tr></thead>
         <tbody>
-          ${ladder.map(lv => `<tr>
-            <td style="color:${lv.kind === 'eq' ? '#38bdf8' : (lv.kind === 'res' ? '#f87171' : '#34d399')}">${lv.label}</td>
+          ${pv.ladder.map(lv => `<tr style="${lv.isTouch ? 'background:rgba(212,165,55,.16);font-weight:700' : ''}">
+            <td style="color:${lv.kind === 'eq' ? '#38bdf8' : (lv.kind === 'res' ? '#f87171' : '#34d399')}"><b>${lv.id}</b> · <small style="color:var(--text-3)">${lv.kind === 'eq' ? 'Cân bằng' : (lv.kind === 'res' ? 'Kháng cự' : 'Hỗ trợ')}</small></td>
             <td><b>${fmtP(lv.price, sym)}</b></td>
             <td class="${lv.stCls}">${lv.status}</td>
             <td>${lv.diff >= 0 ? '+' : ''}${fmtP(lv.diff, sym)}</td>
@@ -14017,9 +14365,395 @@
         </tbody>
       </table>
     </div>`;
+    _bindHtfPivotEvents(sym);
   }
 
-  function renderAeKeyLevelsCard() {
+  function _bindHtfPivotEvents(sym) {
+    const box = $('#structPivotBody');
+    if (!box) return;
+    box.querySelectorAll('[data-sp-tf]').forEach(btn => {
+      btn.onclick = () => {
+        _htfUiState.pivotTf = btn.dataset.spTf;
+        renderStructuralPivotCard();
+        if (typeof drawChart === 'function') drawChart();
+      };
+    });
+    box.querySelectorAll('[data-htf-refresh]').forEach(btn => {
+      btn.onclick = () => refreshHtfCandles(sym);
+    });
+  }
+
+  // ==================== BẢNG FIBONACCI RETRACEMENT ĐA KHUNG & BIỂU ĐỒ SOI GIÁ ====================
+  function renderHtfFibRetraceCard() {
+    const box = $('#htfFibRetraceBody');
+    const badge = $('#htfFibBadge');
+    if (!box) return;
+    const sym = state.sym || 'PAXGUSDT';
+    const curTf = _htfUiState.fibTf || '1d';
+
+    const tabsHtml = `<div class="htf-tabs">
+      ${[
+        { id: '1d', lbl: 'Ngày (D1)' },
+        { id: '1w', lbl: 'Tuần (W1)' },
+        { id: '1M', lbl: 'Tháng (MN)' },
+        { id: 'compare', lbl: 'Tổng quan' }
+      ].map(t => `<button class="htf-tab ${curTf === t.id ? 'active' : ''}" data-hf-tf="${t.id}">${t.lbl}</button>`).join('')}
+      <button class="htf-refresh-btn" data-hf-flip title="Đảo chiều Swing High/Low">⇅ Đảo</button>
+    </div>`;
+
+    if (curTf === 'compare') {
+      const list = ['1d', '1w', '1M'].map(tf => computeHtfFibRetracement(sym, tf, _htfUiState.fibFlip)).filter(Boolean);
+      if (!list.length) {
+        box.innerHTML = tabsHtml + '<div style="font-size:10px;color:var(--text-3)">Chưa đủ dữ liệu khung lớn. Bấm <b>🔄 D1–MN</b> ở thẻ trên để tải.</div>';
+        _bindHtfFibEvents(sym, null, null);
+        return;
+      }
+      const discCnt = list.filter(x => x.zoneType === 'discount').length;
+      const premCnt = list.filter(x => x.zoneType === 'premium').length;
+      if (badge) {
+        badge.className = `acc-pill ${discCnt >= 2 ? 'high' : (premCnt >= 2 ? 'low' : 'mid')}`;
+        badge.textContent = discCnt >= 2 ? `${discCnt}/${list.length} DISCOUNT` : (premCnt >= 2 ? `${premCnt}/${list.length} PREMIUM` : 'TRUNG TÍNH');
+      }
+      box.innerHTML = tabsHtml + `<table class="htf-matrix">
+        <thead><tr><th>Khung</th><th>Sóng</th><th>% Hồi</th><th>Vùng</th><th>Mốc gần nhất</th></tr></thead>
+        <tbody>
+          ${list.map(f => `<tr>
+            <td>${f.meta.label}<br><span class="htf-src-pill ${f.source === 'live' ? 'live' : 'synth'}">${f.sourceLabel}</span></td>
+            <td class="${f.isUp ? 'up' : 'down'}"><b>${f.isUp ? '↗ TĂNG' : '↘ GIẢM'}</b></td>
+            <td><b>${f.rawRetrPct.toFixed(1)}%</b>${f.inOte ? '<br><span class="htf-tag touch">OTE</span>' : ''}</td>
+            <td style="font-size:8.6px;color:${f.zoneType === 'discount' ? 'var(--up-t)' : (f.zoneType === 'premium' ? 'var(--down-t)' : 'var(--blue)')}"><b>${f.zoneType === 'discount' ? 'DISCOUNT' : (f.zoneType === 'premium' ? 'PREMIUM' : 'EQ 50%')}</b></td>
+            <td><b>${f.nearest.lbl}</b><br><small>${fmtP(f.nearest.price, sym)}</small></td>
+          </tr>`).join('')}
+        </tbody>
+      </table>
+      <div class="htf-confluence">
+        <b>Đọc vị trí khung lớn:</b>
+        ${discCnt >= 2 ? `Giá đang nằm ở <b>DISCOUNT (vùng rẻ)</b> trên ${discCnt}/${list.length} khung lớn — ưu tiên tìm tín hiệu xác nhận MUA tại mốc 0.618–0.786.`
+          : (premCnt >= 2 ? `Giá đang nằm ở <b>PREMIUM (vùng đắt)</b> trên ${premCnt}/${list.length} khung lớn — thận trọng mua đuổi, ưu tiên canh phản ứng BÁN.`
+          : `Giá đang nằm quanh vùng <b>CÂN BẰNG / PHÂN HÓA</b> giữa các khung lớn — chờ quét thanh khoản hoặc phản ứng rõ tại Fib 0.5–0.618.`)}
+      </div>`;
+      _bindHtfFibEvents(sym, null, null);
+      return;
+    }
+
+    const fib = computeHtfFibRetracement(sym, curTf, _htfUiState.fibFlip);
+    const pv = computeHtfStructuralPivot(sym, curTf);
+    if (!fib) {
+      box.innerHTML = tabsHtml + `<div style="font-size:10px;color:var(--text-3)">Chưa đủ dữ liệu nến ${curTf.toUpperCase()} để tính Fibonacci Retracement. Bấm <b>🔄 D1–MN</b> ở thẻ trên để tải.</div>`;
+      _bindHtfFibEvents(sym, null, null);
+      return;
+    }
+
+    if (badge) {
+      badge.className = `acc-pill ${fib.inOte ? 'mid' : (fib.zoneType === 'discount' ? 'high' : (fib.zoneType === 'premium' ? 'low' : 'mid'))}`;
+      badge.textContent = fib.inOte ? `★ OTE ${fib.rawRetrPct.toFixed(1)}%` : `${fib.zoneType === 'discount' ? 'DISCOUNT' : (fib.zoneType === 'premium' ? 'PREMIUM' : 'EQ')} · ${fib.rawRetrPct.toFixed(0)}%`;
+    }
+
+    box.innerHTML = tabsHtml + `
+      <div class="htf-swing-row">
+        <span><b class="${fib.isUp ? 'up' : 'down'}">${fib.isUp ? '↗ Sóng TĂNG' : '↘ Sóng GIẢM'}</b> (${fib.meta.lookback} nến) <span class="htf-src-pill ${fib.source === 'live' ? 'live' : 'synth'}">${fib.sourceLabel}</span></span>
+        <span>H: <b>${fmtP(fib.swingHigh.h, sym)}</b> · L: <b>${fmtP(fib.swingLow.l, sym)}</b></span>
+      </div>
+      <div class="htf-zone-banner ${fib.zoneType} ${fib.inOte ? 'ote' : ''}">
+        <div>
+          <b>${fib.inOte ? '★ VÙNG VÀNG OTE (0.618–0.786) · ' : ''}${fib.zoneLabel}</b><br>
+          <small style="opacity:.9">${fib.zoneAction}</small>
+        </div>
+        <div style="text-align:right;white-space:nowrap">
+          <b>${fib.rawRetrPct.toFixed(1)}%</b><br>
+          <small>hồi về ${fib.nearest.lbl}</small>
+        </div>
+      </div>
+      <div class="htf-fib-bar-wrap">
+        <div class="htf-fib-track">
+          <span class="htf-fib-pin" style="left:${fib.retrPctClamped}%" title="Hồi ${fib.rawRetrPct.toFixed(1)}%"></span>
+        </div>
+        <div class="htf-fib-scale"><span>0%</span><span>38.2%</span><span>50% EQ</span><span>61.8–78.6% OTE</span><span>100%</span></div>
+      </div>
+      <table class="htf-fib-tbl">
+        <thead><tr><th>Mức Fib</th><th>Giá</th><th>Vai trò</th><th>Phản ứng</th><th>Cách giá</th></tr></thead>
+        <tbody>
+          ${fib.levels.map(lv => {
+            const rCls = lv.isTouch ? 'htf-row-touch' : (lv.kind === 'ote' ? 'htf-row-ote' : (lv.kind === 'eq' ? 'htf-row-eq' : ''));
+            return `<tr class="${rCls}">
+              <td><b>${lv.lbl}</b></td>
+              <td><b>${fmtP(lv.price, sym)}</b></td>
+              <td class="htf-left" style="font-size:8.6px;color:var(--text-2)">${lv.role}</td>
+              <td><span class="htf-tag ${lv.tagCls}">${lv.tag}</span></td>
+              <td style="color:${lv.diff >= 0 ? 'var(--up-t)' : 'var(--down-t)'}">${lv.diff >= 0 ? '+' : ''}${fmtP(lv.diff, sym)}</td>
+            </tr>`;
+          }).join('')}
+        </tbody>
+      </table>
+      <div class="htf-chart-controls">
+        <b>📊 Biểu đồ soi giá ${fib.meta.label}</b>
+        <div style="display:flex;gap:7px;align-items:center;flex-wrap:wrap">
+          <label class="htf-chk"><input type="checkbox" data-hf-opt="showFibo" ${_htfUiState.showFibo ? 'checked' : ''} />Fibo</label>
+          <label class="htf-chk"><input type="checkbox" data-hf-opt="showPivot" ${_htfUiState.showPivot ? 'checked' : ''} />Pivot</label>
+          <label class="htf-chk"><input type="checkbox" data-hf-opt="showZones" ${_htfUiState.showZones ? 'checked' : ''} />P/D</label>
+        </div>
+      </div>
+      <div class="htf-canvas-wrap" id="htfChartWrap">
+        <canvas id="htfConfluenceCanvas"></canvas>
+        <div class="htf-chart-tip" id="htfChartTip"></div>
+      </div>
+    `;
+    _bindHtfFibEvents(sym, fib, pv);
+    requestAnimationFrame(() => renderHtfConfluenceCanvas(sym, fib, pv));
+  }
+
+  function _bindHtfFibEvents(sym, fib, pv) {
+    const box = $('#htfFibRetraceBody');
+    if (!box) return;
+    box.querySelectorAll('[data-hf-tf]').forEach(btn => {
+      btn.onclick = () => {
+        _htfUiState.fibTf = btn.dataset.hfTf;
+        _htfUiState.hoverIdx = -1;
+        renderHtfFibRetraceCard();
+      };
+    });
+    const flipBtn = box.querySelector('[data-hf-flip]');
+    if (flipBtn) {
+      flipBtn.onclick = () => {
+        _htfUiState.fibFlip = !_htfUiState.fibFlip;
+        renderHtfFibRetraceCard();
+      };
+    }
+    box.querySelectorAll('[data-hf-opt]').forEach(chk => {
+      chk.onchange = () => {
+        _htfUiState[chk.dataset.hfOpt] = chk.checked;
+        renderHtfConfluenceCanvas(sym, fib, pv);
+      };
+    });
+    const cv = $('#htfConfluenceCanvas');
+    if (cv && fib) {
+      const handleMove = (clientX) => {
+        const rect = cv.getBoundingClientRect();
+        const x = clientX - rect.left;
+        const padL = 6, padR = 64;
+        const plotW = Math.max(20, rect.width - padL - padR);
+        const n = fib.win.length;
+        const idx = Math.max(0, Math.min(n - 1, Math.floor(((x - padL) / plotW) * n)));
+        if (idx !== _htfUiState.hoverIdx) {
+          _htfUiState.hoverIdx = idx;
+          renderHtfConfluenceCanvas(sym, fib, pv);
+        }
+      };
+      cv.onmousemove = e => handleMove(e.clientX);
+      cv.ontouchmove = e => { if (e.touches && e.touches[0]) handleMove(e.touches[0].clientX); };
+      cv.onmouseleave = () => { _htfUiState.hoverIdx = -1; renderHtfConfluenceCanvas(sym, fib, pv); };
+      cv.ontouchend = () => { _htfUiState.hoverIdx = -1; renderHtfConfluenceCanvas(sym, fib, pv); };
+    }
+  }
+
+  function renderHtfConfluenceCanvas(sym, fib, pv) {
+    const cv = $('#htfConfluenceCanvas');
+    const wrap = $('#htfChartWrap');
+    const tip = $('#htfChartTip');
+    if (!cv || !wrap || !fib || !fib.win.length) return;
+
+    const dpr = Math.max(1, Math.min(2, window.devicePixelRatio || 1));
+    const W = Math.max(220, wrap.clientWidth || 300);
+    const H = Math.max(160, wrap.clientHeight || 218);
+    cv.width = Math.round(W * dpr);
+    cv.height = Math.round(H * dpr);
+    const ctx = cv.getContext('2d');
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+    const isDark = document.documentElement.getAttribute('data-theme') === 'dark';
+    const colBg = isDark ? '#132128' : '#ffffff';
+    const colGrid = isDark ? 'rgba(233,227,211,0.06)' : 'rgba(19,35,42,0.06)';
+    const colText = isDark ? '#cbd5e1' : '#334155';
+    const colMuted = isDark ? '#7d8f94' : '#64767d';
+    const colUp = isDark ? '#2bb38a' : '#12936d';
+    const colDn = isDark ? '#e5533d' : '#d23f2a';
+    const colGold = isDark ? '#f0c75e' : '#b7861c';
+    const colCyan = '#38bdf8';
+
+    ctx.fillStyle = colBg;
+    ctx.fillRect(0, 0, W, H);
+
+    const padL = 6, padR = 64, padT = 10, padB = 18;
+    const plotW = W - padL - padR;
+    const plotH = H - padT - padB;
+
+    const bars = fib.win;
+    let minP = Infinity, maxP = -Infinity;
+    for (const b of bars) { if (b.l < minP) minP = b.l; if (b.h > maxP) maxP = b.h; }
+    if (_htfUiState.showPivot && pv) {
+      for (const lv of [pv.S1, pv.R1, pv.P]) {
+        if (lv < minP) minP = lv;
+        if (lv > maxP) maxP = lv;
+      }
+    }
+    if (fib.cur > 0) {
+      if (fib.cur < minP) minP = fib.cur;
+      if (fib.cur > maxP) maxP = fib.cur;
+    }
+    const padP = Math.max((maxP - minP) * 0.08, fib.cur * 0.002);
+    minP -= padP; maxP += padP;
+    const yOf = p => padT + ((maxP - p) / Math.max(1e-6, maxP - minP)) * plotH;
+    const stepX = plotW / Math.max(1, bars.length);
+    const xOf = i => padL + (i + 0.5) * stepX;
+
+    // 1. Vùng Premium / Discount & Golden Pocket OTE
+    if (_htfUiState.showZones) {
+      const yTop = yOf(fib.swingHigh.h);
+      const yBot = yOf(fib.swingLow.l);
+      const yEq = yOf((fib.swingHigh.h + fib.swingLow.l) / 2);
+      ctx.fillStyle = isDark ? 'rgba(229,83,61,0.09)' : 'rgba(210,63,42,0.07)';
+      ctx.fillRect(padL, yTop, plotW, Math.max(0, yEq - yTop));
+      ctx.fillStyle = isDark ? 'rgba(43,179,138,0.09)' : 'rgba(18,147,109,0.07)';
+      ctx.fillRect(padL, yEq, plotW, Math.max(0, yBot - yEq));
+
+      const lv618 = fib.levels.find(l => l.lbl === '0.618');
+      const lv786 = fib.levels.find(l => l.lbl === '0.786');
+      if (lv618 && lv786) {
+        const yA = yOf(lv618.price), yB = yOf(lv786.price);
+        ctx.fillStyle = isDark ? 'rgba(212,165,55,0.20)' : 'rgba(183,134,28,0.16)';
+        ctx.fillRect(padL, Math.min(yA, yB), plotW, Math.max(2, Math.abs(yB - yA)));
+      }
+      ctx.font = 'bold 8px sans-serif';
+      ctx.textAlign = 'left';
+      ctx.fillStyle = isDark ? 'rgba(244,117,96,0.75)' : 'rgba(168,44,26,0.7)';
+      ctx.fillText('PREMIUM', padL + 4, Math.max(padT + 9, yTop + 10));
+      ctx.fillStyle = isDark ? 'rgba(60,199,155,0.75)' : 'rgba(10,106,78,0.7)';
+      ctx.fillText('DISCOUNT', padL + 4, Math.min(padT + plotH - 4, yBot - 4));
+    }
+
+    // 2. Lưới ngang nhẹ
+    ctx.strokeStyle = colGrid;
+    ctx.lineWidth = 1;
+    for (let i = 0; i <= 4; i++) {
+      const yy = Math.round(padT + (plotH * i) / 4) + 0.5;
+      ctx.beginPath(); ctx.moveTo(padL, yy); ctx.lineTo(padL + plotW, yy); ctx.stroke();
+    }
+
+    // 3. Đường Fibonacci Retracement
+    if (_htfUiState.showFibo) {
+      for (const lv of fib.levels) {
+        const y = Math.round(yOf(lv.price)) + 0.5;
+        if (y < padT - 4 || y > padT + plotH + 4) continue;
+        ctx.strokeStyle = lv.kind === 'ote' ? colGold : (lv.kind === 'eq' ? colCyan : (isDark ? 'rgba(148,163,184,0.35)' : 'rgba(100,116,125,0.32)'));
+        ctx.lineWidth = (lv.lbl === '0.618' || lv.lbl === '0.500') ? 1.2 : 0.85;
+        ctx.setLineDash(lv.kind === 'edge' ? [] : [4, 3]);
+        ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(padL + plotW, y); ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.fillStyle = lv.kind === 'ote' ? colGold : (lv.kind === 'eq' ? colCyan : colMuted);
+        ctx.font = (lv.kind === 'ote' || lv.kind === 'eq') ? 'bold 8.2px sans-serif' : '7.8px sans-serif';
+        ctx.textAlign = 'left';
+        ctx.fillText(`${lv.lbl} ${fmtP(lv.price, sym)}`, padL + plotW + 3, y + 3);
+      }
+    }
+
+    // 4. Đường Structural Pivot (R2, R1, P, S1, S2 nếu nằm trong khung nhìn)
+    if (_htfUiState.showPivot && pv) {
+      const pLevels = [
+        { k: 'R2', v: pv.R2, c: 'rgba(229,83,61,0.55)' },
+        { k: 'R1', v: pv.R1, c: 'rgba(229,83,61,0.75)' },
+        { k: 'P',  v: pv.P,  c: colCyan },
+        { k: 'S1', v: pv.S1, c: 'rgba(43,179,138,0.75)' },
+        { k: 'S2', v: pv.S2, c: 'rgba(43,179,138,0.55)' }
+      ];
+      for (const pl of pLevels) {
+        const y = Math.round(yOf(pl.v)) + 0.5;
+        if (y < padT || y > padT + plotH) continue;
+        ctx.strokeStyle = pl.c;
+        ctx.lineWidth = pl.k === 'P' ? 1.5 : 1;
+        ctx.setLineDash([2, 3]);
+        ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(padL + plotW, y); ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.fillStyle = pl.c;
+        ctx.font = 'bold 7.6px sans-serif';
+        ctx.textAlign = 'left';
+        ctx.fillText(pl.k, padL + 4, y - 2);
+      }
+    }
+
+    // 5. Vẽ nến OHLC khung lớn
+    const bw = Math.max(1.8, Math.min(8, stepX * 0.66));
+    for (let i = 0; i < bars.length; i++) {
+      const b = bars[i];
+      const x = xOf(i);
+      const isBull = b.c >= b.o;
+      ctx.strokeStyle = isBull ? colUp : colDn;
+      ctx.fillStyle = isBull ? colUp : colDn;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(x, yOf(b.h));
+      ctx.lineTo(x, yOf(b.l));
+      ctx.stroke();
+      const yO = yOf(b.o), yC = yOf(b.c);
+      const top = Math.min(yO, yC);
+      const bh = Math.max(1.2, Math.abs(yC - yO));
+      ctx.fillRect(x - bw / 2, top, bw, bh);
+    }
+
+    // 6. Đường neo Swing High <-> Low
+    ctx.strokeStyle = colGold;
+    ctx.lineWidth = 1.6;
+    ctx.setLineDash([5, 3]);
+    ctx.beginPath();
+    ctx.moveTo(xOf(fib.loIdx), yOf(fib.swingLow.l));
+    ctx.lineTo(xOf(fib.hiIdx), yOf(fib.swingHigh.h));
+    ctx.stroke();
+    ctx.setLineDash([]);
+    // Chấm tròn đầu mút Swing
+    for (const pt of [
+      { x: xOf(fib.hiIdx), y: yOf(fib.swingHigh.h), c: colDn },
+      { x: xOf(fib.loIdx), y: yOf(fib.swingLow.l), c: colUp }
+    ]) {
+      ctx.fillStyle = pt.c;
+      ctx.beginPath(); ctx.arc(pt.x, pt.y, 3.2, 0, Math.PI * 2); ctx.fill();
+    }
+
+    // 7. Đường Giá hiện tại + Badge nổi bật
+    if (fib.cur > 0) {
+      const yCur = Math.round(yOf(fib.cur)) + 0.5;
+      ctx.strokeStyle = colGold;
+      ctx.lineWidth = 1.3;
+      ctx.beginPath(); ctx.moveTo(padL, yCur); ctx.lineTo(padL + plotW, yCur); ctx.stroke();
+      ctx.fillStyle = colGold;
+      ctx.fillRect(padL + plotW + 1, yCur - 7, padR - 2, 14);
+      ctx.fillStyle = '#fff';
+      ctx.font = 'bold 8.5px monospace';
+      ctx.textAlign = 'center';
+      ctx.fillText(fmtP(fib.cur, sym), padL + plotW + padR / 2, yCur + 3);
+    }
+
+    // 8. Trục thời gian dưới cùng
+    ctx.fillStyle = colMuted;
+    ctx.font = '7.8px monospace';
+    ctx.textAlign = 'center';
+    const marks = [0, Math.floor((bars.length - 1) / 2), bars.length - 1];
+    for (const mi of marks) {
+      if (bars[mi]) ctx.fillText(_fmtDateShortUtc7(bars[mi].t), Math.max(24, Math.min(padL + plotW - 24, xOf(mi))), H - 5);
+    }
+
+    // 9. Crosshair tương tác khi rê chuột / chạm màn hình
+    const hi = _htfUiState.hoverIdx;
+    if (hi >= 0 && hi < bars.length) {
+      const b = bars[hi];
+      const hx = xOf(hi);
+      const hy = yOf(b.c);
+      ctx.strokeStyle = isDark ? 'rgba(255,255,255,0.45)' : 'rgba(15,23,42,0.4)';
+      ctx.lineWidth = 1;
+      ctx.setLineDash([3, 3]);
+      ctx.beginPath(); ctx.moveTo(hx, padT); ctx.lineTo(hx, padT + plotH); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(padL, hy); ctx.lineTo(padL + plotW, hy); ctx.stroke();
+      ctx.setLineDash([]);
+      if (tip) {
+        const retrB = fib.isUp ? ((fib.swingHigh.h - b.c) / fib.range) * 100 : ((b.c - fib.swingLow.l) / fib.range) * 100;
+        const pTxt = pv ? ` | vs P: ${(b.c - pv.P >= 0 ? '+' : '')}${fmtP(b.c - pv.P, sym)}` : '';
+        tip.style.display = 'block';
+        tip.innerHTML = `${_fmtDateShortUtc7(b.t)} · O:${fmtP(b.o, sym)} H:${fmtP(b.h, sym)} L:${fmtP(b.l, sym)} C:<b>${fmtP(b.c, sym)}</b><br>Fib: <b>${retrB.toFixed(1)}%</b>${pTxt}`;
+      }
+    } else if (tip) {
+      tip.style.display = 'none';
+    }
+  }
+
+    function renderAeKeyLevelsCard() {
     const box = $('#aeKeyLevelsBody');
     const badge = $('#aeKlBadge');
     if (!box) return;
