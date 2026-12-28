@@ -328,6 +328,16 @@
       '(1-2 gạch đầu dòng thật thực tế để bảo toàn vốn.)'
     ].join('\n');
 
+    const genCfg = {
+      maxOutputTokens: 4096
+    };
+    if (model === 'gemini-helium') {
+      // Helium defaults to thinkingLevel="high", which can exhaust small maxOutputTokens before outputting text.
+      genCfg.thinkingConfig = { thinkingLevel: 'low' };
+    } else {
+      genCfg.temperature = 0.25;
+    }
+
     const payload = {
       contents: [
         {
@@ -337,10 +347,7 @@
           ]
         }
       ],
-      generationConfig: {
-        temperature: 0.25,
-        maxOutputTokens: 900
-      }
+      generationConfig: genCfg
     };
 
     const res = await fetch(endpoint, {
@@ -355,9 +362,13 @@
       throw new Error(msg);
     }
 
-    const text = data?.candidates?.[0]?.content?.parts?.map(p => p?.text || '').join('').trim();
+    const cand = data?.candidates?.[0];
+    const parts = Array.isArray(cand?.content?.parts) ? cand.content.parts : [];
+    // Filter out internal thought parts when extracting final answer
+    const text = parts.filter(p => !p?.thought && typeof p?.text === 'string').map(p => p.text).join('').trim();
     if (!text) {
-      throw new Error('Gemini không trả về nội dung phân tích.');
+      const reason = cand?.finishReason || data?.promptFeedback?.blockReason || 'NO_CONTENT';
+      throw new Error(`Gemini không trả về nội dung (${reason}). Hãy thử lại hoặc đổi model sang Gemini 2.5 Flash.`);
     }
     return text;
   }
