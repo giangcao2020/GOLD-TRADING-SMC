@@ -2439,3 +2439,13 @@ body {
 .htf-canvas-wrap canvas{display:block;width:100%;height:100%;cursor:crosshair}
 .htf-chart-tip{position:absolute;left:6px;top:6px;padding:3px 6px;border-radius:5px;font-size:8.6px;line-height:1.35;background:rgba(15,26,31,.86);color:#f1f5f9;pointer-events:none;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;display:none;max-width:calc(100% - 82px);z-index:3}
 .htf-swing-row{display:flex;justify-content:space-between;align-items:center;gap:5px;flex-wrap:wrap;margin-bottom:5px;font-size:9px;color:var(--text-2)}
+
+/* ==================== V14.6: AI FIB RETRACEMENT REVERSAL SCAN ==================== */
+.ai-fib-scan{margin:7px 0;padding:7px 8px;border-radius:8px;background:rgba(212,165,55,.08);border:1px solid rgba(212,165,55,.35);font-size:9.8px;line-height:1.4}
+.ai-fib-scan-hd{font-weight:800;font-size:10px;color:var(--gold);margin-bottom:4px;display:flex;justify-content:space-between;align-items:center}
+.ai-fib-scan-item{padding:4px 0;border-top:1px dashed rgba(148,163,184,.25)}
+.ai-fib-scan-item:first-of-type{border-top:none;padding-top:1px}
+.ai-fib-pill{display:inline-block;padding:1px 5px;border-radius:4px;font-size:8.5px;font-weight:800;margin-right:3px}
+.ai-fib-pill.bull{background:var(--up-soft);color:var(--up-t)}
+.ai-fib-pill.bear{background:var(--down-soft);color:var(--down-t)}
+.ai-fib-pill.ote{background:var(--gold);color:#fff}

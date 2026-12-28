@@ -241,6 +241,62 @@
     checkDir(snap.intradayH1M15, 'Intraday H1/M15');
     checkDir(snap.ictM15H4, 'ICT M15/H4');
 
+    // 6. Structural Pivot đa khung D1 · W1 · MN (12 điểm)
+    const pvMtf = snap.structuralPivotMTF || {};
+    const pvList = ['1d', '1w', '1M'].map(k => pvMtf[k]).filter(Boolean);
+    if (pvList.length) {
+      const pBull = pvList.filter(x => x.bias === 'bull').length;
+      const pBear = pvList.filter(x => x.bias === 'bear').length;
+      if (pBull >= 2 && pBull > pBear) {
+        bull += (pBull === 3 ? 12 : 7);
+        agreements.push(`Structural Pivot HTF: ${pBull}/${pvList.length} khung giữ TRÊN P (ưu tiên Tăng).`);
+      } else if (pBear >= 2 && pBear > pBull) {
+        bear += (pBear === 3 ? 12 : 7);
+        agreements.push(`Structural Pivot HTF: ${pBear}/${pvList.length} khung nằm DƯỚI P (ưu tiên Giảm).`);
+      } else {
+        conflicts.push(`Structural Pivot HTF phân hóa (${pBull} trên P · ${pBear} dưới P) — dễ giằng co.`);
+      }
+    }
+
+    // 7. Fibonacci Retracement đa khung D1 · W1 · MN (12 điểm)
+    const frMtf = snap.fibRetracementMTF || {};
+    const frList = ['1d', '1w', '1M'].map(k => frMtf[k]).filter(Boolean);
+    if (frList.length) {
+      const discUp = frList.filter(x => x.zoneType === 'discount' && x.isUp).length;
+      const premDn = frList.filter(x => x.zoneType === 'premium' && !x.isUp).length;
+      const oteItems = frList.filter(x => x.inOte);
+      if (discUp > 0 && premDn === 0) {
+        bull += Math.min(12, discUp * 6);
+        agreements.push(`Fib Retracement HTF: ${discUp}/${frList.length} khung ở DISCOUNT thuận sóng TĂNG.`);
+      } else if (premDn > 0 && discUp === 0) {
+        bear += Math.min(12, premDn * 6);
+        agreements.push(`Fib Retracement HTF: ${premDn}/${frList.length} khung ở PREMIUM thuận sóng GIẢM.`);
+      }
+      if (oteItems.length) {
+        const lbls = oteItems.map(x => `${x.label} (${x.retrPct}%)`).join(', ');
+        agreements.push(`★ Giá đang trong vùng vàng OTE (0.618–0.786): ${lbls}.`);
+      }
+    }
+
+    // 8. ƯU TIÊN CAO: Nến đảo chiều ngay tại vùng giá Fibonacci Retracement (22 điểm)
+    const fibRevs = Array.isArray(snap.fibReversalScan) ? snap.fibReversalScan : [];
+    const htfReact = snap.htfPriceReaction || {};
+    let topFibRev = null;
+    if (fibRevs.length > 0) {
+      topFibRev = fibRevs[0];
+      const isRevBull = topFibRev.dir === 'bull';
+      const bonus = topFibRev.grade === 'CAO' ? 22 : (topFibRev.grade === 'TRUNG BÌNH' ? 15 : 8);
+      if (isRevBull) bull += bonus; else bear += bonus;
+      agreements.unshift(
+        `★ ƯU TIÊN · Nến đảo chiều ${topFibRev.candleTf} (${topFibRev.pattern}) tại Fib ${topFibRev.fibLbl} [${topFibRev.htfLbl}: ${fmtNum(topFibRev.fibPrice, dec)}] — ${topFibRev.reaction}.`
+      );
+    } else if (Array.isArray(htfReact.touchingFibLevels) && htfReact.touchingFibLevels.length > 0) {
+      const t0 = htfReact.touchingFibLevels[0];
+      conflicts.unshift(
+        `Giá đang chạm Fib ${t0.fibLbl} [${t0.htfLbl}: ${fmtNum(t0.price, dec)}] nhưng CHƯA có nến đảo chiều xác nhận — chờ đóng nến trước khi vào lệnh.`
+      );
+    }
+
     // Tính điểm & kết luận
     const totalActive = Math.max(1, bull + bear);
     const diff = bull - bear;
@@ -264,7 +320,21 @@
     // Kế hoạch hành động
     const plan = [];
     let levels = null;
-    if (sig && sig.entry != null && sig.sl != null) {
+    if (topFibRev && topFibRev.grade === 'CAO' && topFibRev.candleHigh != null && topFibRev.candleLow != null) {
+      const isB = topFibRev.dir === 'bull';
+      const entryRef = topFibRev.candleClose ?? snap.price;
+      const buf = Math.max(Math.abs(topFibRev.candleHigh - topFibRev.candleLow) * 0.25, snap.symbol === 'PAXGUSDT' ? 2.5 : entryRef * 0.002);
+      const slRef = isB ? (topFibRev.candleLow - buf) : (topFibRev.candleHigh + buf);
+      const risk = Math.max(1e-6, Math.abs(entryRef - slRef));
+      levels = {
+        side: isB ? 'BUY (Fibo Rev)' : 'SELL (Fibo Rev)',
+        entry: fmtNum(entryRef, dec),
+        sl: fmtNum(slRef, dec),
+        tp1: fmtNum(isB ? entryRef + risk * 1.5 : entryRef - risk * 1.5, dec),
+        tp2: fmtNum(isB ? entryRef + risk * 2.5 : entryRef - risk * 2.5, dec),
+        rr1: '1.50R'
+      };
+    } else if (sig && sig.entry != null && sig.sl != null) {
       levels = {
         side: sig.side === 'long' ? 'BUY' : 'SELL',
         entry: fmtNum(sig.entry, dec),
@@ -302,8 +372,10 @@
       score: confidence,
       bullPts: bull,
       bearPts: bear,
-      agreements: agreements.slice(0, 6),
+      agreements: agreements.slice(0, 8),
       conflicts: conflicts.slice(0, 6),
+      fibReversalScan: fibRevs.slice(0, 4),
+      touchingFibLevels: (htfReact.touchingFibLevels || []).slice(0, 3),
       plan,
       levels
     };
@@ -315,16 +387,19 @@
   async function askGeminiAi(snap, apiKey, model) {
     const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
     const systemText = [
-      'Bạn là chuyên gia phân tích giao dịch SMC & Fibonacci Extension (XAU/USD, BTC/USDT).',
+      'Bạn là chuyên gia phân tích giao dịch SMC, Structural Pivot đa khung (D1/W1/MN) & Fibonacci Retracement/Extension (XAU/USD, BTC/USDT).',
       'Chỉ dựa ĐÚNG vào dữ liệu JSON snapshot được cung cấp bên dưới. TUYỆT ĐỐI KHÔNG tự bịa mức giá không có trong dữ liệu.',
-      'Trả lời ngắn gọn, súc tích bằng tiếng Việt, tối ưu đọc trên màn hình điện thoại theo đúng 4 mục sau:',
+      'QUY TẮC ƯU TIÊN CAO NHẤT: Luôn kiểm tra `fibReversalScan` trước — nếu có nến đảo chiều (Pin Bar, Hammer, Shooting Star, Doji, Engulfing) tại vùng Fibonacci Retracement D1/W1/MN (nhất là vùng vàng OTE 0.618–0.786), hãy ưu tiên lấy đó làm tín hiệu soi giá và cơ sở đặt Entry/SL.',
+      'Trả lời ngắn gọn, súc tích bằng tiếng Việt, tối ưu đọc trên màn hình điện thoại theo đúng 5 mục sau:',
       '### 1. Bias tổng & Điểm tin cậy',
       '(Ghi rõ: BUY / SELL / ĐỨNG NGOÀI, điểm tin cậy /100 và lý do cốt lõi trong 1-2 câu.)',
-      '### 2. Đồng thuận / Mâu thuẫn đa khung',
-      '(Gạch đầu dòng ngắn gọn các yếu tố ủng hộ và các cảnh báo ngược pha như H4×H1, Tầng A, Fib Ext quá 1.886 / đã chạm 1.414 / C phá A.)',
-      '### 3. Kịch bản ưu tiên (Entry / SL / TP)',
-      '(Dùng đúng các mốc giá có trong snapshot; nếu chưa đủ điều kiện vào lệnh thì nêu vùng cần chờ.)',
-      '### 4. Điều kiện hủy & Rủi ro cần tránh',
+      '### 2. Soi giá tại vùng Fibo Retracement & Nến đảo chiều (ƯU TIÊN)',
+      '(Phân tích trực tiếp `fibReversalScan`, `fibRetracementMTF` và `htfPriceReaction`: giá đang nằm ở Discount/Premium/OTE của D1/W1/MN nào? Đã có nến đảo chiều nào rút râu/nhấn chìm ngay tại mốc Fibo chưa? Phản ứng mạnh hay yếu?)',
+      '### 3. Đồng thuận / Mâu thuẫn đa khung (Pivot D1–MN · H4×H1 · Fib Ext)',
+      '(Gạch đầu dòng ngắn gọn các yếu tố ủng hộ và cảnh báo ngược pha như `structuralPivotMTF` trên/dưới P, H4×H1, Tầng A, Fib Ext quá 1.886 / đã chạm 1.414 / C phá A.)',
+      '### 4. Kịch bản ưu tiên (Entry / SL / TP)',
+      '(Ưu tiên dùng mốc giá nến đảo chiều tại Fibo Retracement nếu có; nếu chưa có nến đảo chiều thì nêu rõ vùng Fibo/Pivot cần chờ.)',
+      '### 5. Điều kiện hủy & Rủi ro cần tránh',
       '(1-2 gạch đầu dòng thật thực tế để bảo toàn vốn.)'
     ].join('\n');
 
@@ -454,6 +529,23 @@
           <div class="ai-lv"><span>TP2</span><b>${esc(local.levels.tp2 || '—')}</b></div>
         </div>
         ` : ''}
+
+        ${(local.fibReversalScan && local.fibReversalScan.length) ? `
+        <div class="ai-fib-scan">
+          <div class="ai-fib-scan-hd"><span>🕯 Soi giá · Nến đảo chiều tại Fibo Retracement</span><span>${local.fibReversalScan.length} tín hiệu</span></div>
+          ${local.fibReversalScan.map(rv => `
+            <div class="ai-fib-scan-item">
+              <span class="ai-fib-pill ${rv.dir === 'bull' ? 'bull' : 'bear'}">${rv.dir === 'bull' ? 'BUY ▲' : 'SELL ▼'}</span>
+              ${rv.isOte ? '<span class="ai-fib-pill ote">OTE</span>' : ''}
+              <b>${esc(rv.candleTf)} · ${esc(rv.pattern)}</b> tại <b>Fib ${esc(rv.fibLbl)}</b> (${esc(rv.htfLbl)}: <b>${fmtNum(rv.fibPrice, snap?.dec ?? 2)}</b>)<br>
+              <small style="opacity:.85">${esc(rv.reaction)} · Cách ${rv.barsAgo} nến · Độ tin cậy: <b>${esc(rv.grade)}</b></small>
+            </div>
+          `).join('')}
+        </div>` : ((local.touchingFibLevels && local.touchingFibLevels.length) ? `
+        <div class="ai-fib-scan">
+          <div class="ai-fib-scan-hd"><span>🕯 Soi giá vùng Fibo Retracement</span><span>Chờ nến</span></div>
+          ${local.touchingFibLevels.map(t => `<div class="ai-fib-scan-item">Đang chạm <b>Fib ${esc(t.fibLbl)}</b> (${esc(t.htfLbl)}: <b>${fmtNum(t.price, snap?.dec ?? 2)}</b> · ${esc(t.role)}) — <i>chưa có nến đảo chiều xác nhận</i>.</div>`).join('')}
+        </div>` : '')}
 
         ${local.agreements.length ? `
         <div class="ai-sec">

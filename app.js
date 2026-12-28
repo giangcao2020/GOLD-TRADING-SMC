@@ -16983,15 +16983,166 @@
     const pivotRaw = _aiSafe(() => getStructuralPivotLadder(sym), null);
     const structuralPivot = _aiTrimSetup(pivotRaw, dec);
 
-    const reversalsRaw = _aiSafe(() => detectReversalCandles(arr.slice(-30)), []);
-    const recentReversals = Array.isArray(reversalsRaw)
-      ? reversalsRaw.slice(-5).map(r => ({
-          type: r?.type || r?.name || r?.pattern || '',
-          side: r?.side || (r?.bull ? 'bull' : (r?.bear ? 'bear' : '')),
-          price: _aiNum(r?.price ?? r?.c, dec),
-          time: r?.t || r?.time || null
+    // V14.6: Snapshot Structural Pivot & Fibonacci Retracement đa khung (D1 · W1 · MN) cho AI
+    const _htfKeys = ['1d', '1w', '1M'];
+    const structuralPivotMTF = {};
+    let _pvBull = 0, _pvBear = 0, _pvTotal = 0;
+    for (const htf of _htfKeys) {
+      const pv = _aiSafe(() => computeHtfStructuralPivot(sym, htf), null);
+      if (!pv) continue;
+      _pvTotal++;
+      if (pv.bias === 'bull') _pvBull++;
+      else if (pv.bias === 'bear') _pvBear++;
+      structuralPivotMTF[htf] = {
+        label: pv.meta?.label || htf,
+        source: pv.source,
+        sourceLabel: pv.sourceLabel,
+        P: _aiNum(pv.P, dec),
+        R1: _aiNum(pv.R1, dec),
+        R2: _aiNum(pv.R2, dec),
+        R3: _aiNum(pv.R3, dec),
+        S1: _aiNum(pv.S1, dec),
+        S2: _aiNum(pv.S2, dec),
+        S3: _aiNum(pv.S3, dec),
+        diffP: _aiNum(pv.diffP, dec),
+        bias: pv.bias,
+        zoneText: pv.zoneText,
+        gaugePct: _aiNum(pv.gaugePct, 1)
+      };
+    }
+
+    const fibRetracementMTF = {};
+    let _fibDisc = 0, _fibPrem = 0, _fibTotal = 0;
+    for (const htf of _htfKeys) {
+      const f = _aiSafe(() => computeHtfFibRetracement(sym, htf, false), null);
+      if (!f) continue;
+      _fibTotal++;
+      if (f.zoneType === 'discount') _fibDisc++;
+      else if (f.zoneType === 'premium') _fibPrem++;
+      fibRetracementMTF[htf] = {
+        label: f.meta?.label || htf,
+        source: f.source,
+        sourceLabel: f.sourceLabel,
+        isUp: !!f.isUp,
+        swingHigh: _aiNum(f.swingHigh?.h, dec),
+        swingLow: _aiNum(f.swingLow?.l, dec),
+        range: _aiNum(f.range, dec),
+        retrPct: _aiNum(f.rawRetrPct, 1),
+        absPosPct: _aiNum(f.absPosPct, 1),
+        inOte: !!f.inOte,
+        zoneType: f.zoneType,
+        zoneLabel: f.zoneLabel,
+        zoneAction: f.zoneAction,
+        nearest: f.nearest ? { lbl: f.nearest.lbl, price: _aiNum(f.nearest.price, dec), diff: _aiNum(f.nearest.diff, dec), tag: f.nearest.tag } : null,
+        levels: (f.levels || []).map(lv => ({
+          lbl: lv.lbl,
+          r: lv.r,
+          role: lv.role,
+          kind: lv.kind,
+          price: _aiNum(lv.price, dec),
+          diff: _aiNum(lv.diff, dec),
+          isTouch: !!lv.isTouch,
+          touchedCount: lv.touchedCount || 0,
+          tag: lv.tag
         }))
+      };
+    }
+
+    const _revSlice = arr.slice(-30);
+    const reversalsRaw = _aiSafe(() => detectReversalCandles(_revSlice), []);
+    const recentReversals = Array.isArray(reversalsRaw)
+      ? reversalsRaw.slice(-5).map(r => {
+          const bar = _revSlice[r?.idx];
+          return {
+            type: r?.name || r?.type || r?.tag || '',
+            tag: r?.tag || '',
+            side: r?.dir || r?.side || (r?.bull ? 'bull' : (r?.bear ? 'bear' : '')),
+            price: _aiNum(r?.price ?? bar?.c, dec),
+            time: bar?.t || r?.t || r?.time || null
+          };
+        })
       : [];
+
+    // V14.6: Soi giá & Quét nến đảo chiều (M15 / H1 / H4 / D1) ngay tại các vùng Fibo Retracement D1/W1/MN
+    const fibReversalScan = [];
+    const _scanTfs = [
+      { tf: '15m', lbl: 'M15' },
+      { tf: '1h', lbl: 'H1' },
+      { tf: '4h', lbl: 'H4' },
+      { tf: '1d', lbl: 'D1' }
+    ];
+    for (const sc of _scanTfs) {
+      const barsSc = state.candles[keyOf(sym, sc.tf)] || [];
+      if (barsSc.length < 10) continue;
+      const tail = barsSc.slice(-14);
+      const revs = _aiSafe(() => detectReversalCandles(tail), []);
+      if (!Array.isArray(revs) || !revs.length) continue;
+      // Chỉ xét 8 nến gần nhất
+      const freshRevs = revs.filter(r => r && r.idx >= tail.length - 8 && (r.dir === 'bull' || r.dir === 'bear'));
+      for (const r of freshRevs.slice(-3)) {
+        const b = tail[r.idx];
+        if (!b) continue;
+        const rng = Math.max(1e-6, b.h - b.l);
+        const lwPct = Math.round(((Math.min(b.o, b.c) - b.l) / rng) * 100);
+        const uwPct = Math.round(((b.h - Math.max(b.o, b.c)) / rng) * 100);
+        const isBull = r.dir === 'bull';
+        const barsAgo = (tail.length - 1) - r.idx;
+        for (const htf of _htfKeys) {
+          const fObj = fibRetracementMTF[htf];
+          if (!fObj || !Array.isArray(fObj.levels)) continue;
+          const tolSc = Math.max((fObj.range || 0) * 0.032, sym === 'PAXGUSDT' ? 3.5 : (livePrice || 1) * 0.003);
+          for (const lv of fObj.levels) {
+            if (lv.r < 0.236 || lv.r > 1.0) continue;
+            const hit = (b.l <= lv.price + tolSc && b.h >= lv.price - tolSc);
+            if (!hit) continue;
+            const isOte = (lv.r >= 0.618 && lv.r <= 0.786);
+            const isAligned = (isBull && fObj.zoneType === 'discount') || (!isBull && fObj.zoneType === 'premium');
+            const priority = (isOte ? 3 : (lv.r === 0.5 ? 2 : 1)) + (isAligned ? 2 : 0) + (barsAgo <= 2 ? 1 : 0);
+            const reaction = r.tag && (r.tag.includes('ENG') || (r.name || '').toLowerCase().includes('engulf'))
+              ? 'Nhấn chìm đảo chiều'
+              : (isBull ? `Rút râu dưới ${lwPct}% từ chối giảm` : `Rút râu trên ${uwPct}% từ chối tăng`);
+            fibReversalScan.push({
+              htf,
+              htfLbl: fObj.label,
+              fibLbl: lv.lbl,
+              fibRole: lv.role,
+              fibPrice: lv.price,
+              isOte,
+              zoneType: fObj.zoneType,
+              candleTf: sc.lbl,
+              barsAgo,
+              pattern: r.name || r.tag || 'Reversal',
+              tag: r.tag || '',
+              dir: r.dir,
+              candlePrice: _aiNum(r.price ?? b.c, dec),
+              candleHigh: _aiNum(b.h, dec),
+              candleLow: _aiNum(b.l, dec),
+              candleClose: _aiNum(b.c, dec),
+              distFromNow: _aiNum((livePrice || b.c) - lv.price, dec),
+              reaction,
+              isAligned,
+              priority,
+              grade: priority >= 5 ? 'CAO' : (priority >= 3 ? 'TRUNG BÌNH' : 'THEO DÕI')
+            });
+          }
+        }
+      }
+    }
+    fibReversalScan.sort((a, b) => (b.priority - a.priority) || (a.barsAgo - b.barsAgo));
+    const fibReversalTop = fibReversalScan.slice(0, 6);
+
+    const htfPriceReaction = {
+      pivotSummary: { bull: _pvBull, bear: _pvBear, total: _pvTotal },
+      fibSummary: { discount: _fibDisc, premium: _fibPrem, total: _fibTotal },
+      touchingFibLevels: _htfKeys.flatMap(htf => {
+        const f = fibRetracementMTF[htf];
+        if (!f) return [];
+        return (f.levels || []).filter(lv => lv.isTouch && lv.r >= 0.236).map(lv => ({
+          htf, htfLbl: f.label, fibLbl: lv.lbl, price: lv.price, role: lv.role, zoneType: f.zoneType
+        }));
+      }).slice(0, 6),
+      hasReversalAtFib: fibReversalTop.length > 0
+    };
 
     const openPositions = _aiSafe(() => {
       const list = state.autoPaper?.positions || state.paper?.positions || [];
@@ -17005,7 +17156,7 @@
     }, []);
 
     return {
-      version: 'XAUPRO_V14.3_AI',
+      version: 'XAUPRO_V14.6_AI',
       symbol: sym,
       label: meta?.label || sym,
       activeTf: tf,
@@ -17047,6 +17198,10 @@
       ictM15H4,
       keyLevels,
       structuralPivot,
+      structuralPivotMTF,
+      fibRetracementMTF,
+      fibReversalScan: fibReversalTop,
+      htfPriceReaction,
       atr,
       recentReversals,
       openPositions,
