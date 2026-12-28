@@ -14397,8 +14397,11 @@
   // ==================== V14.5: HTF STRUCTURAL PIVOT & FIBONACCI RETRACEMENT (D1 · W1 · MN) ====================
   const _htfUiState = {
     pivotTf: '1d',         // '4h' | '1d' | '1w' | '1M' | 'compare'
-    fibTf: '1d',           // '1d' | '1w' | '1M' | 'compare'
+    fibTf: '1d',           // '15m' | '1h' | '4h' | '1d' | '1w' | '1M' | 'compare'
     fibFlip: false,        // Đảo chiều swing thủ công nếu cần
+    fibRevFilter: 'all',   // 'all' | 'bull' | 'bear' | 'fib'
+    fibRevSelectedIdx: -1, // Chỉ số nến đảo chiều đang được chọn trên biểu đồ soi giá
+    fibCompareRevTf: null, // Khung thời gian đang mở lịch sử nến đảo chiều trong tab Tổng quan
     showFibo: true,
     showPivot: true,
     showZones: true,
@@ -14407,11 +14410,15 @@
     hoverIdx: -1
   };
 
+  const _FIB_TF_LIST = ['15m', '1h', '4h', '1d', '1w', '1M'];
+
   const _HTF_META = {
-    '4h': { id: '4h', label: 'H4', full: '4 Giờ (H4)', lookback: 48, prevMin: 2 },
-    '1d': { id: '1d', label: 'Ngày (D1)', full: 'Khung Ngày (D1)', lookback: 60, prevMin: 2 },
-    '1w': { id: '1w', label: 'Tuần (W1)', full: 'Khung Tuần (W1)', lookback: 40, prevMin: 2 },
-    '1M': { id: '1M', label: 'Tháng (MN)', full: 'Khung Tháng (MN)', lookback: 24, prevMin: 2 }
+    '15m': { id: '15m', label: 'M15', full: '15 Phút (M15)', lookback: 60, prevMin: 2 },
+    '1h':  { id: '1h',  label: 'H1',  full: '1 Giờ (H1)', lookback: 60, prevMin: 2 },
+    '4h':  { id: '4h',  label: 'H4',  full: '4 Giờ (H4)', lookback: 48, prevMin: 2 },
+    '1d':  { id: '1d',  label: 'Ngày (D1)', full: 'Khung Ngày (D1)', lookback: 60, prevMin: 2 },
+    '1w':  { id: '1w',  label: 'Tuần (W1)', full: 'Khung Tuần (W1)', lookback: 40, prevMin: 2 },
+    '1M':  { id: '1M',  label: 'Tháng (MN)', full: 'Khung Tháng (MN)', lookback: 24, prevMin: 2 }
   };
 
   function _aggregateBarsByBucket(bars, bucketFn) {
@@ -14513,6 +14520,36 @@
     const mm = String(d.getUTCMonth() + 1).padStart(2, '0');
     const yy = String(d.getUTCFullYear()).slice(-2);
     return `${dd}/${mm}/${yy}`;
+  }
+
+  function _fmtDateTimeUtc7(ms, tf = '1d') {
+    if (!Number.isFinite(ms)) return '—';
+    const isIntraday = tf === '15m' || tf === '1h' || tf === '4h';
+    if (!isIntraday) return _fmtDateShortUtc7(ms);
+    const d = new Date(ms + 7 * 3600 * 1000);
+    const hh = String(d.getUTCHours()).padStart(2, '0');
+    const mi = String(d.getUTCMinutes()).padStart(2, '0');
+    const dd = String(d.getUTCDate()).padStart(2, '0');
+    const mm = String(d.getUTCMonth() + 1).padStart(2, '0');
+    const yy = String(d.getUTCFullYear()).slice(-2);
+    return `${hh}:${mi} ${dd}/${mm}/${yy}`;
+  }
+
+  function _fmtTimeAgoUtc7(ms) {
+    if (!Number.isFinite(ms)) return '—';
+    const diffMs = Math.max(0, Date.now() - ms);
+    const mins = Math.floor(diffMs / 60000);
+    if (mins < 1) return 'Vừa xong';
+    if (mins < 60) return `${mins} phút trước`;
+    const hours = Math.floor(mins / 60);
+    const remMins = mins % 60;
+    if (hours < 24) return remMins > 0 ? `${hours} giờ ${remMins}p trước` : `${hours} giờ trước`;
+    const days = Math.floor(hours / 24);
+    const remHours = hours % 24;
+    if (days < 30) return remHours > 0 ? `${days} ngày ${remHours}g trước` : `${days} ngày trước`;
+    const months = Math.floor(days / 30);
+    const remDays = days % 30;
+    return remDays > 0 ? `${months} tháng ${remDays}n trước` : `${months} tháng trước`;
   }
 
   // Tính Classic Floor Structural Pivot từ nến HTF đã đóng gần nhất
@@ -14705,6 +14742,9 @@
     renderHtfFibRetraceCard();
     try {
       const targetSym = sym || state.sym || 'PAXGUSDT';
+      await fetchKlines(targetSym, '15m', 120);
+      await fetchKlines(targetSym, '1h', 120);
+      await fetchKlines(targetSym, '4h', 120);
       await fetchKlines(targetSym, '1d', 120);
       await fetchKlines(targetSym, '1w', 60);
       await fetchKlines(targetSym, '1M', 36);
@@ -14846,7 +14886,111 @@
     });
   }
 
-  // ==================== BẢNG FIBONACCI RETRACEMENT ĐA KHUNG & BIỂU ĐỒ SOI GIÁ ====================
+  // ==================== BẢNG FIBONACCI RETRACEMENT ĐA KHUNG & BIỂU ĐỒ SOI GIÁ (V14.8) ====================
+  function getReversalHistoryForFib(fib, sym) {
+    if (!fib || !Array.isArray(fib.win) || fib.win.length < 3) return [];
+    const revs = detectReversalCandles(fib.win) || [];
+    const lastIdx = fib.win.length - 1;
+    const tolFib = Math.max(fib.tol * 1.15, (fib.range || 0) * 0.025);
+    const items = [];
+    for (const r of revs) {
+      const b = fib.win[r.idx];
+      if (!b) continue;
+      const rng = Math.max(1e-6, b.h - b.l);
+      const lwPct = Math.round(((Math.min(b.o, b.c) - b.l) / rng) * 100);
+      const uwPct = Math.round(((b.h - Math.max(b.o, b.c)) / rng) * 100);
+      const retrPct = fib.isUp ? ((fib.swingHigh.h - b.c) / fib.range) * 100 : ((b.c - fib.swingLow.l) / fib.range) * 100;
+      let nearFib = null;
+      let bestDist = Infinity;
+      for (const lv of (fib.levels || [])) {
+        if (lv.r < 0.236 || lv.r > 1.0) continue;
+        const hit = (b.l <= lv.price + tolFib && b.h >= lv.price - tolFib);
+        if (hit) {
+          const d = Math.abs(b.c - lv.price);
+          if (d < bestDist) {
+            bestDist = d;
+            nearFib = { lbl: lv.lbl, price: lv.price, isOte: lv.r >= 0.618 && lv.r <= 0.786, role: lv.role };
+          }
+        }
+      }
+      const reaction = r.dir === 'bull'
+        ? `Rút râu dưới ${lwPct}%`
+        : (r.dir === 'bear' ? `Rút râu trên ${uwPct}%` : `Doji (${uwPct}%/${lwPct}%)`);
+      items.push({
+        idx: r.idx,
+        barsAgo: lastIdx - r.idx,
+        t: b.t,
+        timeAgo: _fmtTimeAgoUtc7(b.t),
+        timeLabel: _fmtDateTimeUtc7(b.t, fib.tf),
+        dir: r.dir,
+        tag: r.tag || 'REV',
+        name: r.name || 'Nến đảo chiều',
+        price: r.price ?? b.c,
+        o: b.o, h: b.h, l: b.l, c: b.c,
+        retrPct,
+        nearFib,
+        reaction
+      });
+    }
+    // Sắp xếp từ gần nhất đến cũ nhất
+    items.sort((a, b) => b.idx - a.idx);
+    return items;
+  }
+
+  function _renderFibReversalHistoryHtml(fib, sym, opts = {}) {
+    if (!fib) return '';
+    const allItems = getReversalHistoryForFib(fib, sym);
+    const flt = _htfUiState.fibRevFilter || 'all';
+    const filtered = allItems.filter(it => {
+      if (flt === 'bull') return it.dir === 'bull';
+      if (flt === 'bear') return it.dir === 'bear';
+      if (flt === 'fib') return !!it.nearFib;
+      return true;
+    });
+    const activeIdx = _htfUiState.fibRevSelectedIdx;
+    const isCompareBox = !!opts.isCompareBox;
+    const listHtml = filtered.length
+      ? filtered.map(it => {
+          const isAct = (!isCompareBox && it.idx === activeIdx);
+          const dirLbl = it.dir === 'bull' ? 'TĂNG' : (it.dir === 'bear' ? 'GIẢM' : 'DOJI');
+          const fibBadge = it.nearFib
+            ? `<span class="htf-rev-fib-pill ${it.nearFib.isOte ? 'ote' : ''}">${it.nearFib.isOte ? '★ ' : ''}Fib ${it.nearFib.lbl}</span>`
+            : `<span style="color:var(--text-3)">Hồi ${it.retrPct.toFixed(1)}%</span>`;
+          return `<button type="button" class="htf-rev-item ${isAct ? 'active' : ''}" data-hf-rev-idx="${it.idx}" data-hf-rev-tf="${fib.tf}">
+            <div class="htf-rev-left">
+              <div class="htf-rev-top">
+                <span class="htf-rev-tag ${it.dir}">${it.tag} · ${dirLbl}</span>
+                <span class="htf-rev-name">${it.name}</span>
+              </div>
+              <div class="htf-rev-meta">${it.reaction} · ${fibBadge} · ${it.barsAgo === 0 ? 'Nến hiện tại' : `${it.barsAgo} nến trước`}</div>
+            </div>
+            <div class="htf-rev-right">
+              <span class="htf-rev-price">${fmtP(it.c, sym)}</span>
+              <span class="htf-rev-time">${it.timeAgo}</span>
+              <span class="htf-rev-date">${it.timeLabel}</span>
+            </div>
+          </button>`;
+        }).join('')
+      : `<div class="htf-rev-empty">Không có nến đảo chiều ${flt === 'all' ? '' : `(${flt.toUpperCase()}) `}trong ${fib.win.length} nến ${fib.meta.label} gần nhất.</div>`;
+
+    return `<div class="htf-rev-box">
+      <div class="htf-rev-hd">
+        <span>🕯 Lịch sử nến đảo chiều · ${fib.meta.label}<span class="htf-rev-sub">(gần nhất → hiện tại)</span></span>
+        <span class="acc-pill ${filtered.length ? 'high' : 'mid'}" style="font-size:8.4px">${filtered.length}/${allItems.length}</span>
+      </div>
+      <div class="htf-rev-flt-row">
+        ${[
+          { id: 'all', lbl: 'Tất cả' },
+          { id: 'bull', lbl: 'TĂNG' },
+          { id: 'bear', lbl: 'GIẢM' },
+          { id: 'fib', lbl: 'Tại Fibo' }
+        ].map(f => `<button type="button" class="htf-rev-flt ${flt === f.id ? 'active' : ''}" data-hf-rev-flt="${f.id}">${f.lbl}</button>`).join('')}
+        ${isCompareBox ? `<button type="button" class="htf-rev-jump-btn" data-hf-jump-tf="${fib.tf}">Mở biểu đồ ${fib.meta.label} →</button>` : ''}
+      </div>
+      <div class="htf-rev-list">${listHtml}</div>
+    </div>`;
+  }
+
   function renderHtfFibRetraceCard() {
     const box = $('#htfFibRetraceBody');
     const badge = $('#htfFibBadge');
@@ -14854,47 +14998,57 @@
     const sym = state.sym || 'PAXGUSDT';
     const curTf = _htfUiState.fibTf || '1d';
 
-    const tabsHtml = `<div class="htf-tabs">
+    const tabsHtml = `<div class="htf-tabs htf-tabs-fib">
       ${[
-        { id: '1d', lbl: 'Ngày (D1)' },
-        { id: '1w', lbl: 'Tuần (W1)' },
-        { id: '1M', lbl: 'Tháng (MN)' },
+        { id: '15m', lbl: 'M15' },
+        { id: '1h', lbl: 'H1' },
+        { id: '4h', lbl: 'H4' },
+        { id: '1d', lbl: 'D1' },
+        { id: '1w', lbl: 'W1' },
+        { id: '1M', lbl: 'MN' },
         { id: 'compare', lbl: 'Tổng quan' }
       ].map(t => `<button class="htf-tab ${curTf === t.id ? 'active' : ''}" data-hf-tf="${t.id}">${t.lbl}</button>`).join('')}
       <button class="htf-refresh-btn" data-hf-flip title="Đảo chiều Swing High/Low">⇅ Đảo</button>
     </div>`;
 
     if (curTf === 'compare') {
-      const list = ['1d', '1w', '1M'].map(tf => computeHtfFibRetracement(sym, tf, _htfUiState.fibFlip)).filter(Boolean);
+      const list = _FIB_TF_LIST.map(tf => computeHtfFibRetracement(sym, tf, _htfUiState.fibFlip)).filter(Boolean);
       if (!list.length) {
-        box.innerHTML = tabsHtml + '<div style="font-size:10px;color:var(--text-3)">Chưa đủ dữ liệu khung lớn. Bấm <b>🔄 D1–MN</b> ở thẻ trên để tải.</div>';
+        box.innerHTML = tabsHtml + '<div style="font-size:10px;color:var(--text-3)">Chưa đủ dữ liệu đa khung. Bấm <b>🔄 D1–MN</b> ở thẻ trên để tải.</div>';
         _bindHtfFibEvents(sym, null, null);
         return;
       }
       const discCnt = list.filter(x => x.zoneType === 'discount').length;
       const premCnt = list.filter(x => x.zoneType === 'premium').length;
       if (badge) {
-        badge.className = `acc-pill ${discCnt >= 2 ? 'high' : (premCnt >= 2 ? 'low' : 'mid')}`;
-        badge.textContent = discCnt >= 2 ? `${discCnt}/${list.length} DISCOUNT` : (premCnt >= 2 ? `${premCnt}/${list.length} PREMIUM` : 'TRUNG TÍNH');
+        badge.className = `acc-pill ${discCnt >= 4 ? 'high' : (premCnt >= 4 ? 'low' : 'mid')}`;
+        badge.textContent = discCnt >= 4 ? `${discCnt}/${list.length} DISCOUNT` : (premCnt >= 4 ? `${premCnt}/${list.length} PREMIUM` : `${list.length} KHUNG`);
       }
+      const selCmpTf = _htfUiState.fibCompareRevTf;
+      const selCmpFib = selCmpTf ? list.find(x => x.tf === selCmpTf) : null;
       box.innerHTML = tabsHtml + `<table class="htf-matrix">
-        <thead><tr><th>Khung</th><th>Sóng</th><th>% Hồi</th><th>Vùng</th><th>Mốc gần nhất</th></tr></thead>
+        <thead><tr><th>Khung</th><th>Sóng</th><th>% Hồi</th><th>Vùng</th><th>Gần nhất</th></tr></thead>
         <tbody>
-          ${list.map(f => `<tr>
-            <td>${f.meta.label}<br><span class="htf-src-pill ${f.source === 'live' ? 'live' : 'synth'}">${f.sourceLabel}</span></td>
-            <td class="${f.isUp ? 'up' : 'down'}"><b>${f.isUp ? '↗ TĂNG' : '↘ GIẢM'}</b></td>
-            <td><b>${f.rawRetrPct.toFixed(1)}%</b>${f.inOte ? '<br><span class="htf-tag touch">OTE</span>' : ''}</td>
-            <td style="font-size:8.6px;color:${f.zoneType === 'discount' ? 'var(--up-t)' : (f.zoneType === 'premium' ? 'var(--down-t)' : 'var(--blue)')}"><b>${f.zoneType === 'discount' ? 'DISCOUNT' : (f.zoneType === 'premium' ? 'PREMIUM' : 'EQ 50%')}</b></td>
-            <td><b>${f.nearest.lbl}</b><br><small>${fmtP(f.nearest.price, sym)}</small></td>
-          </tr>`).join('')}
+          ${list.map(f => {
+            const revCnt = getReversalHistoryForFib(f, sym).length;
+            const isSel = selCmpTf === f.tf;
+            return `<tr class="hf-cmp-row ${isSel ? 'active' : ''}" data-hf-cmp-tf="${f.tf}" title="Ấn để xem lịch sử nến đảo chiều ${f.meta.label}">
+              <td><b>${f.meta.label}</b><br><span class="htf-src-pill ${f.source === 'live' ? 'live' : 'synth'}">${revCnt} nến ĐC</span></td>
+              <td class="${f.isUp ? 'up' : 'down'}"><b>${f.isUp ? '↗ TĂNG' : '↘ GIẢM'}</b></td>
+              <td><b>${f.rawRetrPct.toFixed(1)}%</b>${f.inOte ? '<br><span class="htf-tag touch">OTE</span>' : ''}</td>
+              <td style="font-size:8.6px;color:${f.zoneType === 'discount' ? 'var(--up-t)' : (f.zoneType === 'premium' ? 'var(--down-t)' : 'var(--blue)')}"><b>${f.zoneType === 'discount' ? 'DISCOUNT' : (f.zoneType === 'premium' ? 'PREMIUM' : 'EQ 50%')}</b></td>
+              <td><b>${f.nearest.lbl}</b><br><small>${fmtP(f.nearest.price, sym)}</small></td>
+            </tr>`;
+          }).join('')}
         </tbody>
       </table>
       <div class="htf-confluence">
-        <b>Đọc vị trí khung lớn:</b>
-        ${discCnt >= 2 ? `Giá đang nằm ở <b>DISCOUNT (vùng rẻ)</b> trên ${discCnt}/${list.length} khung lớn — ưu tiên tìm tín hiệu xác nhận MUA tại mốc 0.618–0.786.`
-          : (premCnt >= 2 ? `Giá đang nằm ở <b>PREMIUM (vùng đắt)</b> trên ${premCnt}/${list.length} khung lớn — thận trọng mua đuổi, ưu tiên canh phản ứng BÁN.`
-          : `Giá đang nằm quanh vùng <b>CÂN BẰNG / PHÂN HÓA</b> giữa các khung lớn — chờ quét thanh khoản hoặc phản ứng rõ tại Fib 0.5–0.618.`)}
-      </div>`;
+        <b>Đọc vị trí đa khung:</b>
+        ${discCnt >= Math.ceil(list.length * 0.6) ? `Giá đang nằm ở <b>DISCOUNT (vùng rẻ)</b> trên ${discCnt}/${list.length} khung — ưu tiên tìm tín hiệu xác nhận MUA tại mốc 0.618–0.786.`
+          : (premCnt >= Math.ceil(list.length * 0.6) ? `Giá đang nằm ở <b>PREMIUM (vùng đắt)</b> trên ${premCnt}/${list.length} khung — thận trọng mua đuổi, ưu tiên canh phản ứng BÁN.`
+          : `Giá đang nằm quanh vùng <b>CÂN BẰNG / PHÂN HÓA</b> (${discCnt} Discount · ${premCnt} Premium) — chờ quét thanh khoản hoặc phản ứng rõ tại Fib 0.5–0.618.`)}
+      </div>
+      ${selCmpFib ? _renderFibReversalHistoryHtml(selCmpFib, sym, { isCompareBox: true }) : `<div class="htf-cmp-hint">👆 Ấn vào một khung thời gian (<b>M15 · H1 · H4 · D1 · W1 · MN</b>) ở bảng trên để xem lịch sử nến đảo chiều.</div>`}`;
       _bindHtfFibEvents(sym, null, null);
       return;
     }
@@ -14914,7 +15068,7 @@
 
     box.innerHTML = tabsHtml + `
       <div class="htf-swing-row">
-        <span><b class="${fib.isUp ? 'up' : 'down'}">${fib.isUp ? '↗ Sóng TĂNG' : '↘ Sóng GIẢM'}</b> (${fib.meta.lookback} nến) <span class="htf-src-pill ${fib.source === 'live' ? 'live' : 'synth'}">${fib.sourceLabel}</span></span>
+        <span><b class="${fib.isUp ? 'up' : 'down'}">${fib.isUp ? '↗ Sóng TĂNG' : '↘ Sóng GIẢM'}</b> (${fib.win.length} nến) <span class="htf-src-pill ${fib.source === 'live' ? 'live' : 'synth'}">${fib.sourceLabel}</span></span>
         <span>H: <b>${fmtP(fib.swingHigh.h, sym)}</b> · L: <b>${fmtP(fib.swingLow.l, sym)}</b></span>
       </div>
       <div class="htf-zone-banner ${fib.zoneType} ${fib.inOte ? 'ote' : ''}">
@@ -14960,6 +15114,7 @@
         <canvas id="htfConfluenceCanvas"></canvas>
         <div class="htf-chart-tip" id="htfChartTip"></div>
       </div>
+      ${_renderFibReversalHistoryHtml(fib, sym, { isCompareBox: false })}
     `;
     _bindHtfFibEvents(sym, fib, pv);
     requestAnimationFrame(() => renderHtfConfluenceCanvas(sym, fib, pv));
@@ -14972,6 +15127,7 @@
       btn.onclick = () => {
         _htfUiState.fibTf = btn.dataset.hfTf;
         _htfUiState.hoverIdx = -1;
+        _htfUiState.fibRevSelectedIdx = -1;
         renderHtfFibRetraceCard();
       };
     });
@@ -14985,6 +15141,52 @@
     box.querySelectorAll('[data-hf-opt]').forEach(chk => {
       chk.onchange = () => {
         _htfUiState[chk.dataset.hfOpt] = chk.checked;
+        renderHtfConfluenceCanvas(sym, fib, pv);
+      };
+    });
+    // Chọn khung thời gian trong tab Tổng quan để bung lịch sử nến đảo chiều
+    box.querySelectorAll('[data-hf-cmp-tf]').forEach(row => {
+      row.onclick = () => {
+        const tf = row.dataset.hfCmpTf;
+        _htfUiState.fibCompareRevTf = (_htfUiState.fibCompareRevTf === tf) ? null : tf;
+        renderHtfFibRetraceCard();
+      };
+    });
+    // Nút mở thẳng biểu đồ soi giá của khung đang xem trong Tổng quan
+    box.querySelectorAll('[data-hf-jump-tf]').forEach(btn => {
+      btn.onclick = (e) => {
+        e.stopPropagation();
+        _htfUiState.fibTf = btn.dataset.hfJumpTf;
+        _htfUiState.hoverIdx = -1;
+        _htfUiState.fibRevSelectedIdx = -1;
+        renderHtfFibRetraceCard();
+      };
+    });
+    // Lọc lịch sử nến đảo chiều (Tất cả / TĂNG / GIẢM / Tại Fibo)
+    box.querySelectorAll('[data-hf-rev-flt]').forEach(btn => {
+      btn.onclick = (e) => {
+        e.stopPropagation();
+        _htfUiState.fibRevFilter = btn.dataset.hfRevFlt;
+        renderHtfFibRetraceCard();
+      };
+    });
+    // Ấn vào 1 nến đảo chiều -> soi thẳng nến đó trên biểu đồ canvas
+    box.querySelectorAll('[data-hf-rev-idx]').forEach(btn => {
+      btn.onclick = () => {
+        const idx = Number(btn.dataset.hfRevIdx);
+        const targetTf = btn.dataset.hfRevTf;
+        if (_htfUiState.fibTf === 'compare' && targetTf) {
+          _htfUiState.fibTf = targetTf;
+          _htfUiState.fibRevSelectedIdx = idx;
+          _htfUiState.hoverIdx = idx;
+          renderHtfFibRetraceCard();
+          return;
+        }
+        _htfUiState.fibRevSelectedIdx = (_htfUiState.fibRevSelectedIdx === idx) ? -1 : idx;
+        _htfUiState.hoverIdx = _htfUiState.fibRevSelectedIdx;
+        box.querySelectorAll('[data-hf-rev-idx]').forEach(el => {
+          el.classList.toggle('active', Number(el.dataset.hfRevIdx) === _htfUiState.fibRevSelectedIdx);
+        });
         renderHtfConfluenceCanvas(sym, fib, pv);
       };
     });
@@ -15004,8 +15206,8 @@
       };
       cv.onmousemove = e => handleMove(e.clientX);
       cv.ontouchmove = e => { if (e.touches && e.touches[0]) handleMove(e.touches[0].clientX); };
-      cv.onmouseleave = () => { _htfUiState.hoverIdx = -1; renderHtfConfluenceCanvas(sym, fib, pv); };
-      cv.ontouchend = () => { _htfUiState.hoverIdx = -1; renderHtfConfluenceCanvas(sym, fib, pv); };
+      cv.onmouseleave = () => { _htfUiState.hoverIdx = _htfUiState.fibRevSelectedIdx; renderHtfConfluenceCanvas(sym, fib, pv); };
+      cv.ontouchend = () => { _htfUiState.hoverIdx = _htfUiState.fibRevSelectedIdx; renderHtfConfluenceCanvas(sym, fib, pv); };
     }
   }
 
@@ -15184,16 +15386,45 @@
       ctx.fillText(fmtP(fib.cur, sym), padL + plotW + padR / 2, yCur + 3);
     }
 
+    // 7b. Đánh dấu nến đảo chiều trên biểu đồ soi giá
+    const revOnChart = detectReversalCandles(bars) || [];
+    const revMap = new Map();
+    for (const rv of revOnChart) {
+      revMap.set(rv.idx, rv);
+      const b = bars[rv.idx];
+      if (!b) continue;
+      const rx = xOf(rv.idx);
+      const isSel = rv.idx === _htfUiState.fibRevSelectedIdx;
+      if (rv.dir === 'bull') {
+        const ry = Math.min(padT + plotH - 3, yOf(b.l) + 6);
+        ctx.fillStyle = isSel ? colGold : colUp;
+        ctx.beginPath(); ctx.moveTo(rx, ry - 4); ctx.lineTo(rx - 3.5, ry + 2.5); ctx.lineTo(rx + 3.5, ry + 2.5); ctx.closePath(); ctx.fill();
+      } else if (rv.dir === 'bear') {
+        const ry = Math.max(padT + 3, yOf(b.h) - 6);
+        ctx.fillStyle = isSel ? colGold : colDn;
+        ctx.beginPath(); ctx.moveTo(rx, ry + 4); ctx.lineTo(rx - 3.5, ry - 2.5); ctx.lineTo(rx + 3.5, ry - 2.5); ctx.closePath(); ctx.fill();
+      } else {
+        const ry = Math.max(padT + 4, yOf(b.h) - 5);
+        ctx.fillStyle = colGold;
+        ctx.beginPath(); ctx.arc(rx, ry, isSel ? 3 : 2, 0, Math.PI * 2); ctx.fill();
+      }
+      if (isSel) {
+        ctx.strokeStyle = colGold;
+        ctx.lineWidth = 1.4;
+        ctx.strokeRect(rx - Math.max(3.5, bw / 2 + 2), padT, Math.max(7, bw + 4), plotH);
+      }
+    }
+
     // 8. Trục thời gian dưới cùng
     ctx.fillStyle = colMuted;
-    ctx.font = '7.8px monospace';
+    ctx.font = '7.6px monospace';
     ctx.textAlign = 'center';
     const marks = [0, Math.floor((bars.length - 1) / 2), bars.length - 1];
     for (const mi of marks) {
-      if (bars[mi]) ctx.fillText(_fmtDateShortUtc7(bars[mi].t), Math.max(24, Math.min(padL + plotW - 24, xOf(mi))), H - 5);
+      if (bars[mi]) ctx.fillText(_fmtDateTimeUtc7(bars[mi].t, fib.tf), Math.max(34, Math.min(padL + plotW - 34, xOf(mi))), H - 5);
     }
 
-    // 9. Crosshair tương tác khi rê chuột / chạm màn hình
+    // 9. Crosshair tương tác khi rê chuột / chạm màn hình / chọn nến đảo chiều
     const hi = _htfUiState.hoverIdx;
     if (hi >= 0 && hi < bars.length) {
       const b = bars[hi];
@@ -15208,8 +15439,10 @@
       if (tip) {
         const retrB = fib.isUp ? ((fib.swingHigh.h - b.c) / fib.range) * 100 : ((b.c - fib.swingLow.l) / fib.range) * 100;
         const pTxt = pv ? ` | vs P: ${(b.c - pv.P >= 0 ? '+' : '')}${fmtP(b.c - pv.P, sym)}` : '';
+        const rv = revMap.get(hi);
+        const rvTxt = rv ? `<br><span style="color:${rv.dir === 'bull' ? '#34d399' : (rv.dir === 'bear' ? '#f87171' : '#f0c75e')}">🕯 ${rv.name} (${rv.tag}) · ${_fmtTimeAgoUtc7(b.t)}</span>` : '';
         tip.style.display = 'block';
-        tip.innerHTML = `${_fmtDateShortUtc7(b.t)} · O:${fmtP(b.o, sym)} H:${fmtP(b.h, sym)} L:${fmtP(b.l, sym)} C:<b>${fmtP(b.c, sym)}</b><br>Fib: <b>${retrB.toFixed(1)}%</b>${pTxt}`;
+        tip.innerHTML = `${_fmtDateTimeUtc7(b.t, fib.tf)} · O:${fmtP(b.o, sym)} H:${fmtP(b.h, sym)} L:${fmtP(b.l, sym)} C:<b>${fmtP(b.c, sym)}</b><br>Fib: <b>${retrB.toFixed(1)}%</b>${pTxt}${rvTxt}`;
       }
     } else if (tip) {
       tip.style.display = 'none';
