@@ -24,7 +24,7 @@ let lastPrice = null;
 let lastBid = null;
 let lastAsk = null;
 let lastTickTime = null;
-const SERVER_VERSION = '1.3-diag';
+const SERVER_VERSION = '1.4-diag';
 const diag = {
   lastWsUrl: '',
   lastOpenAt: null,
@@ -34,6 +34,8 @@ const diag = {
   lastCloseCode: null,
   lastCloseReason: '',
   closeCount: 0,
+  lastErrorEvent: '',
+  httpProbe: null,
 };
 
 function hasEnvCreds() {
@@ -299,7 +301,7 @@ async function connectExnessStream() {
   diag.lastWsUrl = wsUrl;
   console.log(`[Exness] Connecting ${wsUrl} ...`);
 
-  const ws = new WebSocket(wsUrl, { headers });
+  const ws = new WebSocket(wsUrl, { headers, perMessageDeflate: false, handshakeTimeout: 10000 });
   exnessWs = ws;
 
   ws.on('open', () => {
@@ -378,8 +380,10 @@ async function connectExnessStream() {
 
   ws.on('error', (err) => {
     if (ws !== exnessWs) return;
-    console.error('[Exness] WS error:', err.message);
-    setExnessState('error', err.message);
+    const detail = `${err.code ? err.code + ': ' : ''}${err.message || err}`;
+    diag.lastErrorEvent = detail;
+    console.error('[Exness] WS error:', detail);
+    setExnessState('error', detail);
   });
 
   ws.on('close', (code, reason) => {
@@ -388,10 +392,22 @@ async function connectExnessStream() {
     diag.closeCount += 1;
     diag.lastCloseCode = code;
     diag.lastCloseReason = reasonStr;
-    const msg = `Exness đóng kết nối (${code}) ${reasonStr}`.trim();
+    const msg = diag.lastErrorEvent
+      ? `Exness 1006 · ${diag.lastErrorEvent}`
+      : `Exness đóng kết nối (${code}) ${reasonStr}`.trim();
     console.warn('[Exness]', msg);
     setExnessState('error', msg);
     exnessWs = null;
+    if (code === 1006 && !diag.lastUpgradeStatus) {
+      fetch(`https://${accessPoint}${wsPath}`, { method: 'GET', headers: signExnessRequest({ method: 'GET', path: wsPath, query: '', body: '', apiKey, privateKey: secretKey, idempotencyKey: '' }) })
+        .then(async (r) => {
+          const b = (await r.text()).slice(0, 240);
+          diag.httpProbe = { status: r.status, contentType: r.headers.get('content-type') || '', body: b };
+        })
+        .catch((pe) => {
+          diag.httpProbe = { error: `${pe.code ? pe.code + ': ' : ''}${pe.message}` };
+        });
+    }
     scheduleReconnect();
   });
 }
