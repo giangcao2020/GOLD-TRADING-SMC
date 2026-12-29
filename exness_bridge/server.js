@@ -1,0 +1,390 @@
+'use strict';
+
+require('dotenv').config();
+const http = require('http');
+const crypto = require('crypto');
+const WebSocket = require('ws');
+
+const PORT = Number(process.env.PORT || 8787);
+const GATEWAY_HOST = (process.env.EXNESS_GATEWAY_HOST || 'https://api.exness.com').replace(/\/+$/, '');
+const USER_AGENT = process.env.EXNESS_USER_AGENT || 'GOLD-TRADING-SMC-Bridge/1.0';
+
+let exnessWs = null;
+let reconnectTimer = null;
+let reconnectDelayMs = 2000;
+let currentCreds = {
+  accountId: (process.env.EXNESS_ACCOUNT_ID || '').trim(),
+  apiKey: (process.env.EXNESS_API_KEY || '').trim(),
+  secretKey: (process.env.EXNESS_PRIVATE_KEY || '').trim(),
+  instrument: (process.env.EXNESS_INSTRUMENT || 'XAUUSD').trim().toUpperCase() || 'XAUUSD',
+};
+let exnessState = 'idle'; // idle | connecting | connected | subscribed | error
+let lastError = '';
+let lastPrice = null;
+let lastBid = null;
+let lastAsk = null;
+let lastTickTime = null;
+
+function hasEnvCreds() {
+  return Boolean(
+    (process.env.EXNESS_ACCOUNT_ID || '').trim() &&
+    (process.env.EXNESS_API_KEY || '').trim() &&
+    (process.env.EXNESS_PRIVATE_KEY || '').trim()
+  );
+}
+
+function base64UrlEncode(input) {
+  const buf = Buffer.isBuffer(input) ? input : Buffer.from(String(input), 'utf8');
+  return buf.toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+}
+
+/**
+ * Chuẩn hóa Ed25519 Private Key từ:
+ * 1) PEM PKCS#8 (-----BEGIN PRIVATE KEY-----...)
+ * 2) Raw 32-byte seed dạng base64 / hex (tự bọc sang PKCS#8 DER)
+ */
+function parseEd25519PrivateKey(rawKey) {
+  const clean = String(rawKey || '').replace(/\\n/g, '\n').trim();
+  if (!clean) throw new Error('Thiếu EXNESS_PRIVATE_KEY / Secret Key');
+  if (clean.includes('BEGIN PRIVATE KEY')) {
+    return crypto.createPrivateKey({ key: clean, format: 'pem' });
+  }
+  let seed = null;
+  if (/^[0-9a-fA-F]{64}$/.test(clean)) {
+    seed = Buffer.from(clean, 'hex');
+  } else {
+    const b = Buffer.from(clean, 'base64');
+    if (b.length === 32) seed = b;
+    else if (b.length === 64) seed = b.subarray(0, 32);
+    else if (b.length > 32) {
+      try {
+        return crypto.createPrivateKey({ key: b, format: 'der', type: 'pkcs8' });
+      } catch (e) {}
+    }
+  }
+  if (seed && seed.length === 32) {
+    // Prefix ASN.1 DER PKCS#8 chuẩn cho Ed25519 seed 32-byte
+    const pkcs8Prefix = Buffer.from('302e020100300506032b657004220420', 'hex');
+    return crypto.createPrivateKey({ key: Buffer.concat([pkcs8Prefix, seed]), format: 'der', type: 'pkcs8' });
+  }
+  throw new Error('Không nhận diện được định dạng Private Key Ed25519 (cần PEM PKCS#8 hoặc seed 32-byte base64/hex)');
+}
+
+/**
+ * Ký request / WebSocket handshake theo chuẩn Exness API (Ed25519).
+ * LƯU Ý: Nếu Exness trả lỗi sai chữ ký, hãy đối chiếu lại cấu trúc JSON EXN-DATA
+ * trên trang Request Signing trong Developer Portal của bạn.
+ */
+function signExnessRequest({ method, path, query = '', body = '', apiKey, privateKey, idempotencyKey = '' }) {
+  const timestamp = String(Math.floor(Date.now() / 1000));
+  const payloadObj = {
+    method: method.toUpperCase(),
+    path,
+    query,
+    body,
+    timestamp,
+  };
+  const exnData = base64UrlEncode(JSON.stringify(payloadObj));
+  const privKeyObj = parseEd25519PrivateKey(privateKey);
+  const signature = crypto.sign(null, Buffer.from(exnData, 'utf8'), privKeyObj);
+  const exnSign = base64UrlEncode(signature);
+
+  return {
+    'User-Agent': USER_AGENT,
+    'EXN-API-KEY': apiKey,
+    'EXN-IDEMPOTENCY-KEY': idempotencyKey,
+    'EXN-TIMESTAMP': timestamp,
+    'EXN-SIGN-VERSION': '1',
+    'EXN-DATA': exnData,
+    'EXN-SIGN': exnSign,
+  };
+}
+
+/**
+ * Bước 1: Gọi Host Discovery API để lấy Access Point host cho Account ID.
+ */
+async function resolveAccessPoint({ accountId, apiKey, secretKey }) {
+  const path = '/v1/trading/access-point';
+  const query = `account_id=${encodeURIComponent(accountId)}`;
+  const headers = signExnessRequest({
+    method: 'GET',
+    path,
+    query,
+    body: '',
+    apiKey,
+    privateKey: secretKey,
+    idempotencyKey: '',
+  });
+  const url = `${GATEWAY_HOST}${path}?${query}`;
+  const res = await fetch(url, { method: 'GET', headers });
+  const text = await res.text();
+  if (!res.ok) {
+    throw new Error(`Host Discovery HTTP ${res.status}: ${text.slice(0, 200)}`);
+  }
+  let data = {};
+  try { data = JSON.parse(text); } catch (e) {}
+  const ap = data.access_point || data.host || data.accessPoint || data?.data?.access_point || data?.data?.host;
+  if (!ap) {
+    throw new Error(`Không tìm thấy access_point trong phản hồi Host Discovery: ${text.slice(0, 200)}`);
+  }
+  return String(ap).replace(/^https?:\/\//i, '').replace(/^wss?:\/\//i, '').replace(/\/+$/, '');
+}
+
+// ==================== HTTP SERVER (/health) + WS SERVER ====================
+const server = http.createServer((req, res) => {
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+  if (req.method === 'OPTIONS') {
+    res.writeHead(204);
+    res.end();
+    return;
+  }
+  if (req.url && req.url.startsWith('/health')) {
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({
+      ok: true,
+      exnessState,
+      lastError,
+      instrument: currentCreds.instrument,
+      hasEnvCreds: hasEnvCreds(),
+      lastPrice,
+      lastBid,
+      lastAsk,
+      lastTickTime,
+    }));
+    return;
+  }
+  res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
+  res.end('Exness GOLD-TRADING-SMC Bridge is running.\n');
+});
+
+const wss = new WebSocket.Server({ server });
+
+function broadcast(obj) {
+  const raw = JSON.stringify(obj);
+  for (const client of wss.clients) {
+    if (client.readyState === WebSocket.OPEN) {
+      client.send(raw);
+    }
+  }
+}
+
+function setExnessState(st, msg = '') {
+  exnessState = st;
+  if (st === 'error') lastError = msg;
+  else if (st === 'connected' || st === 'subscribed') lastError = '';
+  broadcast({ type: 'status', state: st, message: msg || st, instrument: currentCreds.instrument });
+}
+
+function normalizeTick(msg, fallbackInstrument) {
+  if (!msg || typeof msg !== 'object') return null;
+  const src = msg.tick || msg.data || msg.payload || msg;
+  if (!src || typeof src !== 'object') return null;
+
+  const bid = Number.isFinite(+src.bid) ? +src.bid : (Number.isFinite(+src.b) ? +src.b : null);
+  const ask = Number.isFinite(+src.ask) ? +src.ask : (Number.isFinite(+src.a) ? +src.a : null);
+  const price = Number.isFinite(+src.price)
+    ? +src.price
+    : (bid !== null && ask !== null ? (bid + ask) / 2 : (bid ?? ask));
+
+  if (!Number.isFinite(price) || price <= 0) return null;
+  const rawTime = src.time ?? src.timestamp ?? src.ts ?? msg.timestamp ?? Date.now();
+  const time = Number.isFinite(+rawTime)
+    ? (+rawTime < 1e12 ? +rawTime * 1000 : +rawTime)
+    : (Date.parse(rawTime) || Date.now());
+
+  return {
+    type: 'tick',
+    instrument: String(src.instrument || src.symbol || fallbackInstrument || 'XAUUSD').toUpperCase(),
+    bid,
+    ask,
+    price,
+    time,
+  };
+}
+
+function stopExnessStream() {
+  clearTimeout(reconnectTimer);
+  reconnectTimer = null;
+  if (exnessWs) {
+    try { exnessWs.removeAllListeners(); exnessWs.close(); } catch (e) {}
+    exnessWs = null;
+  }
+}
+
+function scheduleReconnect() {
+  if (reconnectTimer) return;
+  const wait = reconnectDelayMs;
+  reconnectDelayMs = Math.min(30000, Math.round(reconnectDelayMs * 1.5));
+  reconnectTimer = setTimeout(() => {
+    reconnectTimer = null;
+    connectExnessStream().catch((err) => {
+      console.error('[Exness] Lỗi reconnect:', err.message);
+      setExnessState('error', err.message);
+      scheduleReconnect();
+    });
+  }, wait);
+}
+
+async function connectExnessStream() {
+  const { accountId, apiKey, secretKey, instrument } = currentCreds;
+  if (!accountId || !apiKey || !secretKey) {
+    setExnessState('idle', 'Chưa đủ Account ID / API Key / Private Key');
+    return;
+  }
+  stopExnessStream();
+  setExnessState('connecting', `Đang tìm Access Point cho tài khoản ${accountId}...`);
+
+  const accessPoint = await resolveAccessPoint({ accountId, apiKey, secretKey });
+  const wsPath = `/v1/server-events/accounts/${encodeURIComponent(accountId)}/ws/ticks`;
+  const headers = signExnessRequest({
+    method: 'GET',
+    path: wsPath,
+    query: '',
+    body: '',
+    apiKey,
+    privateKey: secretKey,
+    idempotencyKey: '',
+  });
+  const wsUrl = `wss://${accessPoint}${wsPath}`;
+  console.log(`[Exness] Connecting ${wsUrl} ...`);
+
+  const ws = new WebSocket(wsUrl, { headers });
+  exnessWs = ws;
+
+  ws.on('open', () => {
+    if (ws !== exnessWs) return;
+    reconnectDelayMs = 2000;
+    setExnessState('connected', `Đã nối Exness · đang đăng ký ${instrument}`);
+    const subPayload = {
+      id: `ticks-${instrument.toLowerCase()}-1`,
+      subscribe: {
+        event: 'ticks',
+        instruments: [instrument],
+        'send-last-ticks-on-subscribe': true,
+      },
+    };
+    ws.send(JSON.stringify(subPayload));
+    setExnessState('subscribed', `Đang nhận giá live ${instrument}`);
+  });
+
+  ws.on('message', (data) => {
+    if (ws !== exnessWs) return;
+    let parsed = null;
+    try { parsed = JSON.parse(data.toString()); } catch (e) { return; }
+
+    // Có thể Exness trả mảng ticks hoặc 1 object tick
+    if (Array.isArray(parsed)) {
+      for (const item of parsed) {
+        const tick = normalizeTick(item, instrument);
+        if (tick) {
+          lastPrice = tick.price;
+          lastBid = tick.bid;
+          lastAsk = tick.ask;
+          lastTickTime = tick.time;
+          broadcast(tick);
+        }
+      }
+      return;
+    }
+
+    if (parsed.error || parsed.code >= 3000) {
+      const errMsg = parsed.error?.message || parsed.message || JSON.stringify(parsed);
+      console.error('[Exness] API error:', errMsg);
+      setExnessState('error', errMsg);
+      return;
+    }
+
+    const tick = normalizeTick(parsed, instrument);
+    if (tick) {
+      lastPrice = tick.price;
+      lastBid = tick.bid;
+      lastAsk = tick.ask;
+      lastTickTime = tick.time;
+      broadcast(tick);
+    }
+  });
+
+  ws.on('error', (err) => {
+    if (ws !== exnessWs) return;
+    console.error('[Exness] WS error:', err.message);
+    setExnessState('error', err.message);
+  });
+
+  ws.on('close', (code, reason) => {
+    if (ws !== exnessWs) return;
+    const msg = `Exness đóng kết nối (${code}) ${reason ? reason.toString() : ''}`.trim();
+    console.warn('[Exness]', msg);
+    setExnessState('error', msg);
+    exnessWs = null;
+    scheduleReconnect();
+  });
+}
+
+wss.on('connection', (client) => {
+  client.send(JSON.stringify({ type: 'status', state: exnessState, message: lastError || exnessState, instrument: currentCreds.instrument }));
+  if (lastPrice !== null) {
+    client.send(JSON.stringify({
+      type: 'tick',
+      instrument: currentCreds.instrument,
+      bid: lastBid,
+      ask: lastAsk,
+      price: lastPrice,
+      time: lastTickTime || Date.now(),
+    }));
+  }
+
+  client.on('message', async (raw) => {
+    let msg = null;
+    try { msg = JSON.parse(raw.toString()); } catch (e) { return; }
+    if (msg && msg.type === 'auth_and_subscribe') {
+      // Ưu tiên thông tin trong .env; chỉ dùng key từ trình duyệt nếu .env chưa điền
+      const envAcc = (process.env.EXNESS_ACCOUNT_ID || '').trim();
+      const envApi = (process.env.EXNESS_API_KEY || '').trim();
+      const envSec = (process.env.EXNESS_PRIVATE_KEY || '').trim();
+
+      const nextAcc = envAcc || String(msg.accountId || '').trim();
+      const nextApi = envApi || String(msg.apiKey || '').trim();
+      const nextSec = envSec || String(msg.secretKey || '').trim();
+      const nextInst = String(msg.instrument || process.env.EXNESS_INSTRUMENT || 'XAUUSD').trim().toUpperCase() || 'XAUUSD';
+
+      const changed = (
+        nextAcc !== currentCreds.accountId ||
+        nextApi !== currentCreds.apiKey ||
+        nextSec !== currentCreds.secretKey ||
+        nextInst !== currentCreds.instrument
+      );
+
+      currentCreds = { accountId: nextAcc, apiKey: nextApi, secretKey: nextSec, instrument: nextInst };
+
+      if (!nextAcc || !nextApi || !nextSec) {
+        setExnessState('idle', 'Vui lòng điền Account ID, API Key và Private Key (trong .env hoặc trên giao diện web)');
+        return;
+      }
+
+      if (changed || !exnessWs || exnessWs.readyState === WebSocket.CLOSED) {
+        try {
+          await connectExnessStream();
+        } catch (err) {
+          console.error('[Exness] Connect failed:', err.message);
+          setExnessState('error', err.message);
+          scheduleReconnect();
+        }
+      }
+    }
+  });
+});
+
+server.listen(PORT, () => {
+  console.log(`Exness GOLD-TRADING-SMC Bridge chạy tại http://localhost:${PORT} (ws://localhost:${PORT})`);
+  if (hasEnvCreds()) {
+    connectExnessStream().catch((err) => {
+      console.error('[Exness] Khởi động lỗi:', err.message);
+      setExnessState('error', err.message);
+      scheduleReconnect();
+    });
+  } else {
+    console.log('Chưa thấy đủ biến môi trường trong .env — sẽ chờ bạn nhập Account ID / API Key / Private Key từ giao diện web.');
+  }
+});
