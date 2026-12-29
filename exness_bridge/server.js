@@ -24,6 +24,17 @@ let lastPrice = null;
 let lastBid = null;
 let lastAsk = null;
 let lastTickTime = null;
+const SERVER_VERSION = '1.3-diag';
+const diag = {
+  lastWsUrl: '',
+  lastOpenAt: null,
+  lastUpgradeStatus: null,
+  lastUpgradeBody: '',
+  lastMsgPreview: '',
+  lastCloseCode: null,
+  lastCloseReason: '',
+  closeCount: 0,
+};
 
 function hasEnvCreds() {
   return Boolean(
@@ -179,6 +190,7 @@ const server = http.createServer((req, res) => {
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({
       ok: true,
+      version: SERVER_VERSION,
       exnessState,
       lastError,
       instrument: currentCreds.instrument,
@@ -187,6 +199,7 @@ const server = http.createServer((req, res) => {
       lastBid,
       lastAsk,
       lastTickTime,
+      diag,
     }));
     return;
   }
@@ -283,6 +296,7 @@ async function connectExnessStream() {
     idempotencyKey: '',
   });
   const wsUrl = `wss://${accessPoint}${wsPath}`;
+  diag.lastWsUrl = wsUrl;
   console.log(`[Exness] Connecting ${wsUrl} ...`);
 
   const ws = new WebSocket(wsUrl, { headers });
@@ -291,6 +305,9 @@ async function connectExnessStream() {
   ws.on('open', () => {
     if (ws !== exnessWs) return;
     reconnectDelayMs = 2000;
+    diag.lastOpenAt = new Date().toISOString();
+    diag.lastUpgradeStatus = 101;
+    diag.lastUpgradeBody = '';
     setExnessState('connected', `Đã nối Exness · đang đăng ký ${instrument}`);
     const subPayload = {
       id: `ticks-${instrument.toLowerCase()}-1`,
@@ -307,7 +324,9 @@ async function connectExnessStream() {
   ws.on('message', (data) => {
     if (ws !== exnessWs) return;
     let parsed = null;
-    try { parsed = JSON.parse(data.toString()); } catch (e) { return; }
+    const rawStr = data.toString();
+    diag.lastMsgPreview = rawStr.slice(0, 240);
+    try { parsed = JSON.parse(rawStr); } catch (e) { return; }
 
     // Có thể Exness trả mảng ticks hoặc 1 object tick
     if (Array.isArray(parsed)) {
@@ -347,6 +366,8 @@ async function connectExnessStream() {
     res.on('data', (c) => chunks.push(c));
     res.on('end', () => {
       const body = Buffer.concat(chunks).toString('utf8').slice(0, 300);
+      diag.lastUpgradeStatus = res.statusCode;
+      diag.lastUpgradeBody = body || res.statusMessage || '';
       const msg = `WS Upgrade HTTP ${res.statusCode}: ${body || res.statusMessage}`;
       console.error('[Exness]', msg);
       setExnessState('error', msg);
@@ -363,7 +384,11 @@ async function connectExnessStream() {
 
   ws.on('close', (code, reason) => {
     if (ws !== exnessWs) return;
-    const msg = `Exness đóng kết nối (${code}) ${reason ? reason.toString() : ''}`.trim();
+    const reasonStr = reason ? reason.toString() : '';
+    diag.closeCount += 1;
+    diag.lastCloseCode = code;
+    diag.lastCloseReason = reasonStr;
+    const msg = `Exness đóng kết nối (${code}) ${reasonStr}`.trim();
     console.warn('[Exness]', msg);
     setExnessState('error', msg);
     exnessWs = null;
