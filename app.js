@@ -156,6 +156,7 @@
     }),
     sigHistory: storage.get('t49_sig_hist_v48', []),
     shFilter: 'all',
+    shConfirmFilter: 'all', // V14.2: M15 closed-candle confirmation filter (all/rejection/acceptance/waiting)
     shTimeFilter: 'day',
     smcMinFitFilter: 0,
     fibOteOtfFilter: 'all',
@@ -14422,46 +14423,72 @@
   }
 
   function _aeCheckClosedReaction(bars, lo, hi, side, tfLbl) {
-    // CHỈ kiểm tra các nến ĐÃ ĐÓNG (không dùng nến đang chạy để tránh repaint)
-    if (!bars || !bars.length) return { confirmed: false, note: `Chưa có nến ${tfLbl} đóng`, bar: null };
-    const tol = Math.max((hi - lo) * 0.25, Math.abs(hi) * 0.0003);
-    const tail = bars.slice(-2);
-    for (let i = tail.length - 1; i >= 0; i--) {
-      const b = tail[i];
-      const prev = bars[bars.length - 2 - (tail.length - 1 - i)] || null;
-      const rng = Math.max(1e-6, b.h - b.l);
-      const bodyPct = (Math.abs(b.c - b.o) / rng) * 100;
-      const upperWickPct = ((b.h - Math.max(b.o, b.c)) / rng) * 100;
-      const lowerWickPct = ((Math.min(b.o, b.c) - b.l) / rng) * 100;
-      const touched = b.h >= lo - tol && b.l <= hi + tol;
+    // V14.2: chỉ dùng nến M15 đã đóng; không fallback sang H1 và không dùng nến đang chạy.
+    if (!Array.isArray(bars) || !bars.length) {
+      return { confirmed: false, accepted: false, status: 'waiting', note: `Chưa có nến ${tfLbl} đóng`, bar: null };
+    }
+    const zoneLo = Math.min(Number(lo), Number(hi));
+    const zoneHi = Math.max(Number(lo), Number(hi));
+    const tol = Math.max((zoneHi - zoneLo) * 0.08, Math.abs(zoneHi) * 0.00005);
+    // Quét các nến đóng gần nhất để không bỏ lỡ phản ứng nếu lần render bị trễ.
+    const tailStart = Math.max(0, bars.length - 8);
+    for (let i = bars.length - 1; i >= tailStart; i--) {
+      const b = bars[i];
+      const prev = bars[i - 1] || null;
+      if (![b?.t, b?.o, b?.h, b?.l, b?.c].every(v => Number.isFinite(Number(v)))) continue;
+      const rng = Math.max(1e-9, Number(b.h) - Number(b.l));
+      const bodyPct = (Math.abs(Number(b.c) - Number(b.o)) / rng) * 100;
+      const upperWickPct = ((Number(b.h) - Math.max(Number(b.o), Number(b.c))) / rng) * 100;
+      const lowerWickPct = ((Math.min(Number(b.o), Number(b.c)) - Number(b.l)) / rng) * 100;
+      const touched = Number(b.h) >= zoneLo - tol && Number(b.l) <= zoneHi + tol;
+
+      // Acceptance = nến đóng xuyên cạnh ngoài sau khi tiếp cận vùng (kể cả nến phá có thân mở/đóng vượt vùng).
+      // Với setup SELL, đóng trên kháng cự là acceptance tăng; với BUY, đóng dưới hỗ trợ là acceptance giảm.
+      const accepted = side === 'short'
+        ? Number(b.c) > zoneHi + tol && (Number(b.o) <= zoneHi + tol || (prev && Number(prev.c) <= zoneHi + tol))
+        : Number(b.c) < zoneLo - tol && (Number(b.o) >= zoneLo - tol || (prev && Number(prev.c) >= zoneLo - tol));
+      if (accepted) {
+        return {
+          confirmed: false, accepted: true, status: 'acceptance', bar: b, tfLbl,
+          triggerPrice: Number(b.c), triggerTime: Number(b.t),
+          note: side === 'short'
+            ? `${tfLbl} Acceptance: đóng trên vùng kháng cự — SELL bị vô hiệu tại vùng này`
+            : `${tfLbl} Acceptance: đóng dưới vùng hỗ trợ — BUY bị vô hiệu tại vùng này`
+        };
+      }
+
       if (!touched) continue;
       if (side === 'short') {
-        const isEng = prev && b.c < b.o && prev.c > prev.o && b.c <= prev.o && b.o >= prev.c;
-        if (upperWickPct >= 38 || isEng || (b.c < b.o && bodyPct >= 55 && b.c <= hi)) {
+        const isEng = !!(prev && Number(b.c) < Number(b.o) && Number(prev.c) > Number(prev.o) && Number(b.c) <= Number(prev.o) && Number(b.o) >= Number(prev.c));
+        const rejected = Number(b.c) < zoneHi + tol && (
+          upperWickPct >= 38 || isEng || (Number(b.c) < Number(b.o) && bodyPct >= 55 && Number(b.c) <= (zoneLo + zoneHi) / 2)
+        );
+        if (rejected) {
           return {
-            confirmed: true,
-            bar: b,
-            tfLbl,
-            triggerPrice: Number(b.c),
-            triggerTime: Number(b.t),
-            note: isEng ? `${tfLbl} Bearish Engulfing đóng xác nhận` : (upperWickPct >= 38 ? `${tfLbl} đóng râu trên ${Math.round(upperWickPct)}% (bearish rejection)` : `${tfLbl} nến giảm thân ${Math.round(bodyPct)}% đóng từ chối`)
+            confirmed: true, accepted: false, status: 'rejection', bar: b, tfLbl,
+            triggerPrice: Number(b.c), triggerTime: Number(b.t),
+            note: isEng ? `${tfLbl} Bearish Engulfing đóng từ chối` : (upperWickPct >= 38 ? `${tfLbl} râu trên ${Math.round(upperWickPct)}% · Bearish Rejection` : `${tfLbl} nến giảm thân ${Math.round(bodyPct)}% · đóng từ chối`)
           };
         }
       } else {
-        const isEng = prev && b.c > b.o && prev.c < prev.o && b.c >= prev.o && b.o <= prev.c;
-        if (lowerWickPct >= 38 || isEng || (b.c > b.o && bodyPct >= 55 && b.c >= lo)) {
+        const isEng = !!(prev && Number(b.c) > Number(b.o) && Number(prev.c) < Number(prev.o) && Number(b.c) >= Number(prev.o) && Number(b.o) <= Number(prev.c));
+        const rejected = Number(b.c) > zoneLo - tol && (
+          lowerWickPct >= 38 || isEng || (Number(b.c) > Number(b.o) && bodyPct >= 55 && Number(b.c) >= (zoneLo + zoneHi) / 2)
+        );
+        if (rejected) {
           return {
-            confirmed: true,
-            bar: b,
-            tfLbl,
-            triggerPrice: Number(b.c),
-            triggerTime: Number(b.t),
-            note: isEng ? `${tfLbl} Bullish Engulfing đóng xác nhận` : (lowerWickPct >= 38 ? `${tfLbl} đóng rút chân ${Math.round(lowerWickPct)}% (bullish reaction)` : `${tfLbl} nến tăng thân ${Math.round(bodyPct)}% đóng xác nhận`)
+            confirmed: true, accepted: false, status: 'rejection', bar: b, tfLbl,
+            triggerPrice: Number(b.c), triggerTime: Number(b.t),
+            note: isEng ? `${tfLbl} Bullish Engulfing đóng từ chối` : (lowerWickPct >= 38 ? `${tfLbl} rút chân ${Math.round(lowerWickPct)}% · Bullish Rejection` : `${tfLbl} nến tăng thân ${Math.round(bodyPct)}% · đóng xác nhận`)
           };
         }
       }
     }
-    return { confirmed: false, note: side === 'short' ? `Chờ nến ${tfLbl} đóng từ chối giảm` : `Chờ nến ${tfLbl} đóng phản ứng tăng`, bar: null };
+    return {
+      confirmed: false, accepted: false, status: 'waiting',
+      note: side === 'short' ? `Chờ nến ${tfLbl} đóng từ chối hoặc phá lên vùng` : `Chờ nến ${tfLbl} đóng từ chối hoặc phá xuống vùng`,
+      bar: null
+    };
   }
 
   function _aeLoadLocked() {
@@ -14617,19 +14644,18 @@
       const rr1 = Number((Math.abs(tp1 - mid) / risk).toFixed(2));
       const rr2 = Number((Math.abs(tp2 - mid) / risk).toFixed(2));
       const active = inZone(lo, hi);
-      // Ưu tiên kiểm tra nến M15 ĐÃ ĐÓNG, nếu chưa có thì check H1 ĐÃ ĐÓNG
-      const rxM15 = _aeCheckClosedReaction(m15, lo, hi, side, 'M15');
-      const rxH1 = !rxM15.confirmed ? _aeCheckClosedReaction(h1.slice(-2), lo, hi, side, 'H1') : rxM15;
-      const rx = rxM15.confirmed ? rxM15 : (rxH1.confirmed ? rxH1 : rxM15);
+      // V14.2: M15 là khung xác nhận duy nhất; chỉ nến đã đóng mới được xét.
+      const rx = _aeCheckClosedReaction(m15, lo, hi, side, 'M15');
       const dist = mid - cur;
       const distLbl = active ? '● ĐANG TRONG VÙNG' : `${dist >= 0 ? '+' : ''}${round(dist)} giá`;
       return {
         id, side, title, lo: round(lo), hi: round(hi), mid: round(mid),
         sl: round(sl), tp1: round(tp1), tp2: round(tp2), rr1, rr2, desc,
-        active, confirmed: rx.confirmed, rxNote: rx.note,
-        triggerPrice: rx.confirmed ? round(rx.triggerPrice) : null,
-        triggerTime: rx.confirmed ? rx.triggerTime : null,
-        triggerTf: rx.confirmed ? rx.tfLbl : null,
+        active, confirmed: rx.status === 'rejection', accepted: rx.status === 'acceptance',
+        confirmStatus: rx.status, rxNote: rx.note,
+        triggerPrice: (rx.status === 'rejection' || rx.status === 'acceptance') ? round(rx.triggerPrice) : null,
+        triggerTime: (rx.status === 'rejection' || rx.status === 'acceptance') ? rx.triggerTime : null,
+        triggerTf: rx.tfLbl || 'M15',
         distLbl
       };
     };
@@ -14825,6 +14851,7 @@
     }
 
     const fltMode = state.shFilter || 'all';
+    const confirmMode = state.shConfirmFilter || 'all';
     $$('.sh-flt-btn').forEach(b => b.classList.toggle('active', b.dataset.shflt === fltMode));
 
     if (fltMode === 'levels') {
@@ -14841,13 +14868,32 @@
       return;
     }
 
-    const showPlans = plan.plans.filter(p => fltMode === 'all' ? true : p.side === fltMode);
-    listBox.innerHTML = showPlans.map(p => {
+    const confirmCounts = {
+      all: plan.plans.length,
+      rejection: plan.plans.filter(p => p.confirmStatus === 'rejection').length,
+      acceptance: plan.plans.filter(p => p.confirmStatus === 'acceptance').length,
+      waiting: plan.plans.filter(p => p.confirmStatus === 'waiting').length
+    };
+    const confirmBar = `<div class="sh-confirm-filter" style="display:flex;gap:5px;flex-wrap:wrap;margin:6px 0 7px">
+      ${[
+        ['all', `Tất cả (${confirmCounts.all})`],
+        ['rejection', `Rejection (${confirmCounts.rejection})`],
+        ['acceptance', `Acceptance (${confirmCounts.acceptance})`],
+        ['waiting', `Chờ xác nhận (${confirmCounts.waiting})`]
+      ].map(([key, label]) => `<button type="button" class="sh-confirm-btn ${confirmMode === key ? 'active' : ''}" data-shconfirm="${key}" style="border:1px solid var(--border);border-radius:7px;padding:5px 8px;font-size:9px;font-weight:700;background:${confirmMode === key ? 'var(--gold)' : 'var(--bg-1)'};color:${confirmMode === key ? '#fff' : 'var(--text-2)'};cursor:pointer">${label}</button>`).join('')}
+    </div>`;
+    const showPlans = plan.plans.filter(p => {
+      const sideOk = fltMode === 'all' || p.side === fltMode;
+      const confirmOk = confirmMode === 'all' || p.confirmStatus === confirmMode;
+      return sideOk && confirmOk;
+    });
+    listBox.innerHTML = confirmBar + (showPlans.length ? showPlans.map(p => {
       const sideCls = p.side === 'short' ? 'down' : 'up';
-      const borderCol = p.confirmed ? (p.side === 'short' ? '#dc2626' : '#16a34a') : (p.active ? '#d97706' : 'var(--border)');
-      const stTxt = p.confirmed ? '🔒 CHỐT (NẾN ĐÓNG ✓)' : (p.active ? 'ĐANG CHẠM VÙNG' : p.distLbl);
-      const stBg = p.confirmed ? (p.side === 'short' ? '#fee2e2' : '#dcfce7') : (p.active ? '#fef3c7' : 'var(--bg-2)');
-      const stCol = p.confirmed ? (p.side === 'short' ? '#991b1b' : '#166534') : (p.active ? '#92400e' : 'var(--text-3)');
+      const borderCol = p.confirmed ? (p.side === 'short' ? '#dc2626' : '#16a34a') : (p.accepted ? '#b45309' : (p.active ? '#d97706' : 'var(--border)'));
+      const stTxt = p.confirmed ? '✓ REJECTION' : (p.accepted ? '⚠ ACCEPTANCE · VÔ HIỆU' : (p.active ? 'ĐANG CHẠM VÙNG' : p.distLbl));
+      const stBg = p.confirmed ? (p.side === 'short' ? '#fee2e2' : '#dcfce7') : (p.accepted ? '#fef3c7' : (p.active ? '#fef3c7' : 'var(--bg-2)'));
+      const stCol = p.confirmed ? (p.side === 'short' ? '#991b1b' : '#166534') : (p.accepted || p.active ? '#92400e' : 'var(--text-3)');
+      const timeLine = p.triggerTime ? ` · Thời gian đóng: <b>${fmtTimeUtc7(p.triggerTime)}</b> · Giá đóng: <b>${fmtP(p.triggerPrice, sym)}</b>` : '';
       return `<div class="sh-row ${p.active ? 'open' : 'pending'}" style="border-left:3px solid ${borderCol}">
         <div class="sh-top">
           <b><span class="${sideCls}">${p.side === 'short' ? 'SELL' : 'BUY'}</span> · ${fmtP(p.lo, sym)}–${fmtP(p.hi, sym)}</b>
@@ -14860,11 +14906,15 @@
           <div class="sh-tp-cell"><span>TP1</span><b class="up">${fmtP(p.tp1, sym)}</b><small>${p.rr1}R</small></div>
           <div class="sh-tp-cell"><span>TP2</span><b class="gold">${fmtP(p.tp2, sym)}</b><small>${p.rr2}R</small></div>
         </div>
-        <div style="margin-top:3px;font-size:8.8px;color:${p.confirmed ? sideCls : 'var(--text-3)'}">
-          Nến đóng cửa: <b>${p.rxNote}</b>${p.confirmed && p.triggerPrice != null ? ` · Giá chốt: <b>${fmtP(p.triggerPrice, sym)}</b>` : ''}
+        <div style="margin-top:3px;font-size:8.8px;color:${p.confirmed ? sideCls : (p.accepted ? '#b45309' : 'var(--text-3)')}">
+          M15 đóng cửa: <b>${p.rxNote}</b>${timeLine}
         </div>
       </div>`;
-    }).join('');
+    }).join('') : `<div style="font-size:10px;color:var(--text-3);padding:10px;text-align:center">Không có setup phù hợp bộ lọc xác nhận M15.</div>`);
+    $$('#shList [data-shconfirm]').forEach(btn => btn.addEventListener('click', () => {
+      state.shConfirmFilter = btn.dataset.shconfirm;
+      renderSignalHistoryCard();
+    }));
   }
 
   // ==================== PAPER TRADING ====================
