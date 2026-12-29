@@ -3017,3 +3017,48 @@ body {
 }
 #smc18Card .s18-empty { font-size: 10px; color: var(--text-3); padding: 8px; text-align: center; }
 #smc18Card .s18-foot { font-size: 9px; color: var(--text-3); margin-top: 6px; line-height: 1.35; }
+
+/* === 18 SMC Tabs, Journal & Backtest (v238) === */
+#smc18Card .s18-tabs {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 4px;
+  margin-bottom: 6px;
+}
+#smc18Card .s18-tab {
+  font-size: 9.8px;
+  font-weight: 600;
+  padding: 5px 4px;
+  border-radius: 6px;
+  border: 1px solid var(--border, rgba(148, 163, 184, 0.3));
+  background: var(--bg-2, rgba(148, 163, 184, 0.08));
+  color: var(--text-2);
+  cursor: pointer;
+}
+#smc18Card .s18-tab.active {
+  background: var(--gold, #f59e0b);
+  color: #111;
+  border-color: var(--gold, #f59e0b);
+  font-weight: 700;
+}
+#smc18Card .s18-j-acts {
+  display: flex;
+  gap: 4px;
+  margin-top: 4px;
+  flex-wrap: wrap;
+}
+#smc18Card .s18-bt-grps {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 4px;
+  margin-bottom: 5px;
+}
+#smc18Card .s18-bt-g {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 9.5px;
+  padding: 3px 6px;
+  border-radius: 4px;
+  background: var(--bg-2, rgba(148, 163, 184, 0.08));
+}

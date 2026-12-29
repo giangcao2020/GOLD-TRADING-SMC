@@ -7290,8 +7290,6 @@
     syncTfButtonsUI();
     try { renderChart(); } catch (e) { console.error('renderChart error:', e); }
     try { renderWatchlist(); } catch (e) { console.error('renderWatchlist error:', e); }
-    try { renderOteMethodCard(); } catch (e) { console.error('renderOteMethodCard error:', e); }
-    try { renderSmcSpecCard(); } catch (e) { console.error('renderSmcSpecCard error:', e); }
     try { renderSmc18Card(); } catch (e) { console.error('renderSmc18Card error:', e); }
     try { renderSignalsPanel(); } catch (e) { console.error('renderSignalsPanel error:', e); }
     try { renderFibExtLiveCard(); } catch (e) { console.error('renderFibExtLiveCard error:', e); }
@@ -8621,6 +8619,277 @@
     };
   }
 
+  // ---- Journal & Backtest engine for 18 SMC + Reversal Candle ----
+  const SMC18_JOURNAL_KEY = 't49_smc18_journal_v1';
+  if (!state.smc18Tab) state.smc18Tab = 'models'; // 'models' | 'journal' | 'bt'
+
+  function _smc18LoadJournal() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(SMC18_JOURNAL_KEY) || '[]');
+      return Array.isArray(raw) ? raw : [];
+    } catch (_) { return []; }
+  }
+
+  function _smc18SaveJournal(arr) {
+    try { localStorage.setItem(SMC18_JOURNAL_KEY, JSON.stringify(arr.slice(-120))); } catch (_) {}
+  }
+
+  function _smc18FmtTime(ts) {
+    if (!Number.isFinite(ts) || ts <= 0) return '—';
+    try {
+      const d = new Date(ts + 7 * 3600 * 1000);
+      return `${String(d.getUTCDate()).padStart(2, '0')}/${String(d.getUTCMonth() + 1).padStart(2, '0')} ${String(d.getUTCHours()).padStart(2, '0')}:${String(d.getUTCMinutes()).padStart(2, '0')}`;
+    } catch (_) { return '—'; }
+  }
+
+  function _smc18CalcStats(trades) {
+    const closed = trades.filter(t => t.status === 'WIN_TP1' || t.status === 'WIN_TP2' || t.status === 'LOSS_SL');
+    const wins = closed.filter(t => t.pnlR > 0).length;
+    const losses = closed.filter(t => t.pnlR < 0).length;
+    const wr = closed.length ? (wins / closed.length) * 100 : 0;
+    const netR = closed.reduce((s, t) => s + (Number(t.pnlR) || 0), 0);
+    const grossWin = closed.filter(t => t.pnlR > 0).reduce((s, t) => s + t.pnlR, 0);
+    const grossLoss = Math.abs(closed.filter(t => t.pnlR < 0).reduce((s, t) => s + t.pnlR, 0));
+    const pf = grossLoss > 0 ? (grossWin / grossLoss) : (grossWin > 0 ? 99 : 0);
+    let eq = 0, peak = 0, maxDd = 0;
+    for (const t of closed) {
+      eq += (Number(t.pnlR) || 0);
+      if (eq > peak) peak = eq;
+      const dd = peak - eq;
+      if (dd > maxDd) maxDd = dd;
+    }
+    const avgR = closed.length ? netR / closed.length : 0;
+    return { total: closed.length, open: trades.length - closed.length, wins, losses, wr, netR, pf, maxDd, avgR };
+  }
+
+  // Update open journal trades against subsequent closed M15 bars (pessimistic SL-first)
+  function _smc18SyncJournal(sym, res) {
+    const list = _smc18LoadJournal();
+    let changed = false;
+    const nowRef = Date.now();
+    const m15 = getClosedCandles(state.candles[keyOf(sym, '15m')] || [], '15m', nowRef);
+
+    // 1) Update existing open trades for this symbol
+    for (const tr of list) {
+      if (tr.sym !== sym || tr.status !== 'OPEN') continue;
+      const isLong = tr.side === 'long';
+      const afterBars = m15.filter(b => b.t > tr.entryT);
+      for (const b of afterBars) {
+        const hitSl = isLong ? (b.l <= tr.sl) : (b.h >= tr.sl);
+        const hitTp1 = isLong ? (b.h >= tr.tp1) : (b.l <= tr.tp1);
+        const hitTp2 = isLong ? (b.h >= tr.tp2) : (b.l <= tr.tp2);
+        if (hitSl) {
+          tr.status = tr.tp1Hit ? 'WIN_TP1' : 'LOSS_SL';
+          tr.exitP = tr.sl;
+          tr.exitT = b.t;
+          tr.pnlR = tr.tp1Hit ? +(0.5 * tr.rr1 - 0.5).toFixed(2) : -1.0;
+          changed = true;
+          break;
+        }
+        if (hitTp2) {
+          tr.tp1Hit = true;
+          tr.status = 'WIN_TP2';
+          tr.exitP = tr.tp2;
+          tr.exitT = b.t;
+          tr.pnlR = +(0.5 * tr.rr1 + 0.5 * tr.rr2).toFixed(2);
+          changed = true;
+          break;
+        }
+        if (hitTp1 && !tr.tp1Hit) {
+          tr.tp1Hit = true;
+          changed = true;
+        }
+      }
+    }
+
+    // 2) Auto-log newly confirmed setup (once per unique key)
+    if (res && res.ok && res.isConfirmed && res.topModel && res.topPlan && res.bestRev) {
+      const m = res.topModel;
+      const p = res.topPlan;
+      const lastBarT = m15.length ? m15[m15.length - 1].t : Date.now();
+      const key = `${sym}|${m.num}|${p.side}|${lastBarT}`;
+      const exists = list.some(x => x.key === key || (x.sym === sym && x.status === 'OPEN' && x.side === p.side));
+      if (!exists) {
+        list.push({
+          key,
+          id: `${Date.now()}_${Math.floor(Math.random() * 999)}`,
+          sym,
+          modelNum: m.num,
+          modelName: m.name,
+          grp: m.grp,
+          side: p.side,
+          entry: p.entry,
+          sl: p.sl,
+          tp1: p.tp1,
+          tp2: p.tp2,
+          rr1: +p.rr1.toFixed(2),
+          rr2: +p.rr2.toFixed(2),
+          revName: `${res.bestRev.name} (${res.bestRev.tf} ${res.bestRev.grade})`,
+          entryT: lastBarT,
+          exitT: 0,
+          exitP: null,
+          tp1Hit: false,
+          status: 'OPEN',
+          pnlR: 0
+        });
+        changed = true;
+      }
+    }
+
+    if (changed) _smc18SaveJournal(list);
+    return list;
+  }
+
+  // Real walk-forward backtest on closed M15 candles (no look-ahead, SL-first)
+  function _smc18RunBacktest(sym = state.sym) {
+    const nowRef = Date.now();
+    const m15 = getClosedCandles(state.candles[keyOf(sym, '15m')] || [], '15m', nowRef);
+    const h1 = getClosedCandles(state.candles[keyOf(sym, '1h')] || [], '1h', nowRef);
+    if (m15.length < 70 || h1.length < 25) {
+      return { ok: false, trades: [], stats: _smc18CalcStats([]), grpStats: {} };
+    }
+
+    const atrArr = calcATR(m15, 14);
+    const revs = detectReversalCandles(m15) || [];
+    const revMap = new Map();
+    for (const r of revs) revMap.set(r.idx, r);
+
+    const startIdx = Math.max(52, m15.length - 320);
+    const trades = [];
+    let open = null;
+
+    for (let i = startIdx; i < m15.length; i++) {
+      const b = m15[i];
+      const atr = atrArr[i];
+      if (!Number.isFinite(atr) || atr <= 0) continue;
+
+      // 1) Manage open position first (SL-first pessimistic)
+      if (open) {
+        const isLong = open.side === 'long';
+        const hitSl = isLong ? (b.l <= open.sl) : (b.h >= open.sl);
+        const hitTp1 = isLong ? (b.h >= open.tp1) : (b.l <= open.tp1);
+        const hitTp2 = isLong ? (b.h >= open.tp2) : (b.l <= open.tp2);
+        const aged = (i - open.entryIdx) >= 32;
+
+        if (hitSl) {
+          open.status = open.tp1Hit ? 'WIN_TP1' : 'LOSS_SL';
+          open.exitT = b.t;
+          open.exitP = open.sl;
+          open.pnlR = open.tp1Hit ? +(0.5 * open.rr1 - 0.5).toFixed(2) : -1.0;
+          trades.push(open);
+          open = null;
+          continue;
+        }
+        if (hitTp2) {
+          open.tp1Hit = true;
+          open.status = 'WIN_TP2';
+          open.exitT = b.t;
+          open.exitP = open.tp2;
+          open.pnlR = +(0.5 * open.rr1 + 0.5 * open.rr2).toFixed(2);
+          trades.push(open);
+          open = null;
+          continue;
+        }
+        if (hitTp1) open.tp1Hit = true;
+        if (aged) {
+          const pnl = isLong ? (b.c - open.entry) / open.slDist : (open.entry - b.c) / open.slDist;
+          open.status = pnl >= 0 ? 'WIN_TP1' : 'LOSS_SL';
+          open.exitT = b.t;
+          open.exitP = b.c;
+          open.pnlR = +(open.tp1Hit ? (0.5 * open.rr1 + 0.5 * pnl) : pnl).toFixed(2);
+          trades.push(open);
+          open = null;
+          continue;
+        }
+        continue;
+      }
+
+      // 2) Only evaluate entry when current closed bar has a reversal candle
+      const rev = revMap.get(i);
+      if (!rev) continue;
+      const side = rev.dir === 'bull' ? 'long' : 'short';
+      const isLong = side === 'long';
+
+      // No look-ahead: only inspect bars <= i
+      const dr = m15.slice(i - 47, i + 1);
+      const drHi = Math.max(...dr.map(x => x.h));
+      const drLo = Math.min(...dr.map(x => x.l));
+      const drRng = Math.max(atr, drHi - drLo);
+      const drPos = (b.c - drLo) / drRng;
+
+      const prev20 = m15.slice(i - 22, i - 2);
+      const pHi20 = Math.max(...prev20.map(x => x.h));
+      const pLo20 = Math.min(...prev20.map(x => x.l));
+      const rec6 = m15.slice(i - 5, i + 1);
+
+      const grps = new Set();
+      let modelTag = '';
+
+      // Group A: Liquidity Sweep / Turtle Soup
+      if ((isLong && rec6.some(x => x.l < pLo20) && b.c > pLo20) || (!isLong && rec6.some(x => x.h > pHi20) && b.c < pHi20)) {
+        grps.add('A'); modelTag = 'Sweep/Turtle';
+      }
+
+      // Group B: FVG / Rejection Block
+      const rng = Math.max(1e-9, b.h - b.l);
+      const lowerW = Math.min(b.o, b.c) - b.l;
+      const upperW = b.h - Math.max(b.o, b.c);
+      const hasRej = isLong ? (lowerW / rng >= 0.45) : (upperW / rng >= 0.45);
+      const hasFvg = m15.slice(Math.max(2, i - 6), i + 1).some((x, idx, arr) => {
+        if (idx < 2) return false;
+        const b0 = arr[idx - 2];
+        return isLong ? (x.l > b0.h && (x.l - b0.h) >= 0.08 * atr) : (x.h < b0.l && (b0.l - x.h) >= 0.08 * atr);
+      });
+      if (hasRej || hasFvg) { grps.add('B'); if (!modelTag) modelTag = hasFvg ? 'Disp+FVG' : 'Rejection'; }
+
+      // Group C: OTE / Premium-Discount
+      const pdOk = isLong ? (drPos <= 0.48) : (drPos >= 0.52);
+      if (pdOk) { grps.add('C'); if (!modelTag) modelTag = 'OTE/PD'; }
+
+      // Group D: HTF H1 alignment (latest closed H1 before bar i)
+      const h1Slice = h1.filter(x => x.t <= b.t);
+      if (h1Slice.length >= 20) {
+        const h1Bias = getBias(h1Slice.slice(-40));
+        if ((isLong && h1Bias === 'up') || (!isLong && h1Bias === 'dn')) {
+          grps.add('D');
+        }
+      }
+
+      if (grps.size >= 2) {
+        const recLo = Math.min(...rec6.map(x => x.l));
+        const recHi = Math.max(...rec6.map(x => x.h));
+        const plan = _smc18MkPlan(side, b.c, isLong ? recLo : recHi, atr);
+        if (plan && plan.slDist >= 0.4 * atr && plan.slDist <= 3.0 * atr) {
+          open = {
+            side,
+            entryIdx: i,
+            entryT: b.t,
+            entry: plan.entry,
+            sl: plan.sl,
+            tp1: plan.tp1,
+            tp2: plan.tp2,
+            slDist: plan.slDist,
+            rr1: 1.5,
+            rr2: 2.5,
+            tp1Hit: false,
+            groups: Array.from(grps),
+            modelTag: `${modelTag || 'SMC'} (${grps.size}/4)`,
+            revName: rev.name || rev.tag || 'REV',
+            status: 'OPEN',
+            pnlR: 0
+          };
+        }
+      }
+    }
+
+    const stats = _smc18CalcStats(trades);
+    const grpStats = {};
+    for (const g of ['A', 'B', 'C', 'D']) {
+      grpStats[g] = _smc18CalcStats(trades.filter(t => t.groups.includes(g)));
+    }
+    return { ok: true, trades, stats, grpStats, barsTested: m15.length - startIdx };
+  }
+
   function renderSmc18Card() {
     const host = $('#smc18Body');
     const badge = $('#smc18Badge');
@@ -8628,6 +8897,11 @@
 
     const sym = state.sym;
     const res = _smc18EvalModels(sym);
+    const journalAll = _smc18SyncJournal(sym, res);
+    const journal = journalAll.filter(t => t.sym === sym).slice().reverse();
+    const jStats = _smc18CalcStats(journal);
+    const bt = _smc18RunBacktest(sym);
+
     if (!res.ok) {
       badge.className = 'acc-pill low';
       badge.textContent = 'THIẾU NẾN';
@@ -8635,81 +8909,217 @@
       return;
     }
 
-    let bCls = 'mid', bTxt = `QUAN SÁT (${res.independentGroups}/4 nhóm)`;
+    let bCls = 'mid', bTxt = `QUAN SÁT (${res.independentGroups}/4)`;
     let vCls = 'ote-warn';
-    let vTxt = `Khớp <b>${res.matchedCount}/18</b> mô hình (${res.independentGroups}/4 nhóm độc lập). `;
+    let vTxt = `Khớp <b>${res.matchedCount}/18</b> mô hình (${res.independentGroups}/4 nhóm). `;
     if (res.isConfirmed) {
       bCls = 'high';
-      bTxt = `XÁC NHẬN ${res.dominant === 'long' ? 'BUY' : 'SELL'} (${res.independentGroups}/4)`;
+      bTxt = `XÁC NHẬN ${res.dominant === 'long' ? 'BUY' : 'SELL'}`;
       vCls = 'ote-ok';
-      vTxt += `Đã có nến đảo chiều <b>${res.bestRev.name} (${res.bestRev.tf} · ${res.bestRev.grade} ${res.bestRev.pct}%)</b> xác nhận cùng chiều!`;
+      vTxt += `Nến xác nhận <b>${res.bestRev.name} (${res.bestRev.tf} · ${res.bestRev.grade} ${res.bestRev.pct}%)</b>!`;
     } else if (res.dominant === 'conflict') {
-      vTxt += 'Các nhóm SMC đang xung đột BUY/SELL — nên đứng ngoài.';
+      vTxt += 'Xung đột BUY/SELL giữa các nhóm.';
     } else if ((res.dominant === 'long' || res.dominant === 'short') && res.independentGroups >= 2) {
       bTxt = `CHỜ NẾN (${res.dominant === 'long' ? 'BUY' : 'SELL'})`;
-      vTxt += `Đồng thuận ${res.dominant === 'long' ? 'BUY' : 'SELL'} — chờ nến đảo chiều M15/H1 đóng cửa xác nhận.`;
+      vTxt += `Chờ nến đảo chiều ${res.dominant === 'long' ? 'TĂNG' : 'GIẢM'} đóng cửa xác nhận.`;
     } else {
-      vTxt += 'Cần ≥ 2 nhóm độc lập đồng thuận kèm nến đảo chiều xác nhận.';
+      vTxt += 'Cần ≥ 2/4 nhóm độc lập + nến đảo chiều.';
     }
 
     badge.className = `acc-pill ${bCls}`;
     badge.style.fontSize = '9px';
     badge.textContent = bTxt;
 
-    const topP = res.topPlan;
-    const flt = state.smc18Filter || 'all';
-    const shown = res.models.filter(m => {
-      if (flt === 'all') return true;
-      if (flt === 'conf') return m.confirmed;
-      if (flt === 'active') return m.active;
-      return m.grp === flt;
-    });
+    const tab = state.smc18Tab || 'models';
+    const tabBar = `<div class="s18-tabs">
+      <button type="button" class="s18-tab ${tab === 'models' ? 'active' : ''}" data-s18tab="models">18 Mô hình (${res.matchedCount})</button>
+      <button type="button" class="s18-tab ${tab === 'journal' ? 'active' : ''}" data-s18tab="journal">Nhật ký (${jStats.total + jStats.open})</button>
+      <button type="button" class="s18-tab ${tab === 'bt' ? 'active' : ''}" data-s18tab="bt">Backtest (${bt.stats.total})</button>
+    </div>`;
 
-    const rowsHtml = shown.map(m => {
-      const sTag = !m.active
-        ? '<span class="s18-pill idle">—</span>'
-        : (m.confirmed
-          ? `<span class="s18-pill ${m.side === 'long' ? 'buy' : 'sell'}">✓ ${m.side === 'long' ? 'BUY' : 'SELL'}</span>`
-          : `<span class="s18-pill wait">${m.side === 'long' ? '▲' : '▼'} Chờ nến</span>`);
-      const planLine = m.plan
-        ? `<div class="s18-plan mono">E:${fmtP(m.plan.entry, sym)} · SL:<span class="down">${fmtP(m.plan.sl, sym)}</span> · TP1:<span class="up">${fmtP(m.plan.tp1, sym)}</span> (${m.plan.rr1.toFixed(1)}R) · TP2:<span class="up">${fmtP(m.plan.tp2, sym)}</span> (${m.plan.rr2.toFixed(1)}R)</div>`
-        : '';
-      const revLine = m.rev
-        ? `<span class="s18-rev">🕯 ${m.rev.name} (${m.rev.tf} · ${m.rev.grade})</span>`
-        : '';
-      return `<div class="s18-row ${m.confirmed ? 'is-conf' : (m.active ? 'is-act' : '')}">
-        <div class="s18-top">
-          <span class="s18-name"><b>${m.num}.</b> <em class="s18-grp">${m.grp}</em> ${m.name}</span>
-          ${sTag}
+    let bodyHtml = '';
+
+    if (tab === 'models') {
+      const topP = res.topPlan;
+      const flt = state.smc18Filter || 'all';
+      const shown = res.models.filter(m => {
+        if (flt === 'all') return true;
+        if (flt === 'conf') return m.confirmed;
+        if (flt === 'active') return m.active;
+        return m.grp === flt;
+      });
+      const rowsHtml = shown.map(m => {
+        const sTag = !m.active
+          ? '<span class="s18-pill idle">—</span>'
+          : (m.confirmed
+            ? `<span class="s18-pill ${m.side === 'long' ? 'buy' : 'sell'}">✓ ${m.side === 'long' ? 'BUY' : 'SELL'}</span>`
+            : `<span class="s18-pill wait">${m.side === 'long' ? '▲' : '▼'} Chờ nến</span>`);
+        const planLine = m.plan
+          ? `<div class="s18-plan mono">E:${fmtP(m.plan.entry, sym)} · SL:<span class="down">${fmtP(m.plan.sl, sym)}</span> · TP1:<span class="up">${fmtP(m.plan.tp1, sym)}</span> (${m.plan.rr1.toFixed(1)}R) · TP2:<span class="up">${fmtP(m.plan.tp2, sym)}</span> (${m.plan.rr2.toFixed(1)}R)</div>`
+          : '';
+        const revLine = m.rev ? `<span class="s18-rev">🕯 ${m.rev.name} (${m.rev.tf}·${m.rev.grade})</span>` : '';
+        return `<div class="s18-row ${m.confirmed ? 'is-conf' : (m.active ? 'is-act' : '')}">
+          <div class="s18-top">
+            <span class="s18-name"><b>${m.num}.</b> <em class="s18-grp">${m.grp}</em> ${m.name}</span>
+            ${sTag}
+          </div>
+          <div class="s18-note">${m.note} ${revLine}</div>
+          ${planLine}
+        </div>`;
+      }).join('');
+
+      bodyHtml = `
+        <div class="ote-verdict ${vCls}">${vTxt}</div>
+        ${topP ? `
+        <div class="ote-grid">
+          <div class="ote-cell"><div class="ote-lbl">Setup ưu tiên (#${res.topModel.num})</div><div class="ote-val ${topP.side === 'long' ? 'up' : 'down'}">${topP.side === 'long' ? 'BUY' : 'SELL'} · Nhóm ${res.topModel.grp}</div></div>
+          <div class="ote-cell"><div class="ote-lbl">Entry</div><div class="ote-val mono">${fmtP(topP.entry, sym)}</div></div>
+          <div class="ote-cell"><div class="ote-lbl">SL (±0.10 ATR)</div><div class="ote-val mono down">${fmtP(topP.sl, sym)}</div></div>
+          <div class="ote-cell"><div class="ote-lbl">TP1 (${topP.rr1.toFixed(1)}R)</div><div class="ote-val mono up">${fmtP(topP.tp1, sym)}</div></div>
+          <div class="ote-cell"><div class="ote-lbl">TP2 (${topP.rr2.toFixed(1)}R)</div><div class="ote-val mono up">${fmtP(topP.tp2, sym)}</div></div>
+          <div class="ote-cell"><div class="ote-lbl">Winrate BT / NK</div><div class="ote-val mono">${bt.stats.total ? bt.stats.wr.toFixed(0) + '%' : '—'} / ${jStats.total ? jStats.wr.toFixed(0) + '%' : '—'}</div></div>
         </div>
-        <div class="s18-note">${m.note} ${revLine}</div>
-        ${planLine}
-      </div>`;
-    }).join('');
+        <div style="display:flex;gap:5px;margin-bottom:6px">
+          <button type="button" class="btn-sec ote-act-btn" id="s18BtnLogTop">📌 Ghi lệnh vào nhật ký</button>
+        </div>` : ''}
+        <div class="s18-flt-row">
+          ${[['all', 'Tất cả'], ['conf', `XN (${res.confirmedCount})`], ['active', `Khớp (${res.matchedCount})`], ['A', 'A'], ['B', 'B'], ['C', 'C'], ['D', 'D']].map(([k, l]) =>
+            `<button type="button" class="s18-flt ${flt === k ? 'active' : ''}" data-s18flt="${k}">${l}</button>`
+          ).join('')}
+        </div>
+        <div class="s18-list">${rowsHtml || '<div class="s18-empty">Không có mô hình nào ở bộ lọc này.</div>'}</div>
+      `;
+    } else if (tab === 'journal') {
+      const jRows = journal.map(t => {
+        const stLbl = t.status === 'OPEN'
+          ? (t.tp1Hit ? '<span class="s18-pill buy">OPEN · TP1✓</span>' : '<span class="s18-pill wait">OPEN</span>')
+          : (t.pnlR >= 0 ? `<span class="s18-pill buy">${t.status.replace('WIN_', '')} +${t.pnlR}R</span>` : `<span class="s18-pill sell">SL ${t.pnlR}R</span>`);
+        const acts = t.status === 'OPEN'
+          ? `<div class="s18-j-acts">
+              <button type="button" class="btn-sec ote-act-btn" data-s18j="tp1|${t.id}">TP1</button>
+              <button type="button" class="btn-sec ote-act-btn" data-s18j="tp2|${t.id}">TP2</button>
+              <button type="button" class="btn-sec ote-act-btn" data-s18j="sl|${t.id}">SL</button>
+              <button type="button" class="btn-sec ote-act-btn" data-s18j="del|${t.id}">✕</button>
+            </div>`
+          : `<div class="s18-j-acts"><button type="button" class="btn-sec ote-act-btn" data-s18j="del|${t.id}">Xóa</button></div>`;
+        return `<div class="s18-row ${t.status === 'OPEN' ? 'is-act' : (t.pnlR > 0 ? 'is-conf' : '')}">
+          <div class="s18-top">
+            <span class="s18-name"><b>${t.side === 'long' ? '▲ BUY' : '▼ SELL'}</b> #${t.modelNum} ${t.modelName}</span>
+            ${stLbl}
+          </div>
+          <div class="s18-note">${_smc18FmtTime(t.entryT)} · 🕯 ${t.revName || '—'}</div>
+          <div class="s18-plan mono">E:${fmtP(t.entry, sym)} · SL:<span class="down">${fmtP(t.sl, sym)}</span> · TP1:<span class="up">${fmtP(t.tp1, sym)}</span> · TP2:<span class="up">${fmtP(t.tp2, sym)}</span></div>
+          ${acts}
+        </div>`;
+      }).join('');
 
-    host.innerHTML = `
-      <div class="ote-verdict ${vCls}">${vTxt}</div>
-      ${topP ? `
-      <div class="ote-grid">
-        <div class="ote-cell"><div class="ote-lbl">Setup ưu tiên (#${res.topModel.num})</div><div class="ote-val ${topP.side === 'long' ? 'up' : 'down'}">${topP.side === 'long' ? 'BUY' : 'SELL'} · ${res.topModel.grp}</div></div>
-        <div class="ote-cell"><div class="ote-lbl">Entry</div><div class="ote-val mono">${fmtP(topP.entry, sym)}</div></div>
-        <div class="ote-cell"><div class="ote-lbl">SL (±0.10 ATR)</div><div class="ote-val mono down">${fmtP(topP.sl, sym)}</div></div>
-        <div class="ote-cell"><div class="ote-lbl">TP1 (${topP.rr1.toFixed(1)}R)</div><div class="ote-val mono up">${fmtP(topP.tp1, sym)}</div></div>
-        <div class="ote-cell"><div class="ote-lbl">TP2 (${topP.rr2.toFixed(1)}R)</div><div class="ote-val mono up">${fmtP(topP.tp2, sym)}</div></div>
-        <div class="ote-cell"><div class="ote-lbl">Nến xác nhận</div><div class="ote-val">${res.bestRev ? `${res.bestRev.name} (${res.bestRev.grade})` : 'Chưa có'}</div></div>
-      </div>` : ''}
-      <div class="s18-flt-row">
-        ${[['all', 'Tất cả (18)'], ['conf', `Xác nhận (${res.confirmedCount})`], ['active', `Khớp (${res.matchedCount})`], ['A', 'A'], ['B', 'B'], ['C', 'C'], ['D', 'D']].map(([k, l]) =>
-          `<button type="button" class="s18-flt ${flt === k ? 'active' : ''}" data-s18flt="${k}">${l}</button>`
-        ).join('')}
-      </div>
-      <div class="s18-list">${rowsHtml || '<div class="s18-empty">Không có mô hình nào ở bộ lọc này.</div>'}</div>
-      <div class="s18-foot">Nguyên tắc chống đếm trùng: 18 mô hình quy chiếu về 4 nhóm độc lập (A/B/C/D), chỉ tính nến đã đóng và yêu cầu nến đảo chiều xác nhận.</div>
-    `;
+      bodyHtml = `
+        <div class="ote-grid">
+          <div class="ote-cell"><div class="ote-lbl">Winrate Nhật ký</div><div class="ote-val mono ${jStats.wr >= 50 ? 'up' : 'down'}">${jStats.total ? jStats.wr.toFixed(1) + '%' : '—'}</div></div>
+          <div class="ote-cell"><div class="ote-lbl">Thắng / Thua / Mở</div><div class="ote-val mono">${jStats.wins}W / ${jStats.losses}L / ${jStats.open}O</div></div>
+          <div class="ote-cell"><div class="ote-lbl">Tổng Net R</div><div class="ote-val mono ${jStats.netR >= 0 ? 'up' : 'down'}">${jStats.netR >= 0 ? '+' : ''}${jStats.netR.toFixed(2)}R</div></div>
+          <div class="ote-cell"><div class="ote-lbl">Profit Factor / DD</div><div class="ote-val mono">${jStats.pf.toFixed(2)} / -${jStats.maxDd.toFixed(1)}R</div></div>
+        </div>
+        <div style="display:flex;gap:5px;margin-bottom:6px">
+          ${res.topPlan ? `<button type="button" class="btn-sec ote-act-btn" id="s18BtnLogTop">+ Ghi kèo hiện tại</button>` : ''}
+          <button type="button" class="btn-sec ote-act-btn" id="s18BtnClearJ">Xóa nhật ký mã này</button>
+        </div>
+        <div class="s18-list">${jRows || '<div class="s18-empty">Chưa có lệnh nào trong nhật ký. Hệ thống tự ghi khi ≥2 nhóm SMC + nến đảo chiều xác nhận.</div>'}</div>
+      `;
+    } else {
+      const s = bt.stats;
+      const gHtml = ['A', 'B', 'C', 'D'].map(g => {
+        const gs = bt.grpStats[g] || { total: 0, wins: 0, wr: 0, netR: 0 };
+        return `<div class="s18-bt-g"><b>Nhóm ${g}</b><span class="mono">${gs.total ? `${gs.wr.toFixed(0)}% (${gs.wins}/${gs.total}) · ${gs.netR >= 0 ? '+' : ''}${gs.netR.toFixed(1)}R` : '—'}</span></div>`;
+      }).join('');
+      const btRows = bt.trades.slice(-15).reverse().map(t =>
+        `<div class="s18-row ${t.pnlR > 0 ? 'is-conf' : ''}">
+          <div class="s18-top">
+            <span class="s18-name"><b>${t.side === 'long' ? '▲ BUY' : '▼ SELL'}</b> ${t.modelTag}</span>
+            <span class="s18-pill ${t.pnlR > 0 ? 'buy' : 'sell'}">${t.pnlR > 0 ? '+' : ''}${t.pnlR.toFixed(2)}R</span>
+          </div>
+          <div class="s18-note">${_smc18FmtTime(t.entryT)} → ${_smc18FmtTime(t.exitT)} · 🕯 ${t.revName}</div>
+          <div class="s18-plan mono">E:${fmtP(t.entry, sym)} · SL:${fmtP(t.sl, sym)} · TP1:${fmtP(t.tp1, sym)} · TP2:${fmtP(t.tp2, sym)}</div>
+        </div>`
+      ).join('');
 
+      bodyHtml = `
+        <div class="ote-grid">
+          <div class="ote-cell"><div class="ote-lbl">Winrate Backtest</div><div class="ote-val mono ${s.wr >= 50 ? 'up' : 'down'}">${s.total ? s.wr.toFixed(1) + '%' : '—'}</div></div>
+          <div class="ote-cell"><div class="ote-lbl">Lệnh (Thắng/Thua)</div><div class="ote-val mono">${s.total} (${s.wins}W/${s.losses}L)</div></div>
+          <div class="ote-cell"><div class="ote-lbl">Net R / Avg R</div><div class="ote-val mono ${s.netR >= 0 ? 'up' : 'down'}">${s.netR >= 0 ? '+' : ''}${s.netR.toFixed(2)}R / ${s.avgR.toFixed(2)}R</div></div>
+          <div class="ote-cell"><div class="ote-lbl">PF / Max DD</div><div class="ote-val mono">${s.pf.toFixed(2)} / -${s.maxDd.toFixed(1)}R</div></div>
+        </div>
+        <div class="s18-bt-grps">${gHtml}</div>
+        <div class="s18-foot" style="margin-bottom:5px">Replay ${bt.barsTested || 0} nến M15 đã đóng (no look-ahead, khớp SL trước nếu cùng chạm TP/SL, 50% TP1 1.5R / 50% TP2 2.5R).</div>
+        <div class="s18-list">${btRows || '<div class="s18-empty">Chưa đủ mẫu lệnh trong lịch sử nến hiện tải.</div>'}</div>
+      `;
+    }
+
+    host.innerHTML = `${tabBar}${bodyHtml}<div class="s18-foot">Nguyên tắc chống đếm trùng: 18 mô hình quy chiếu 4 nhóm độc lập (A/B/C/D), chỉ tính nến đóng và yêu cầu nến đảo chiều xác nhận.</div>`;
+
+    host.querySelectorAll('[data-s18tab]').forEach(btn => {
+      btn.addEventListener('click', () => { state.smc18Tab = btn.dataset.s18tab; renderSmc18Card(); });
+    });
     host.querySelectorAll('[data-s18flt]').forEach(btn => {
+      btn.addEventListener('click', () => { state.smc18Filter = btn.dataset.s18flt; renderSmc18Card(); });
+    });
+    const logBtn = $('#s18BtnLogTop');
+    if (logBtn && res.topModel && res.topPlan) {
+      logBtn.addEventListener('click', () => {
+        const list = _smc18LoadJournal();
+        const m = res.topModel, p = res.topPlan;
+        const m15 = getClosedCandles(state.candles[keyOf(sym, '15m')] || [], '15m', Date.now());
+        list.push({
+          key: `${sym}|manual|${Date.now()}`,
+          id: `${Date.now()}_${Math.floor(Math.random() * 999)}`,
+          sym,
+          modelNum: m.num,
+          modelName: m.name,
+          grp: m.grp,
+          side: p.side,
+          entry: p.entry,
+          sl: p.sl,
+          tp1: p.tp1,
+          tp2: p.tp2,
+          rr1: +p.rr1.toFixed(2),
+          rr2: +p.rr2.toFixed(2),
+          revName: res.bestRev ? `${res.bestRev.name} (${res.bestRev.tf} ${res.bestRev.grade})` : 'Thủ công',
+          entryT: m15.length ? m15[m15.length - 1].t : Date.now(),
+          exitT: 0,
+          exitP: null,
+          tp1Hit: false,
+          status: 'OPEN',
+          pnlR: 0
+        });
+        _smc18SaveJournal(list);
+        state.smc18Tab = 'journal';
+        renderSmc18Card();
+      });
+    }
+    const clrBtn = $('#s18BtnClearJ');
+    if (clrBtn) {
+      clrBtn.addEventListener('click', () => {
+        const list = _smc18LoadJournal().filter(x => x.sym !== sym);
+        _smc18SaveJournal(list);
+        renderSmc18Card();
+      });
+    }
+    host.querySelectorAll('[data-s18j]').forEach(btn => {
       btn.addEventListener('click', () => {
-        state.smc18Filter = btn.dataset.s18flt;
+        const [act, id] = btn.dataset.s18j.split('|');
+        let list = _smc18LoadJournal();
+        if (act === 'del') list = list.filter(x => x.id !== id);
+        else {
+          const tr = list.find(x => x.id === id);
+          if (tr) {
+            tr.exitT = Date.now();
+            if (act === 'tp1') { tr.tp1Hit = true; tr.status = 'WIN_TP1'; tr.pnlR = +(0.5 * tr.rr1).toFixed(2); }
+            else if (act === 'tp2') { tr.tp1Hit = true; tr.status = 'WIN_TP2'; tr.pnlR = +(0.5 * tr.rr1 + 0.5 * tr.rr2).toFixed(2); }
+            else if (act === 'sl') { tr.status = tr.tp1Hit ? 'WIN_TP1' : 'LOSS_SL'; tr.pnlR = tr.tp1Hit ? +(0.5 * tr.rr1 - 0.5).toFixed(2) : -1.0; }
+          }
+        }
+        _smc18SaveJournal(list);
         renderSmc18Card();
       });
     });
