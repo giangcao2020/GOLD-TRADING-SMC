@@ -158,6 +158,7 @@
     shFilter: 'all',
     shTimeFilter: 'day',
     smcMinFitFilter: 0,
+    fibOteOtfFilter: 'all',
     divTfFilter: 'all',
     revFilter: 'all',
     sigTf: null,
@@ -10797,53 +10798,74 @@
     maxClearBosWickRatio: 0.25  // Clear BOS (PDF tr. 81): ít/không đuôi nến phá vỡ
   };
 
-  function _smcPdfEvaluateFit({ strictAligned, isClearBos, obType, obEngulfRatio, hasFvg, liq, entryType, slAtrMult, rr1T }) {
+  function _smcPdfEvaluateFit({
+    strictAligned, isClearBos, obType, obEngulfRatio, hasFvg, liq, entryType, slAtrMult, rr1T,
+    sameImpulseCluster = false, pdAligned = false, pdZone = 'EQ', pdhPdlSweep = false,
+    isChochToBos = false, dolRoomOk = true, isSilverBullet = false
+  }) {
     const checklist = [];
-    // 1. Cấu trúc đa khung H4 -> H1 -> M15 (20đ)
-    const p1 = strictAligned ? 20 : 12;
+    // 1. Cấu trúc đa khung H4 -> H1 -> M15 & CHoCH→BOS (20đ)
+    const p1 = strictAligned ? 20 : (isChochToBos ? 15 : 12);
     checklist.push({
       label: 'Cấu trúc đa khung (H4→H1→M15)',
       ok: strictAligned,
       pts: p1,
       maxPts: 20,
-      note: strictAligned ? 'Đồng thuận 3 khung H4+H1+M15' : 'H4 thuận + CHoCH M15'
+      note: (strictAligned ? 'Đồng thuận 3 khung H4+H1+M15' : 'Chưa đồng thuận đủ 3 khung') + (isChochToBos ? ' · Xác nhận CHoCH→BOS' : '')
     });
-    // 2. Clear BOS đóng thân nến (15đ)
-    const p2 = isClearBos ? 15 : 9;
+    // 2 & 4. Chống đếm trùng (PDF 18 mô hình tr. 11): Clear BOS + Displacement + FVG cùng 1 nhịp impulse
+    const rawP2 = isClearBos ? 15 : 9;
+    const rawP4 = hasFvg ? 15 : 0;
+    let p2 = rawP2;
+    let p4 = rawP4;
+    let antiDoubleCountApplied = false;
+    if (sameImpulseCluster && isClearBos && hasFvg) {
+      // Giới hạn tổng 2 mục cùng impulse tối đa 22/30 để không thổi phồng điểm từ 1 cây nến duy nhất
+      p2 = 12;
+      p4 = 10;
+      antiDoubleCountApplied = true;
+    }
     checklist.push({
       label: 'Clear BOS đóng thân (ít râu)',
       ok: isClearBos,
       pts: p2,
       maxPts: 15,
-      note: isClearBos ? 'Nến động lượng mạnh, ít râu phá vỡ' : 'Đóng thân thường'
+      note: (isClearBos ? 'Nến động lượng mạnh, ít râu phá vỡ' : 'Đóng thân thường') + (antiDoubleCountApplied ? ' · Chống đếm trùng impulse' : '')
     });
-    // 3. Order Block chuẩn / Breaker (15đ)
-    const obOk = obType === 'Breaker' || obEngulfRatio >= 1.15;
-    const p3 = obType === 'Breaker' ? 15 : (obEngulfRatio >= 1.35 ? 15 : (obEngulfRatio >= 1.15 ? 13 : 10));
+    // 3. Order Block chuẩn / Breaker / IFVG / Mitigation / Rejection (15đ)
+    const highZone = obType === 'Breaker' || obType === 'IFVG' || obType === 'Rejection';
+    const obOk = highZone || obEngulfRatio >= 1.15;
+    const p3 = highZone ? 15 : (obEngulfRatio >= 1.35 ? 15 : (obEngulfRatio >= 1.15 ? 13 : 10));
     checklist.push({
-      label: 'Order Block / Breaker chuẩn PDF',
+      label: 'Order Block / Breaker / IFVG',
       ok: obOk,
       pts: p3,
       maxPts: 15,
-      note: obType === 'Breaker' ? 'Breaker Block đảo chiều' : `OB 2 nến (nến 2 / nến 1 = ${obEngulfRatio.toFixed(2)}×)`
+      note: obType === 'Breaker' ? 'Breaker Block đảo chiều'
+        : (obType === 'IFVG' ? 'IFVG (FVG ngược bị phá & đổi vai)'
+          : (obType === 'Rejection' ? 'Rejection Block (râu từ chối ≥45%)'
+            : (obType === 'Mitigation' ? 'Mitigation Block (hồi không quét đỉnh/đáy)' : `OB 2 nến (nến 2 / nến 1 = ${obEngulfRatio.toFixed(2)}×)`)))
     });
     // 4. Vùng cân bằng Imbalance / FVG (15đ)
-    const p4 = hasFvg ? 15 : 0;
     checklist.push({
       label: 'Imbalance / FVG 3 nến',
       ok: hasFvg,
       pts: p4,
       maxPts: 15,
-      note: hasFvg ? 'Có khoảng trống mất cân bằng xác nhận' : 'Chưa có FVG kèm BOS'
+      note: hasFvg
+        ? (antiDoubleCountApplied ? 'Có FVG cùng nhịp BOS (đã khử đếm trùng)' : 'Có khoảng trống mất cân bằng độc lập')
+        : 'Chưa có FVG kèm BOS'
     });
-    // 5. Thanh khoản EQL/EQH & Wyckoff A–D (15đ)
-    const p5 = liq.swept ? 15 : (liq.hasEq ? 10 : 7);
+    // 5. Thanh khoản EQL/EQH, PDH/PDL, Premium/Discount & DOL (15đ)
+    const liqBase = (liq.swept || pdhPdlSweep) ? 11 : (liq.hasEq ? 8 : 5);
+    const contextBonus = (pdAligned ? 2 : 0) + (dolRoomOk ? 1 : 0) + (isSilverBullet ? 1 : 0);
+    const p5 = Math.min(15, liqBase + contextBonus);
     checklist.push({
-      label: 'Thanh khoản & Wyckoff A–D',
-      ok: !!(liq.swept || liq.hasEq),
+      label: 'Thanh khoản, PDH/PDL & Premium/Discount',
+      ok: !!(liq.swept || pdhPdlSweep || liq.hasEq) && pdAligned,
       pts: p5,
       maxPts: 15,
-      note: liq.wyckoff + (liq.swept ? ' (đã quét SL)' : (liq.hasEq ? ' (có vùng EQL/EQH)' : ''))
+      note: `${liq.wyckoff}${pdhPdlSweep ? ' · Quét PDH/PDL✓' : (liq.swept ? ' · Quét SL✓' : '')} · ${pdZone}${pdAligned ? '✓' : '⚠'}${isSilverBullet ? ' · SB✓' : ''}${dolRoomOk ? ' · DOL thoáng' : ' · DOL gần⚠'}`
     });
     // 6. Kiểu vào lệnh, độ bền SL & R:R (20đ)
     const entryPts = entryType === 'conservative' ? 10 : 6;
@@ -10856,9 +10878,76 @@
       maxPts: 20,
       note: `${entryType === 'conservative' ? 'Thận trọng (mini-BOS)' : 'Thông thường (mép OB)'} · SL ${slAtrMult.toFixed(2)} ATR · TP1 ${rr1T}R`
     });
-    const score = checklist.reduce((a, c) => a + c.pts, 0);
+    const score = Math.min(100, checklist.reduce((a, c) => a + c.pts, 0));
     const tier = score >= 85 ? 'Rất cao' : (score >= 75 ? 'Cao' : (score >= 60 ? 'Đạt chuẩn' : 'Thấp'));
-    return { score, tier, checklist };
+    return { score, tier, checklist, antiDoubleCountApplied };
+  }
+
+  function _smcPdfCalcPdhPdl(bars, refIdx) {
+    if (!bars || refIdx < 5) return { pdh: null, pdl: null, prevDayKey: null };
+    const toDayKey = (ts) => new Date(Number(ts) || 0).toISOString().slice(0, 10);
+    const curDay = toDayKey(bars[refIdx].t);
+    let prevDay = null, pdh = -Infinity, pdl = Infinity;
+    for (let k = refIdx - 1; k >= 0; k--) {
+      const dk = toDayKey(bars[k].t);
+      if (dk === curDay) continue;
+      if (prevDay === null) prevDay = dk;
+      if (dk !== prevDay) break;
+      if (bars[k].h > pdh) pdh = bars[k].h;
+      if (bars[k].l < pdl) pdl = bars[k].l;
+    }
+    return prevDay && Number.isFinite(pdh) && Number.isFinite(pdl)
+      ? { pdh, pdl, prevDayKey: prevDay }
+      : { pdh: null, pdl: null, prevDayKey: null };
+  }
+
+  function _smcPdfDetectSilverBullet(ts, hasFvg, isClearBos) {
+    if (!ts || !hasFvg || !isClearBos) return '';
+    // Chuẩn hoá theo múi giờ Việt Nam (UTC+7): London SB 14:00–17:00, NY AM SB 20:00–22:00
+    const d = new Date(Number(ts) + 7 * 3600 * 1000);
+    const hh = d.getUTCHours();
+    if (hh >= 14 && hh < 17) return 'SB-London';
+    if (hh >= 20 && hh < 22) return 'SB-NY';
+    return '';
+  }
+
+  function _smcPdfDetectIfvgInRange(bars, obIdx, bosIdx, isLong) {
+    // IFVG: FVG ngược chiều trước đó bị đóng nến xuyên qua và đảo vai trò thành vùng hỗ trợ/kháng cự
+    const s = Math.max(0, obIdx - 18);
+    const e = Math.min(bars.length - 3, obIdx - 1);
+    for (let k = e; k >= s; k--) {
+      if (isLong && bars[k].l > bars[k + 2].h) {
+        // Bearish FVG prior to bullish break
+        const gapTop = bars[k].l;
+        for (let m = k + 2; m <= bosIdx; m++) {
+          if (bars[m].c > gapTop) return { idx: k + 1, bot: bars[k + 2].h, top: gapTop };
+        }
+      }
+      if (!isLong && bars[k + 2].l > bars[k].h) {
+        // Bullish FVG prior to bearish break
+        const gapBot = bars[k].h;
+        for (let m = k + 2; m <= bosIdx; m++) {
+          if (bars[m].c < gapBot) return { idx: k + 1, bot: gapBot, top: bars[k + 2].l };
+        }
+      }
+    }
+    return null;
+  }
+
+  function _smcPdfFindDol(bars, bosIdx, isLong, entry, risk) {
+    const lookStart = Math.max(0, bosIdx - 48);
+    let dolPrice = null;
+    for (let k = lookStart; k < bosIdx - 1; k++) {
+      if (isLong && bars[k].h > entry && (k === 0 || bars[k].h >= bars[k - 1].h) && bars[k].h >= bars[k + 1].h) {
+        if (dolPrice === null || bars[k].h < dolPrice) dolPrice = bars[k].h;
+      }
+      if (!isLong && bars[k].l < entry && (k === 0 || bars[k].l <= bars[k - 1].l) && bars[k].l <= bars[k + 1].l) {
+        if (dolPrice === null || bars[k].l > dolPrice) dolPrice = bars[k].l;
+      }
+    }
+    const dolDistR = (dolPrice != null && risk > 0) ? Math.abs(dolPrice - entry) / risk : null;
+    const dolRoomOk = dolDistR == null || dolDistR >= 1.2;
+    return { dolPrice, dolDistR, dolRoomOk };
   }
 
   function _smcPdfClosedBars(sym, tf) {
@@ -11075,6 +11164,12 @@
       filteredRisk50: 0,
       filteredLowFit: 0,
       filteredOppChoch: 0,
+      pdAlignedCount: 0,
+      pdhPdlSweepCount: 0,
+      chochToBosCount: 0,
+      antiDoubleCount: 0,
+      silverBulletCount: 0,
+      dolTightCount: 0,
       sumFit: 0,
       sumSlPts: 0,
       sumSlAtr: 0
@@ -11132,18 +11227,39 @@
       const obHeight = obTop - obBot;
       if (obHeight <= 0 || obHeight > atr * _SMC_PDF_CFG.maxObAtrMult) continue;
 
-      // Detect Breaker Block (prior opposite structure swept & reversed)
+      // Detect Breaker Block / Mitigation / Rejection / IFVG (PDF 18 mô hình nhóm B)
       const prevEv = eIdx > 0 ? events[eIdx - 1] : null;
+      const isChochToBos = Boolean(prevEv && prevEv.dir === ev.dir && prevEv.type === 'choch' && ev.type === 'bos');
+      const obRange = Math.max(1e-6, obC.h - obC.l);
+      const obRejWick = isLong ? (Math.min(obC.o, obC.c) - obC.l) / obRange : (obC.h - Math.max(obC.o, obC.c)) / obRange;
+      const ifvgZone = _smcPdfDetectIfvgInRange(m15, obIdx, bosIdx, isLong);
       if (prevEv && prevEv.dir !== ev.dir && (bosIdx - prevEv.i) <= 20) {
         obType = 'Breaker';
+      } else if (ifvgZone) {
+        obType = 'IFVG';
+      } else if (obRejWick >= 0.45) {
+        obType = 'Rejection';
+      } else if (prevEv && prevEv.dir === ev.dir && prevEv.type === 'bos' && (bosIdx - prevEv.i) <= 24) {
+        obType = 'Mitigation';
       }
 
       const obKey = `${sym}_${ev.dir}_${obC.t}`;
       if (usedObKeys.has(obKey)) continue;
 
-      // Step 3: Liquidity (EQL/EQH) + Imbalance (FVG) confluence
+      // Step 3: Liquidity (EQL/EQH) + Imbalance (FVG) + PDH/PDL + Silver Bullet confluence
       const fvg = _smcPdfDetectFvgInRange(m15, obIdx, Math.min(m15.length - 1, bosIdx + 1), isLong);
       const liq = _smcPdfDetectLiquidityAndWyckoff(m15, obIdx, bosIdx, isLong, atr);
+      const sameImpulseCluster = Boolean(fvg && Math.abs(fvg.idx - bosIdx) <= 3);
+      const pdhPdl = _smcPdfCalcPdhPdl(m15, bosIdx);
+      let pdhPdlSweep = false;
+      if (pdhPdl.pdh != null && pdhPdl.pdl != null) {
+        for (let k = Math.max(0, obIdx - 2); k <= bosIdx; k++) {
+          // Close-back-inside rule (không đếm râu chạm suông)
+          if (isLong && m15[k].l < pdhPdl.pdl && m15[k].c > pdhPdl.pdl) { pdhPdlSweep = true; break; }
+          if (!isLong && m15[k].h > pdhPdl.pdh && m15[k].c < pdhPdl.pdh) { pdhPdlSweep = true; break; }
+        }
+      }
+      const silverBulletTag = _smcPdfDetectSilverBullet(ev.t, !!fvg, isClearBos);
 
       // Chặn vào lệnh ngược khi có CHoCH đảo chiều trước khi khớp
       let oppChochAfterBos = null;
@@ -11258,7 +11374,15 @@
       const tp2 = +(isLong ? entry + risk * rr2T : entry - risk * rr2T).toFixed(dec);
       const tp3 = +(isLong ? entry + risk * rr3T : entry - risk * rr3T).toFixed(dec);
 
-      // Step 6: Chấm điểm mức độ phù hợp hệ thống SMC (0-100%)
+      // Dealing range Premium / Discount (Equilibrium 50%) & DOL opposing liquidity
+      const drSpan = Math.max(1e-6, liq.rHigh - liq.rLow);
+      const eq50 = (liq.rHigh + liq.rLow) / 2;
+      const pdPos = (entry - liq.rLow) / drSpan;
+      const pdZone = pdPos < 0.45 ? 'DISCOUNT' : (pdPos > 0.55 ? 'PREMIUM' : 'EQ');
+      const pdAligned = (isLong && pdZone === 'DISCOUNT') || (!isLong && pdZone === 'PREMIUM');
+      const dolInfo = _smcPdfFindDol(m15, bosIdx, isLong, entry, risk);
+
+      // Step 6: Chấm điểm mức độ phù hợp hệ thống SMC (0-100%) có chống đếm trùng impulse
       const fit = _smcPdfEvaluateFit({
         strictAligned,
         isClearBos,
@@ -11268,10 +11392,23 @@
         liq,
         entryType,
         slAtrMult,
-        rr1T
+        rr1T,
+        sameImpulseCluster,
+        pdAligned,
+        pdZone,
+        pdhPdlSweep,
+        isChochToBos,
+        dolRoomOk: dolInfo.dolRoomOk,
+        isSilverBullet: !!silverBulletTag
       });
       const isLowFit = fit.score < 60;
       if (isLowFit) fStats.filteredLowFit++;
+      if (pdAligned) fStats.pdAlignedCount++;
+      if (pdhPdlSweep) fStats.pdhPdlSweepCount++;
+      if (isChochToBos) fStats.chochToBosCount++;
+      if (fit.antiDoubleCountApplied) fStats.antiDoubleCount++;
+      if (silverBulletTag) fStats.silverBulletCount++;
+      if (!dolInfo.dolRoomOk) fStats.dolTightCount++;
 
       // Step 7: Mô phỏng kết quả tương lai với kiểm tra AMBIGUOUS_BAR
       let status = fillIdx >= 0 ? 'open' : 'pending';
@@ -11310,12 +11447,16 @@
 
       const barTime = m15[confirmIdx] ? m15[confirmIdx].t : ev.t;
       const grade = fit.score >= 85 ? 'A+' : (fit.score >= 75 ? 'A' : (fit.score >= 60 ? 'B' : 'C'));
+      const structLbl = isChochToBos ? 'CHoCH→BOS✓' : (ev.type === 'choch' ? 'CHoCH' : (isClearBos ? 'ClearBOS✓' : 'BOS'));
       const confTags = [
         obType,
-        isClearBos ? 'ClearBOS✓' : 'BOS',
+        structLbl,
+        pdZone + (pdAligned ? '✓' : ''),
         liq.wyckoff,
-        fvg ? 'FVG✓' : '',
-        liq.swept ? 'Sweep✓' : (liq.hasEq ? 'EQL/EQH' : ''),
+        fvg ? (fit.antiDoubleCountApplied ? 'FVG(gộp)' : 'FVG✓') : '',
+        pdhPdlSweep ? 'PDH/PDL✓' : (liq.swept ? 'Sweep✓' : (liq.hasEq ? 'EQL/EQH' : '')),
+        silverBulletTag,
+        !dolInfo.dolRoomOk ? 'DOLgần⚠' : '',
         strictAligned ? 'H4+H1✓' : (h4B === targetBias ? 'H4✓' : 'NgượcHTF⚠'),
         hasOppChochFlag ? 'CHoCHngược⚠' : '',
         isTightSl ? 'SLsát⚠' : (isWideSl ? 'SLrộng⚠' : '')
@@ -11346,6 +11487,18 @@
         entryType, entryTypeLbl,
         obType, wyckoffPhase: liq.wyckoff,
         isClearBos,
+        isChochToBos,
+        structureTag: isChochToBos ? 'CHoCH→BOS' : ev.type.toUpperCase(),
+        protectedLevel: ev.protectPrice != null ? +Number(ev.protectPrice).toFixed(dec) : null,
+        pdZone, pdAligned, eq50: +eq50.toFixed(dec),
+        pdhPdlSweep, silverBulletTag,
+        dolPrice: dolInfo.dolPrice != null ? +dolInfo.dolPrice.toFixed(dec) : null,
+        dolDistR: dolInfo.dolDistR != null ? +dolInfo.dolDistR.toFixed(2) : null,
+        dolRoomOk: dolInfo.dolRoomOk,
+        antiDoubleCountApplied: fit.antiDoubleCountApplied,
+        barFormedAt: obC.t,
+        confirmedAt: barTime,
+        isClosedBarConfirmed: true,
         hasFvg: !!fvg, hasLiqSweep: !!liq.swept,
         smcFitScore: fit.score,
         smcFitTier: fit.tier,
@@ -11452,6 +11605,14 @@
       </div>
       <div style="color:var(--text-3);font-size:8.8px;margin-top:2px">
         Chế độ <b>KHÔNG CHẶN</b> (chỉ gắn nhãn): <b class="down">${fs.filteredTightSl}</b> SL sát (&lt;${slLbl}/0.9 ATR) · <b>${fs.filteredWideSl}</b> SL rộng · <b>${fs.filteredRisk50}</b> Rủi ro 50% · <b>${fs.filteredLowFit}</b> Phù hợp &lt;60% · <b>${fs.filteredOppChoch}</b> CHoCH ngược
+      </div>
+      <div style="color:var(--text-2);font-size:8.7px;margin-top:2px;display:flex;gap:7px;flex-wrap:wrap">
+        <span>CHoCH→BOS: <b>${fs.chochToBosCount || 0}</b></span>
+        <span>P/D chuẩn: <b class="up">${fs.pdAlignedCount || 0}</b></span>
+        <span>PDH/PDL Sweep: <b>${fs.pdhPdlSweepCount || 0}</b></span>
+        <span>Silver Bullet: <b>${fs.silverBulletCount || 0}</b></span>
+        <span>Khử trùng Impulse: <b>${fs.antiDoubleCount || 0}</b></span>
+        ${fs.dolTightCount ? `<span style="color:#b45309">DOL gần: <b>${fs.dolTightCount}</b></span>` : ''}
       </div>
       <div style="margin-top:4px;padding-top:3px;border-top:1px dashed var(--border);font-size:8.8px;display:flex;gap:8px;flex-wrap:wrap;color:var(--text-2)">
         <span>V10 Feed: <b style="color:${fc}">${g.status}</b></span>
@@ -13665,6 +13826,49 @@
     return clean;
   }
 
+  function _fibOteDetectAmdWyckoff(bars, aIdx, bIdx, isLong, atr) {
+    // Phát hiện AMD & Wyckoff (PDF OTF/AMD tr. 3-5): yêu cầu đóng nến quay lại vào range, không tính râu chạm suông
+    const lookEnd = Math.max(2, aIdx);
+    const lookStart = Math.max(0, lookEnd - 24);
+    if (lookEnd - lookStart < 6) return { amdState: 'None', wyckoffTag: 'None', isBreakout: false };
+    let rHi = -Infinity, rLo = Infinity;
+    for (let k = lookStart; k < lookEnd; k++) {
+      if (bars[k].h > rHi) rHi = bars[k].h;
+      if (bars[k].l < rLo) rLo = bars[k].l;
+    }
+    const rSpan = rHi - rLo;
+    if (!Number.isFinite(rSpan) || rSpan <= 0) return { amdState: 'None', wyckoffTag: 'None', isBreakout: false };
+    const scanStart = Math.max(lookStart, aIdx - 3);
+    const scanEnd = Math.min(bars.length - 1, bIdx);
+    let sweptAndClosedIn = false;
+    let brokeWithoutReturn = false;
+    for (let k = scanStart; k <= scanEnd; k++) {
+      const b = bars[k];
+      if (isLong) {
+        if (b.l < rLo && b.c > rLo) sweptAndClosedIn = true;
+        else if (b.c < rLo - atr * 0.2) brokeWithoutReturn = true;
+      } else {
+        if (b.h > rHi && b.c < rHi) sweptAndClosedIn = true;
+        else if (b.c > rHi + atr * 0.2) brokeWithoutReturn = true;
+      }
+    }
+    if (sweptAndClosedIn) {
+      return {
+        amdState: isLong ? 'AMD-Bull' : 'AMD-Bear',
+        wyckoffTag: isLong ? 'Spring' : 'UT',
+        isBreakout: false
+      };
+    }
+    if (brokeWithoutReturn) {
+      return {
+        amdState: 'Breakout',
+        wyckoffTag: isLong ? 'SOS' : 'SOW',
+        isBreakout: true
+      };
+    }
+    return { amdState: 'None', wyckoffTag: 'None', isBreakout: false };
+  }
+
   function buildFibOteForTf(sym, tfKey, pivLen = 4, limit = 50) {
     const bars = _fibOteClosedBars(sym, tfKey);
     const liveBars = state.candles[keyOf(sym, tfKey)] || [];
@@ -13723,7 +13927,7 @@
       if (isLong && !(sl < entry && entry < tp1)) continue;
       if (!isLong && !(sl > entry && entry > tp1)) continue;
 
-      // Walk forward after swing B to track lifecycle
+      // Walk forward after swing B to track lifecycle & freeze C anchor for OTF Extension
       let status = 'pending';
       let openedAt = null;
       let closedAt = null;
@@ -13731,6 +13935,7 @@
       let closeReason = '';
       let hitTp1 = false, hitTp2 = false, hitTp3 = false;
       let hasRejection = false;
+      let cPrice = entry; // Neo C tạm thời tại 0.705; cập nhật cực trị thực khi chạm OTE rồi khoá cứng
 
       const scanEnd = liveBars.length;
       for (let j = B.i + 1; j < scanEnd; j++) {
@@ -13746,12 +13951,14 @@
             status = 'cancelled';
             closedAt = bt;
             closePrice = sl;
-            closeReason = 'Phá qua SL trước khi vào vùng OTE';
+            closeReason = 'Phá qua SL trước khi vào vùng OTE (OTF-C Failed)';
+            cPrice = isLong ? lo : hi;
             break;
           }
           if (hitOte) {
             status = 'open';
             openedAt = bt;
+            cPrice = isLong ? Math.min(fib618, lo) : Math.max(fib618, hi);
             const br = Math.max(1e-6, hi - lo);
             const wick = isLong ? (Math.min(o, c) - lo) / br : (hi - Math.max(o, c)) / br;
             if (wick >= 0.38 || (isLong ? c > o : c < o)) hasRejection = true;
@@ -13775,7 +13982,7 @@
             status = 'loss';
             closedAt = bt;
             closePrice = sl;
-            closeReason = 'Chạm SL';
+            closeReason = 'Chạm SL (OTF-C Failed Extension)';
             break;
           }
           if (h1) {
@@ -13788,13 +13995,37 @@
         }
       }
 
-      if (status === 'expired' || status === 'cancelled') continue;
+      if (status === 'expired') continue;
+
+      // Tính OTF Fibonacci Extension (A-B-C) tách biệt hoàn toàn với Retracement (0.618-0.786)
+      const extRatios = {};
+      [1.000, 1.272, 1.414, 1.618, 2.000, 2.618].forEach(r => {
+        const px = isLong ? (cPrice + range * r) : (cPrice - range * r);
+        extRatios[r.toFixed(3)] = Number(px.toFixed(dec));
+      });
+      const otfExt = {
+        a: Number(A.p.toFixed(dec)),
+        b: Number(B.p.toFixed(dec)),
+        c: Number(cPrice.toFixed(dec)),
+        ratios: extRatios,
+        frozen: (status === 'cancelled' || status === 'loss' || status === 'win')
+      };
 
       const htfB = htfBiasAt(B.t);
       const htfAligned = (isLong && htfB === 'bull') || (!isLong && htfB === 'bear');
       const dispRatio = range / atr;
+      const otfFailed = (status === 'cancelled' || status === 'loss');
+      let otfVariant = 'OTF-A';
+      if (otfFailed) otfVariant = 'OTF-C';
+      else if (htfAligned && hasRejection) otfVariant = 'OTF-D';
+      else if (dispRatio >= 2.2) otfVariant = 'OTF-B';
+
+      const amdInfo = _fibOteDetectAmdWyckoff(bars, A.i, B.i, isLong, atr);
       const grade = (htfAligned && hasRejection && dispRatio >= 2.2) ? 'A+' : ((htfAligned || hasRejection) ? 'A' : 'B');
       const lastPx = liveBars.length ? Number(liveBars[liveBars.length - 1]?.c) : null;
+
+      // Lưu OTF-C (Failed Extension) với status 'loss' nếu bị cancelled trước khi khớp để không mất dấu lịch sử
+      const finalStatus = status === 'cancelled' ? 'expired' : status;
 
       out.push({
         id: `fib_ote_${sym}_${tfKey}_${B.t}_${isLong ? 'L' : 'S'}`,
@@ -13821,10 +14052,15 @@
         hitTp1,
         hitTp2,
         hitTp3,
-        status,
+        status: finalStatus,
+        otfVariant,
+        otfFailed,
+        otfExt,
+        amdState: amdInfo.amdState,
+        wyckoffTag: amdInfo.wyckoffTag,
         tpLabel: 'B / -0.272 / -0.618',
-        entryTrigger: `OTE 0.705 (Vùng 0.618–0.786)${hasRejection ? ' · Có nến từ chối' : ''}${htfAligned ? ` · Thuận ${htfKey.toUpperCase()}` : ''}`,
-        priceDelta: (status === 'open' && Number.isFinite(lastPx)) ? (isLong ? (lastPx - entry) : (entry - lastPx)) : 0,
+        entryTrigger: `OTE 0.705 (Retrace 0.618–0.786) · ${otfVariant}${otfFailed ? ' (Failed)' : ''} · Ext 1.272=${extRatios['1.272']} / 1.618=${extRatios['1.618']}${amdInfo.amdState !== 'None' ? ' · ' + amdInfo.amdState : ''}${amdInfo.wyckoffTag !== 'None' ? '/' + amdInfo.wyckoffTag : ''}${hasRejection ? ' · Từ chối' : ''}${htfAligned ? ` · Thuận ${htfKey.toUpperCase()}` : ''}`,
+        priceDelta: (finalStatus === 'open' && Number.isFinite(lastPx)) ? (isLong ? (lastPx - entry) : (entry - lastPx)) : 0,
         fib618: Number(fib618.toFixed(dec)),
         fib705: Number(fib705.toFixed(dec)),
         fib786: Number(fib786.toFixed(dec))
@@ -13846,10 +14082,26 @@
 
   function renderFibOteFilterBarHtml(sym) {
     const flt = state.fibOteTfFilter || 'all';
+    const otfFlt = state.fibOteOtfFilter || 'all';
+    const sigs = buildFibOteSignalsForSym(sym, 100);
+    const nActive = sigs.filter(x => !x.otfFailed).length;
+    const nFail = sigs.filter(x => x.otfFailed).length;
+    const nAmd = sigs.filter(x => x.amdState && x.amdState !== 'None').length;
+    const nWy = sigs.filter(x => x.wyckoffTag === 'Spring' || x.wyckoffTag === 'UT').length;
     const mk = (id, lbl) => `<button type="button" class="fibote-tf-btn ${flt === id ? 'active' : ''}" data-fibotetf="${id}" style="padding:2px 7px;border-radius:5px;border:1px solid var(--border);background:${flt === id ? '#0ea5e9' : 'var(--bg-1)'};color:${flt === id ? '#fff' : 'var(--text-2)'};font-size:9.3px;font-weight:700;cursor:pointer">${lbl}</button>`;
-    return `<div style="display:flex;gap:5px;align-items:center;margin:6px 0 4px;padding:5px 7px;border-radius:7px;background:rgba(14,165,233,0.08);border:1px solid rgba(14,165,233,0.22);font-size:9.5px;flex-wrap:wrap">
-      <span>📐 <b>Fib OTE 0.618–0.786</b> (Entry 0.705 · RR ≥ 1.5)</span>
-      <div style="display:flex;gap:4px;margin-left:auto">${mk('all','Tất cả')}${mk('15m','M15')}${mk('1h','H1')}${mk('4h','H4')}</div>
+    const mkOtf = (id, lbl) => `<button type="button" class="fibote-otf-btn ${otfFlt === id ? 'active' : ''}" data-fiboteotf="${id}" style="padding:2px 6px;border-radius:5px;border:1px solid var(--border);background:${otfFlt === id ? '#0284c7' : 'var(--bg-1)'};color:${otfFlt === id ? '#fff' : 'var(--text-2)'};font-size:8.9px;font-weight:700;cursor:pointer">${lbl}</button>`;
+    return `<div style="margin:6px 0 4px;padding:6px 7px;border-radius:7px;background:rgba(14,165,233,0.08);border:1px solid rgba(14,165,233,0.22);font-size:9.3px;display:flex;flex-direction:column;gap:4px">
+      <div style="display:flex;gap:5px;align-items:center;flex-wrap:wrap">
+        <span>📐 <b>Fib OTE 0.618–0.786</b> (Retrace · RR ≥ 1.5) + <b>OTF Extension A-B-C</b></span>
+        <div style="display:flex;gap:4px;margin-left:auto">${mk('all','Tất cả')}${mk('15m','M15')}${mk('1h','H1')}${mk('4h','H4')}</div>
+      </div>
+      <div style="display:flex;gap:5px;align-items:center;flex-wrap:wrap;font-size:8.8px;color:var(--text-2)">
+        <span>OTF Active: <b class="up">${nActive}</b></span>
+        <span>OTF-C Failed: <b class="down">${nFail}</b></span>
+        <span>AMD: <b>${nAmd}</b></span>
+        <span>Spring/UT: <b>${nWy}</b></span>
+        <div style="display:flex;gap:3px;margin-left:auto">${mkOtf('all','OTF: Tất cả')}${mkOtf('active','Active (A/B/D)')}${mkOtf('failed','OTF-C Failed')}</div>
+      </div>
     </div>`;
   }
 
@@ -14180,6 +14432,12 @@
         renderSignalHistoryCard();
       };
     });
+    $$('.fibote-otf-btn').forEach(b => {
+      b.onclick = () => {
+        state.fibOteOtfFilter = b.dataset.fiboteotf || 'all';
+        renderSignalHistoryCard();
+      };
+    });
     const _btnAiClear = $('#btnShAiClear');
     if (_btnAiClear) _btnAiClear.onclick = () => {
       if (window.XAUPRO_AI_AUTO?.clearSignals) window.XAUPRO_AI_AUTO.clearSignals(state.shSym);
@@ -14192,7 +14450,7 @@
     });
     $$('.smc-fit-flt-btn').forEach(b => {
       b.onclick = () => {
-        state.smcMinFitFilter = Number(b.dataset.smcfit || 60);
+        state.smcMinFitFilter = b.dataset.smcfit != null ? Number(b.dataset.smcfit) : 0;
         renderSignalHistoryCard();
       };
     });
@@ -14249,6 +14507,10 @@
       .filter(x => state.shFilter === 'all' ? true : x.status === state.shFilter)
       .filter(x => (state.shSetup === 'smc' && x.smcFitScore != null) ? x.smcFitScore >= Number(state.smcMinFitFilter ?? 0) : true)
       .filter(x => (state.shSetup === 'fib_ote' && state.fibOteTfFilter && state.fibOteTfFilter !== 'all') ? x.tf === state.fibOteTfFilter : true)
+      .filter(x => {
+        if (state.shSetup !== 'fib_ote' || !state.fibOteOtfFilter || state.fibOteOtfFilter === 'all') return true;
+        return state.fibOteOtfFilter === 'failed' ? !!x.otfFailed : !x.otfFailed;
+      })
       .slice()
       .sort((a, b) => {
         const ra = _ordRank(a.status), rb = _ordRank(b.status);
@@ -14290,7 +14552,7 @@
       </div>`;
       return `<div class="sh-row ${s.status}">
         <div class="sh-top">
-          <b>${symMeta(s.sym).label} · ${TF_LBL[s.tf]} <span class="${s.side === 'long' ? 'up' : 'down'}">${s.side === 'long' ? 'BUY' : 'SELL'}</span>${s.grade ? `<span class="grade-badge ${s.grade === 'A+' ? 'ap' : (s.grade === 'A' ? 'a' : 'b')}">${s.grade}</span>` : ''}${s.waveId ? `<span class="sess-tag" style="background:#eff6ff;color:#1d4ed8;border:1px solid #bfdbfe">${s.waveId}</span>` : ''}${s.duplicateStatus === 'independent_setup' ? `<span class="sess-tag" style="background:#ecfdf5;color:#047857;border:1px solid #a7f3d0">Độc lập</span>` : (s.duplicateStatus === 'same_wave' ? `<span class="sess-tag" style="background:#fffbeb;color:#b45309;border:1px solid #fde68a">Cùng sóng</span>` : (s.duplicateStatus === 'same_setup' ? `<span class="sess-tag" style="background:#f1f5f9;color:#475569;border:1px solid #cbd5e1">Trùng setup</span>` : (s.duplicateStatus === 'duplicate_of' ? `<span class="sess-tag" style="background:#fef2f2;color:#b91c1c;border:1px solid #fecaca">Trùng</span>` : '')))}${s.srcSetupLbl ? `<span class="sess-tag">${s.srcSetupLbl}</span>` : ''}${s.ictTag ? `<span class="ict-tag">${s.ictTag}</span>` : ''}${s.smcFitScore != null ? `<span class="id-score-tag" style="background:${s.smcFitScore >= 85 ? '#dcfce7' : (s.smcFitScore >= 75 ? '#e0f2fe' : '#fef3c7')};color:${s.smcFitScore >= 85 ? '#166534' : (s.smcFitScore >= 75 ? '#075985' : '#92400e')}">Phù hợp ${s.smcFitScore}%</span>` : (s.intradayScore ? `<span class="id-score-tag">Hội tụ ${s.intradayScore}đ</span>` : '')}${s.setup === 'smc' && s.entryTypeLbl ? `<span class="sess-tag">${s.entryTypeLbl}</span>` : ''}${s.session ? `<span class="sess-tag">${s.session}</span>` : ''}</b>
+          <b>${symMeta(s.sym).label} · ${TF_LBL[s.tf]} <span class="${s.side === 'long' ? 'up' : 'down'}">${s.side === 'long' ? 'BUY' : 'SELL'}</span>${s.grade ? `<span class="grade-badge ${s.grade === 'A+' ? 'ap' : (s.grade === 'A' ? 'a' : 'b')}">${s.grade}</span>` : ''}${s.waveId ? `<span class="sess-tag" style="background:#eff6ff;color:#1d4ed8;border:1px solid #bfdbfe">${s.waveId}</span>` : ''}${s.duplicateStatus === 'independent_setup' ? `<span class="sess-tag" style="background:#ecfdf5;color:#047857;border:1px solid #a7f3d0">Độc lập</span>` : (s.duplicateStatus === 'same_wave' ? `<span class="sess-tag" style="background:#fffbeb;color:#b45309;border:1px solid #fde68a">Cùng sóng</span>` : (s.duplicateStatus === 'same_setup' ? `<span class="sess-tag" style="background:#f1f5f9;color:#475569;border:1px solid #cbd5e1">Trùng setup</span>` : (s.duplicateStatus === 'duplicate_of' ? `<span class="sess-tag" style="background:#fef2f2;color:#b91c1c;border:1px solid #fecaca">Trùng</span>` : '')))}${s.srcSetupLbl ? `<span class="sess-tag">${s.srcSetupLbl}</span>` : ''}${s.ictTag ? `<span class="ict-tag">${s.ictTag}</span>` : ''}${s.smcFitScore != null ? `<span class="id-score-tag" style="background:${s.smcFitScore >= 85 ? '#dcfce7' : (s.smcFitScore >= 75 ? '#e0f2fe' : '#fef3c7')};color:${s.smcFitScore >= 85 ? '#166534' : (s.smcFitScore >= 75 ? '#075985' : '#92400e')}">Phù hợp ${s.smcFitScore}%</span>` : (s.intradayScore ? `<span class="id-score-tag">Hội tụ ${s.intradayScore}đ</span>` : '')}${s.setup === 'smc' && s.entryTypeLbl ? `<span class="sess-tag">${s.entryTypeLbl}</span>` : ''}${s.setup === 'smc' && s.pdZone ? `<span class="sess-tag" style="background:${s.pdAligned ? '#dcfce7' : '#f1f5f9'};color:${s.pdAligned ? '#166534' : '#475569'}">${s.pdZone}</span>` : ''}${s.setup === 'smc' && s.silverBulletTag ? `<span class="sess-tag" style="background:#fef3c7;color:#92400e">${s.silverBulletTag}</span>` : ''}${s.setup === 'fib_ote' && s.otfVariant ? `<span class="sess-tag" style="background:${s.otfFailed ? '#fee2e2' : '#e0f2fe'};color:${s.otfFailed ? '#991b1b' : '#075985'}">${s.otfVariant}${s.otfFailed ? ' Fail' : ''}</span>` : ''}${s.setup === 'fib_ote' && s.amdState && s.amdState !== 'None' ? `<span class="sess-tag" style="background:#ede9fe;color:#5b21b6">${s.amdState}</span>` : ''}${s.setup === 'fib_ote' && s.wyckoffTag && s.wyckoffTag !== 'None' ? `<span class="sess-tag" style="background:#fef3c7;color:#92400e">${s.wyckoffTag}</span>` : ''}${s.session ? `<span class="sess-tag">${s.session}</span>` : ''}</b>
           <span class="sh-res ${s.status}">${resLbl}</span>
         </div>
         <div class="sh-meta">
@@ -14314,7 +14576,7 @@
             <div><b>OB:</b> <code>${s.obId || '—'}</code> · <b>SL:</b> ${s.sl_dist_pts != null ? s.sl_dist_pts : '—'} [${s.sl_source || 'UNKNOWN'}] · ${s.sl_audit || '—'}</div>
             <div><b>Planned RR:</b> ${s.planned_RR ? `TP1 ${s.planned_RR.rr1 ?? '—'}R / TP2 ${s.planned_RR.rr2 ?? '—'}R / TP3 ${s.planned_RR.rr3 ?? '—'}R` : '—'} · <b>Realized R:</b> ${s.realized_R != null ? (s.realized_R >= 0 ? '+' : '') + s.realized_R + 'R' : '—'}</div>
             ${s.loss_cause ? `<div><b>Nguyên nhân SL/LOSS:</b> ${s.loss_cause}</div>` : ''}
-            ${Array.isArray(s.smcFitChecklist) && s.smcFitChecklist.length ? `<div style="margin:3px 0;padding:3px 5px;border-radius:4px;background:rgba(217,119,6,0.06);border:1px solid rgba(217,119,6,0.2)"><b>Đánh giá hệ thống SMC (${s.smcFitScore}% · ${s.smcFitTier}):</b>${s.smcFitChecklist.map(c => `<div>${c.ok ? '✅' : '▫️'} <b>${c.label}</b> (${c.pts}/${c.maxPts}đ) — ${c.note}</div>`).join('')}</div>` : ''}
+            ${Array.isArray(s.smcFitChecklist) && s.smcFitChecklist.length ? `<div style="margin:3px 0;padding:3px 5px;border-radius:4px;background:rgba(217,119,6,0.06);border:1px solid rgba(217,119,6,0.2)"><b>Đánh giá hệ thống SMC (${s.smcFitScore}% · ${s.smcFitTier}):</b>${s.structureTag ? `<div><b>Cấu trúc:</b> ${s.structureTag}${s.protectedLevel != null ? ` · Protected: ${fmtP(s.protectedLevel, s.sym)}` : ''}${s.dolPrice != null ? ` · DOL: ${fmtP(s.dolPrice, s.sym)} (${s.dolDistR}R)` : ''}</div>` : ''}${s.smcFitChecklist.map(c => `<div>${c.ok ? '✅' : '▫️'} <b>${c.label}</b> (${c.pts}/${c.maxPts}đ) — ${c.note}</div>`).join('')}</div>` : ''}${s.otfExt ? `<div style="margin:3px 0;padding:3px 5px;border-radius:4px;background:rgba(14,165,233,0.07);border:1px solid rgba(14,165,233,0.25)"><b>OTF Extension A-B-C (${s.otfVariant}${s.otfExt.frozen ? ' · Đã khoá neo' : ''}):</b> A=${fmtP(s.otfExt.a, s.sym)} · B=${fmtP(s.otfExt.b, s.sym)} · C=${fmtP(s.otfExt.c, s.sym)}<br/><b>Mục tiêu Ext:</b> 1.000=${fmtP(s.otfExt.ratios['1.000'], s.sym)} · 1.272=${fmtP(s.otfExt.ratios['1.272'], s.sym)} · 1.414=${fmtP(s.otfExt.ratios['1.414'], s.sym)} · 1.618=${fmtP(s.otfExt.ratios['1.618'], s.sym)} · 2.000=${fmtP(s.otfExt.ratios['2.000'], s.sym)} · 2.618=${fmtP(s.otfExt.ratios['2.618'], s.sym)}</div>` : ''}
             ${(s.audit_log || []).map(ev => `<div>• <b>${ev.event}</b> (${fmtTimeUtc7(ev.ts)})${ev.price != null ? ` @ ${fmtP(ev.price, s.sym)}` : ''}${ev.reason ? ` — ${ev.reason}` : ''}</div>`).join('')}
           </div>
         </details>
