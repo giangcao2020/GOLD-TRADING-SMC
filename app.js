@@ -167,7 +167,7 @@
     sigFilter: 'all',
     entryFilterSide: 'auto',
     activeSetupReport: 'h4', // 'h1' | 'h4'
-    shSetup: 'intraday',
+    shSetup: 'smc',
     repMode: 'week', // 'intraday' | 'h1' | 'h4'
     allSignals: [],
     refreshTimer: null
@@ -867,7 +867,8 @@
     smc_m15: { id: 'smc_m15', label: 'SMC M15',              entryTf: '15m', atrTf: '1h', htfTf: '4h', active: true },
     fib_ext: { id: 'fib_ext', label: 'Fib Ext (M15·H1·H4)',  entryTf: '15m', atrTf: '1h', htfTf: '4h', active: true },
     fvg_h1:  { id: 'fvg_h1',  label: 'FVG H1 (Đã gỡ)',       entryTf: '1h',  atrTf: '1h', htfTf: '4h', active: false },
-    ai_auto: { id: 'ai_auto', label: 'AI Auto (Gemini)',     entryTf: '15m', atrTf: '1h', htfTf: '4h', active: true }
+    fib_ote: { id: 'fib_ote', label: 'Fibonacci OTE (0.618–0.786)', entryTf: '15m', atrTf: '1h', htfTf: '4h', active: true },
+    ai_auto: { id: 'ai_auto', label: 'AI (Gemini Auto)',            entryTf: '15m', atrTf: '1h', htfTf: '4h', active: true }
   };
 
   function getSetupTfSpec(setupId) {
@@ -13614,6 +13615,244 @@
     });
   }
 
+  function _fibOteClosedBars(sym, tf) {
+    const raw = state.candles[keyOf(sym, tf)] || [];
+    return raw.length > 1 ? raw.slice(0, -1) : [];
+  }
+
+  function _fibOteCalcAtr(bars, len = 14) {
+    const out = new Array(bars.length).fill(0);
+    if (!bars.length) return out;
+    let trSum = 0;
+    for (let i = 0; i < bars.length; i++) {
+      const h = Number(bars[i].h), l = Number(bars[i].l);
+      const pc = i > 0 ? Number(bars[i - 1].c) : Number(bars[i].o);
+      const tr = Math.max(h - l, Math.abs(h - pc), Math.abs(l - pc));
+      if (i < len) {
+        trSum += tr;
+        out[i] = trSum / (i + 1);
+      } else {
+        out[i] = (out[i - 1] * (len - 1) + tr) / len;
+      }
+    }
+    return out;
+  }
+
+  function _fibOteFindSwings(bars, left = 4, right = 4) {
+    const pivs = [];
+    for (let i = left; i < bars.length - right; i++) {
+      const h = Number(bars[i].h), l = Number(bars[i].l);
+      let isHi = true, isLo = true;
+      for (let k = i - left; k <= i + right; k++) {
+        if (k === i) continue;
+        if (Number(bars[k].h) >= h) isHi = false;
+        if (Number(bars[k].l) <= l) isLo = false;
+        if (!isHi && !isLo) break;
+      }
+      if (isHi) pivs.push({ i, t: Number(bars[i].t), type: 'H', p: h });
+      else if (isLo) pivs.push({ i, t: Number(bars[i].t), type: 'L', p: l });
+    }
+    // Clean consecutive same-type pivots keeping the most extreme
+    const clean = [];
+    for (const p of pivs) {
+      const last = clean[clean.length - 1];
+      if (!last || last.type !== p.type) {
+        clean.push(p);
+      } else if ((p.type === 'H' && p.p > last.p) || (p.type === 'L' && p.p < last.p)) {
+        clean[clean.length - 1] = p;
+      }
+    }
+    return clean;
+  }
+
+  function buildFibOteForTf(sym, tfKey, pivLen = 4, limit = 50) {
+    const bars = _fibOteClosedBars(sym, tfKey);
+    const liveBars = state.candles[keyOf(sym, tfKey)] || [];
+    if (bars.length < 30) return [];
+    const atrArr = _fibOteCalcAtr(bars, 14);
+    const pivs = _fibOteFindSwings(bars, pivLen, pivLen);
+    if (pivs.length < 2) return [];
+
+    // Higher TF bias reference (simple EMA21/EMA50 slope check)
+    const htfKey = tfKey === '15m' ? '1h' : (tfKey === '1h' ? '4h' : '1d');
+    const htfBars = _fibOteClosedBars(sym, htfKey);
+    const htfEma = htfBars.length >= 21 ? calcEMA(htfBars, 21) : [];
+    const htfBiasAt = (t) => {
+      if (htfBars.length < 22 || !htfEma.length) return 'neutral';
+      let idx = -1;
+      for (let k = htfBars.length - 1; k >= 0; k--) {
+        if (Number(htfBars[k].t) <= t) { idx = k; break; }
+      }
+      if (idx < 1) return 'neutral';
+      const c = Number(htfBars[idx].c), eNow = Number(htfEma[idx]), ePrev = Number(htfEma[idx - 1]);
+      if (!Number.isFinite(eNow) || !Number.isFinite(ePrev)) return 'neutral';
+      if (c > eNow && eNow >= ePrev) return 'bull';
+      if (c < eNow && eNow <= ePrev) return 'bear';
+      return 'neutral';
+    };
+
+    const dec = (typeof symMeta === 'function' ? symMeta(sym).dec : 2) || 2;
+    const out = [];
+
+    for (let k = 1; k < pivs.length; k++) {
+      const A = pivs[k - 1];
+      const B = pivs[k];
+      if (!A || !B || A.type === B.type) continue;
+      const isLong = A.type === 'L' && B.type === 'H';
+      const range = Math.abs(B.p - A.p);
+      const atr = Math.max(1e-6, atrArr[B.i] || (B.p * 0.002));
+      // Filter weak sideways legs: displacement must be at least 1.5x ATR
+      if (range < atr * 1.5) continue;
+
+      const fib618 = isLong ? (B.p - range * 0.618) : (B.p + range * 0.618);
+      const fib705 = isLong ? (B.p - range * 0.705) : (B.p + range * 0.705);
+      const fib786 = isLong ? (B.p - range * 0.786) : (B.p + range * 0.786);
+      const entry = fib705;
+      const slBuf = Math.max(atr * 0.15, range * 0.04);
+      const sl = isLong ? (A.p - slBuf) : (A.p + slBuf);
+      const tp1 = B.p;
+      const tp2 = isLong ? (B.p + range * 0.272) : (B.p - range * 0.272);
+      const tp3 = isLong ? (B.p + range * 0.618) : (B.p - range * 0.618);
+      const risk = Math.abs(entry - sl);
+      const reward1 = Math.abs(tp1 - entry);
+      if (risk <= 1e-8) continue;
+      const rr1 = Number((reward1 / risk).toFixed(2));
+      if (rr1 < 1.5) continue;
+
+      // Geometry hard check
+      if (isLong && !(sl < entry && entry < tp1)) continue;
+      if (!isLong && !(sl > entry && entry > tp1)) continue;
+
+      // Walk forward after swing B to track lifecycle
+      let status = 'pending';
+      let openedAt = null;
+      let closedAt = null;
+      let closePrice = null;
+      let closeReason = '';
+      let hitTp1 = false, hitTp2 = false, hitTp3 = false;
+      let hasRejection = false;
+
+      const scanEnd = liveBars.length;
+      for (let j = B.i + 1; j < scanEnd; j++) {
+        const bar = liveBars[j];
+        if (!bar) continue;
+        const hi = Number(bar.h), lo = Number(bar.l), o = Number(bar.o), c = Number(bar.c);
+        const bt = Number(bar.t);
+        if (!Number.isFinite(hi) || !Number.isFinite(lo)) continue;
+
+        if (status === 'pending') {
+          const hitOte = isLong ? (lo <= fib618 && hi >= fib786) : (hi >= fib618 && lo <= fib786);
+          if (isLong ? lo <= sl : hi >= sl) {
+            status = 'cancelled';
+            closedAt = bt;
+            closePrice = sl;
+            closeReason = 'Phá qua SL trước khi vào vùng OTE';
+            break;
+          }
+          if (hitOte) {
+            status = 'open';
+            openedAt = bt;
+            const br = Math.max(1e-6, hi - lo);
+            const wick = isLong ? (Math.min(o, c) - lo) / br : (hi - Math.max(o, c)) / br;
+            if (wick >= 0.38 || (isLong ? c > o : c < o)) hasRejection = true;
+          } else if (isLong ? hi > B.p + atr * 0.25 : lo < B.p - atr * 0.25) {
+            status = 'expired';
+            closedAt = bt;
+            closePrice = isLong ? hi : lo;
+            closeReason = 'Giá phá đỉnh/đáy B tạo sóng mới (chưa hồi OTE)';
+            break;
+          }
+        } else if (status === 'open') {
+          const hitSl = isLong ? lo <= sl : hi >= sl;
+          const h1 = isLong ? hi >= tp1 : lo <= tp1;
+          const h2 = isLong ? hi >= tp2 : lo <= tp2;
+          const h3 = isLong ? hi >= tp3 : lo <= tp3;
+          if (h1) hitTp1 = true;
+          if (h2) hitTp2 = true;
+          if (h3) hitTp3 = true;
+          // Conservative rule: if SL & TP1 hit in same bar -> loss
+          if (hitSl) {
+            status = 'loss';
+            closedAt = bt;
+            closePrice = sl;
+            closeReason = 'Chạm SL';
+            break;
+          }
+          if (h1) {
+            status = 'win';
+            closedAt = bt;
+            closePrice = tp1;
+            closeReason = hitTp3 ? 'Chạm TP3 (Fib -0.618)' : (hitTp2 ? 'Chạm TP2 (Fib -0.272)' : 'Chạm TP1 (Đỉnh/Đáy B)');
+            break;
+          }
+        }
+      }
+
+      if (status === 'expired' || status === 'cancelled') continue;
+
+      const htfB = htfBiasAt(B.t);
+      const htfAligned = (isLong && htfB === 'bull') || (!isLong && htfB === 'bear');
+      const dispRatio = range / atr;
+      const grade = (htfAligned && hasRejection && dispRatio >= 2.2) ? 'A+' : ((htfAligned || hasRejection) ? 'A' : 'B');
+      const lastPx = liveBars.length ? Number(liveBars[liveBars.length - 1]?.c) : null;
+
+      out.push({
+        id: `fib_ote_${sym}_${tfKey}_${B.t}_${isLong ? 'L' : 'S'}`,
+        sym,
+        tf: tfKey,
+        setup: 'fib_ote',
+        srcSetupLbl: `Fib OTE ${(TF_LBL[tfKey] || tfKey).toUpperCase()}`,
+        side: isLong ? 'long' : 'short',
+        time: openedAt || B.t,
+        created_at: B.t,
+        openedAt,
+        closedAt,
+        closePrice,
+        closeReason,
+        entry: Number(entry.toFixed(dec)),
+        plannedEntry: Number(entry.toFixed(dec)),
+        sl: Number(sl.toFixed(dec)),
+        tp1: Number(tp1.toFixed(dec)),
+        tp2: Number(tp2.toFixed(dec)),
+        tp3: Number(tp3.toFixed(dec)),
+        rr1,
+        rr: rr1,
+        grade,
+        hitTp1,
+        hitTp2,
+        hitTp3,
+        status,
+        tpLabel: 'B / -0.272 / -0.618',
+        entryTrigger: `OTE 0.705 (Vùng 0.618–0.786)${hasRejection ? ' · Có nến từ chối' : ''}${htfAligned ? ` · Thuận ${htfKey.toUpperCase()}` : ''}`,
+        priceDelta: (status === 'open' && Number.isFinite(lastPx)) ? (isLong ? (lastPx - entry) : (entry - lastPx)) : 0,
+        fib618: Number(fib618.toFixed(dec)),
+        fib705: Number(fib705.toFixed(dec)),
+        fib786: Number(fib786.toFixed(dec))
+      });
+    }
+
+    return out.sort((a, b) => (b.time || 0) - (a.time || 0)).slice(0, limit);
+  }
+
+  function buildFibOteSignalsForSym(sym, limit = 100) {
+    if (sym === 'PAXGUSDT' && typeof isXauSourceUnified === 'function' && !isXauSourceUnified()) return [];
+    const m15 = buildFibOteForTf(sym, '15m', 5, 45);
+    const h1 = buildFibOteForTf(sym, '1h', 4, 45);
+    const h4 = buildFibOteForTf(sym, '4h', 4, 30);
+    const all = [...m15, ...h1, ...h4];
+    all.sort((a, b) => (b.time || 0) - (a.time || 0));
+    return all.slice(0, limit);
+  }
+
+  function renderFibOteFilterBarHtml(sym) {
+    const flt = state.fibOteTfFilter || 'all';
+    const mk = (id, lbl) => `<button type="button" class="fibote-tf-btn ${flt === id ? 'active' : ''}" data-fibotetf="${id}" style="padding:2px 7px;border-radius:5px;border:1px solid var(--border);background:${flt === id ? '#0ea5e9' : 'var(--bg-1)'};color:${flt === id ? '#fff' : 'var(--text-2)'};font-size:9.3px;font-weight:700;cursor:pointer">${lbl}</button>`;
+    return `<div style="display:flex;gap:5px;align-items:center;margin:6px 0 4px;padding:5px 7px;border-radius:7px;background:rgba(14,165,233,0.08);border:1px solid rgba(14,165,233,0.22);font-size:9.5px;flex-wrap:wrap">
+      <span>📐 <b>Fib OTE 0.618–0.786</b> (Entry 0.705 · RR ≥ 1.5)</span>
+      <div style="display:flex;gap:4px;margin-left:auto">${mk('all','Tất cả')}${mk('15m','M15')}${mk('1h','H1')}${mk('4h','H4')}</div>
+    </div>`;
+  }
+
   function buildAiAutoSignalsForSym(sym, limit = 100) {
     const normSym = String(sym || 'PAXGUSDT').toUpperCase().includes('BTC') ? 'BTCUSDT' : 'PAXGUSDT';
     let raw = [];
@@ -13813,11 +14052,11 @@
     updateLiveSignalHistoryOutcomes();
     // Compute Winrate individually for each symbol tab
     $$('.sh-setup-btn').forEach(b => b.classList.toggle('active', b.dataset.shsetup === state.shSetup));
-    if (state.shSetup === 'fvg_h1' || String(state.shSetup || '').startsWith('fib_ext')) state.shSetup = 'intraday';
+    if (!['smc', 'fib_ote', 'ai_auto'].includes(state.shSetup)) state.shSetup = 'smc';
     const calcWr = (symId) => {
-      const raw = state.shSetup === 'intraday'
-        ? buildIntradaySignalsForSym(symId, 150)
-        : (state.shSetup === 'ai_auto' ? buildAiAutoSignalsForSym(symId, 100) : (state.shSetup === 'h1_div' ? buildH1DivSignalsForSym(symId, 100) : (state.shSetup === 'fvg_h1' ? buildFvgH1SignalsForSym(symId, 100) : (state.shSetup === 'smc' ? buildSmcSignalsForSym(symId, 100) : (state.shSetup === 'smc_m15' ? buildSmcM15SignalsForSym(symId, 100) : buildRecentSignalHistoryForSym(symId, 100, state.shSetup))))));
+      const raw = state.shSetup === 'ai_auto'
+        ? buildAiAutoSignalsForSym(symId, 100)
+        : (state.shSetup === 'fib_ote' ? buildFibOteSignalsForSym(symId, 100) : buildSmcSignalsForSym(symId, 100));
       const list = raw.filter(x => isSignalPriceSane(x));
       const w = list.filter(x => x.status === 'win').length;
       const l = list.filter(x => x.status === 'loss').length;
@@ -13844,7 +14083,7 @@
     // V10.3: Ở tab Intraday -> Hôm nay, bổ sung cả lệnh đang mở từ các ngày trước chưa đóng
     const _dayList = cur.list.filter(x =>
       utc7DayKey(x.time || 0) === _todayKey ||
-      (state.shSetup === 'intraday' && x.status === 'open')
+      (x.status === 'open' || x.status === 'pending')
     );
     const _wkList = cur.list.filter(x => utcWeekKey(x.time || 0) === _thisWkKey);
     const _timeMode = state.shTimeFilter || 'day';
@@ -13880,7 +14119,7 @@
     badge.textContent = closed > 0 ? `${symMeta(state.shSym).label} ${wr}% WR` : '--% WR';
 
     const tpr = calcTpRates(all);
-    const atrUseLbl = state.shSetup === 'ai_auto' ? 'AI Auto (Gemini tự động quét SMC + Fibo + Chỉ báo + Vĩ mô)' : (state.shSetup === 'intraday' ? 'Intraday (Gom: H4/M15 + M15·M30·1H·4H PK kép + SMC + AI Auto)'  : (state.shSetup === 'h1_div' ? 'M15 · M30 · 1H · 4H PK kép RSI+MACD · Fib ≥ 0.5' : (state.shSetup === 'fvg_h1' ? 'FVG H1 (CHoCH/BOS · OB→FVG 100% chưa lấp · biên ≤ 0.25 ATR14 · chặn OB đối nghịch RR ≥ 1:1.5)' : (state.shSetup === 'smc' ? 'SMC chuẩn PDF — KHÔNG CHẶN (hiển thị toàn bộ: Thông thường · Rủi ro 50% · Thận trọng · chấm điểm 0–100%)' : (state.shSetup === 'smc_m15' ? 'SMC M15 (TV: Swing 25 · MSS 3 Close) · đóng khi xong BSL/SSL' : (state.shSetup === 'fib_ext' ? 'Fib Ext M15 + H1 + H4 (Pivot 5 · Chờ nến rejection đóng trong vùng 0.618–0.786 · SL Fib 0.79 A→B · TP 0.85 / 1.272 / 1.886)' : 'H4/M15 · ATR H4 · H1 EMA14 + RSI 50'))))));
+    const atrUseLbl = state.shSetup === 'ai_auto' ? 'AI Gemini (SMC + Fibo OTE + Chỉ báo MTF + Vĩ mô DXY)' : (state.shSetup === 'fib_ote' ? 'Fibonacci OTE (Entry 0.705 · vùng 0.618–0.786 · SL ngoài Swing A · TP B / -0.272 / -0.618)' : 'SMC chuẩn (Top-down H4 → H1 → M15 · BOS/CHoCH + OB + chấm điểm Fit)');
     const _dailyPnlClosed = all
       .filter(x => (x.status === 'win' || x.status === 'loss') && utc7DayKey(x.time || 0) === _todayKey)
       .reduce((acc, x) => {
@@ -13909,7 +14148,7 @@
         <div class="tp-rate-box"><span>TP Mục tiêu (0.005)</span><b class="gold">$${BOT_TP_USD[state.shSym] || 10}</b><small>${symMeta(state.shSym).label}</small></div>
         <div class="tp-rate-box"><span>Đạt TP2 / TP3</span><b style="color:#0ea5e9">${tpr.p2}% / ${tpr.p3}%</b><small>${tpr.t2}/${tpr.t3}</small></div>
       </div>
-      <div style="font-size:9.3px;color:var(--text-3);margin-bottom:4px">Vào lệnh: <b>${state.shSetup === 'ai_auto' ? 'Theo Gemini (M15 / 1H / 4H)' : (state.shSetup === 'intraday' ? 'M15 / 1H' : (state.shSetup === 'h1_div' ? 'M15 / M30 / 1H / 4H' : (state.shSetup === 'fvg_h1' ? '1H' : (state.shSetup === 'fib_ext' ? 'M15 / H1 / H4 (Rejection trong vùng Fib 0.618–0.786 theo khung xác nhận)' : 'M15'))))}</b> · Biên độ SL/TP theo <b>${atrUseLbl}</b></div>
+      <div style="font-size:9.3px;color:var(--text-3);margin-bottom:4px">Vào lệnh: <b>${state.shSetup === 'ai_auto' ? 'Theo Gemini (M15 / H1 / H4)' : (state.shSetup === 'fib_ote' ? 'M15 / H1 / H4 (Vùng OTE 0.618–0.786)' : 'M15 (Đồng thuận H4 → H1)')}</b> · Biên độ SL/TP theo <b>${atrUseLbl}</b></div>
       <div style="display:flex;flex-wrap:wrap;gap:6px;margin:4px 0 5px;padding:5px 7px;border-radius:6px;background:var(--bg-2);border:1px solid var(--border);font-size:9.3px;line-height:1.35">
         <span><b>V8.1</b></span>
         <span>Setup WR: <b class="gold">${_v81.closedSetups > 0 ? _v81.setupWr + '% (' + _v81.setupWins + '/' + _v81.closedSetups + ')' : '—'}</b></span>
@@ -13926,9 +14165,8 @@
         <span>SL bất thường: <b class="${_audit.slWarnCount > 0 ? 'down' : 'up'}">${_audit.slWarnCount}</b> · Nguồn: <b>${_audit.dataSource}</b></span>
       </div>
       <div class="acc-meter"><i style="width:${wr}%;background:${wr >= 55 ? 'var(--up)' : (wr >= 45 ? 'var(--gold)' : 'var(--down)')}"></i></div>
-      ${state.shSetup === 'fvg_h1' ? renderFvgH1AuditPanelHtmlV96(state.shSym) : ''}
       ${state.shSetup === 'smc' ? renderSmcPdfStatusBarHtml(state.shSym) : ''}
-      ${state.shSetup === 'h1_div' ? renderMtfDivFilterBarHtml(state.shSym) : ''}
+      ${state.shSetup === 'fib_ote' ? renderFibOteFilterBarHtml(state.shSym) : ''}
       ${state.shSetup === 'ai_auto' ? `<div style="display:flex;gap:6px;align-items:center;margin:6px 0 4px;padding:6px 8px;border-radius:7px;background:rgba(124,58,237,0.08);border:1px solid rgba(124,58,237,0.22);font-size:10px"><span>🤖 <b>Gemini AI Auto</b></span><button type="button" id="btnShAiScanNow" style="margin-left:auto;padding:3px 8px;border-radius:6px;border:none;background:#7c3aed;color:#fff;font-size:9.5px;font-weight:700;cursor:pointer">Quét AI ngay</button><button type="button" id="btnShAiClear" style="padding:3px 8px;border-radius:6px;border:1px solid var(--border);background:var(--bg-1);color:var(--down);font-size:9.5px;font-weight:700;cursor:pointer">Xoá AI Auto</button></div>` : ''}
     `;
     const _btnAiScan = $('#btnShAiScanNow');
@@ -13936,6 +14174,12 @@
       if (window.XAUPRO_AI_AUTO?.scanNow) window.XAUPRO_AI_AUTO.scanNow(true);
       else toast('Module AI Auto chưa sẵn sàng');
     };
+    $$('.fibote-tf-btn').forEach(b => {
+      b.onclick = () => {
+        state.fibOteTfFilter = b.dataset.fibotetf || 'all';
+        renderSignalHistoryCard();
+      };
+    });
     const _btnAiClear = $('#btnShAiClear');
     if (_btnAiClear) _btnAiClear.onclick = () => {
       if (window.XAUPRO_AI_AUTO?.clearSignals) window.XAUPRO_AI_AUTO.clearSignals(state.shSym);
@@ -14004,7 +14248,7 @@
     const flt = all
       .filter(x => state.shFilter === 'all' ? true : x.status === state.shFilter)
       .filter(x => (state.shSetup === 'smc' && x.smcFitScore != null) ? x.smcFitScore >= Number(state.smcMinFitFilter ?? 0) : true)
-      .filter(x => (state.shSetup === 'h1_div' && state.divTfFilter && state.divTfFilter !== 'all') ? x.tf === state.divTfFilter : true)
+      .filter(x => (state.shSetup === 'fib_ote' && state.fibOteTfFilter && state.fibOteTfFilter !== 'all') ? x.tf === state.fibOteTfFilter : true)
       .slice()
       .sort((a, b) => {
         const ra = _ordRank(a.status), rb = _ordRank(b.status);
@@ -17069,7 +17313,7 @@
     // Ẩn nút tab SMC M15 nếu HTML vẫn còn nút cũ
     document.querySelectorAll('[data-shsetup="smc_m15"], [data-ptsetup="smc_m15"]').forEach(el => { el.style.display = 'none'; });
     state.sym = 'PAXGUSDT'; state.shSym = 'PAXGUSDT';
-    if (state.shSetup === 'smc_m15') state.shSetup = 'intraday';
+    if (!['smc', 'fib_ote', 'ai_auto'].includes(state.shSetup)) state.shSetup = 'smc';
     if (state.ptAllSetup === 'smc_m15') state.ptAllSetup = 'intraday';
     if (false) { // V11.4: removed FVG H1 button
       const fvgBtn = document.createElement('button');

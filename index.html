@@ -622,16 +622,13 @@
 
         <div class="card" id="sigHistCard">
           <div class="card-hd">
-            <span>Tín hiệu gợi ý (100/mã riêng)</span>
+            <span>Tín hiệu gợi ý (3 phương pháp chuẩn)</span>
             <span id="shWinBadge" class="acc-pill">--% WR</span>
           </div>
-          <div class="setup-report-tabs cols-4" style="margin-bottom:5px">
-            <button class="sh-setup-btn active" data-shsetup="intraday">Intraday</button>
-            <button class="sh-setup-btn" data-shsetup="h4">H4 / M15</button>
-            <button class="sh-setup-btn" data-shsetup="h1_div">M15·M30·1H·4H PK kép</button>
-            <button class="sh-setup-btn" data-shsetup="smc">SMC</button>
-            <button class="sh-setup-btn" data-shsetup="smc_m15">SMC M15</button>
-            <button class="sh-setup-btn" data-shsetup="ai_auto">🤖 AI Auto</button>
+          <div class="setup-report-tabs" style="display:grid;grid-template-columns:repeat(3,1fr);gap:5px;margin-bottom:5px">
+            <button class="sh-setup-btn active" data-shsetup="smc">1. SMC</button>
+            <button class="sh-setup-btn" data-shsetup="fib_ote">2. Fibonacci OTE</button>
+            <button class="sh-setup-btn" data-shsetup="ai_auto">3. 🤖 AI</button>
           </div>
           <div class="sh-sym-tabs" id="shSymTabs">
             <button class="sh-sym-btn active" data-shsym="PAXGUSDT">XAUUSD<small id="wrSymXau">--%</small></button>
@@ -952,8 +949,8 @@
 
 <div id="toast"></div>
 
-<script src="app.js?v=230"></script>
+<script src="app.js?v=231"></script>
 <script src="macro_dxy.js?v=1"></script>
-<script src="ai_analyzer.js?v=7"></script>
+<script src="ai_analyzer.js?v=8"></script>
 </body>
 </html>

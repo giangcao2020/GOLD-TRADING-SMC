@@ -7,9 +7,22 @@
   const MODELS = [
     { id: 'gemini-helium', label: 'Gemini Helium (Mặc định · Nhanh & Chính xác)' },
     { id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash (Dự phòng nhanh)' },
-    { id: 'gemini-2.5-pro', label: 'Gemini 2.5 Pro (Phân tích sâu)' },
-    { id: 'gemini-2.0-flash', label: 'Gemini 2.0 Flash (Dự phòng)' }
+    { id: 'gemini-2.0-flash', label: 'Gemini 2.0 Flash (Ổn định khi quá tải)' },
+    { id: 'gemini-2.5-flash-lite', label: 'Gemini 2.5 Flash Lite (Siêu nhanh · Ít nghẽn)' },
+    { id: 'gemini-2.5-pro', label: 'Gemini 2.5 Pro (Phân tích sâu)' }
   ];
+  const FALLBACK_MODELS = [
+    'gemini-2.5-flash',
+    'gemini-2.0-flash',
+    'gemini-2.5-flash-lite',
+    'gemini-2.0-flash-lite',
+    'gemini-1.5-flash'
+  ];
+
+  function isRetryableGeminiErr(status, msg) {
+    if ([429, 500, 502, 503, 504, 404].includes(Number(status))) return true;
+    return /high demand|overloaded|unavailable|try again later|resource_exhausted|quota|not found/i.test(String(msg || ''));
+  }
 
   // ==================== AI AUTO SCAN (GEMINI · v7) ====================
   const AUTO_CFG_STORAGE = 't49_ai_auto_cfg_v1';
@@ -545,27 +558,41 @@
       generationConfig: genCfg
     };
 
-    const res = await fetch(endpoint, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload)
-    });
-
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      const msg = data?.error?.message || `HTTP ${res.status}`;
-      throw new Error(msg);
+    const candidates = [...new Set([model, ...FALLBACK_MODELS])];
+    let lastErr = null;
+    for (const useModel of candidates) {
+      const ep = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(useModel)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+      const cfg = { maxOutputTokens: 4096 };
+      if (useModel === 'gemini-helium') cfg.thinkingConfig = { thinkingLevel: 'low' };
+      else cfg.temperature = 0.25;
+      try {
+        const res = await fetch(ep, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ contents: payload.contents, generationConfig: cfg })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          const msg = data?.error?.message || `HTTP ${res.status}`;
+          lastErr = new Error(msg);
+          if (isRetryableGeminiErr(res.status, msg)) continue;
+          throw lastErr;
+        }
+        const cand = data?.candidates?.[0];
+        const parts = Array.isArray(cand?.content?.parts) ? cand.content.parts : [];
+        const text = parts.filter(p => !p?.thought && typeof p?.text === 'string').map(p => p.text).join('').trim();
+        if (!text) {
+          const reason = cand?.finishReason || data?.promptFeedback?.blockReason || 'NO_CONTENT';
+          lastErr = new Error(`Gemini (${useModel}) không trả về nội dung (${reason}).`);
+          continue;
+        }
+        return text;
+      } catch (err) {
+        lastErr = err;
+        if (!isRetryableGeminiErr(0, err?.message)) throw err;
+      }
     }
-
-    const cand = data?.candidates?.[0];
-    const parts = Array.isArray(cand?.content?.parts) ? cand.content.parts : [];
-    // Filter out internal thought parts when extracting final answer
-    const text = parts.filter(p => !p?.thought && typeof p?.text === 'string').map(p => p.text).join('').trim();
-    if (!text) {
-      const reason = cand?.finishReason || data?.promptFeedback?.blockReason || 'NO_CONTENT';
-      throw new Error(`Gemini không trả về nội dung (${reason}). Hãy thử lại hoặc đổi model sang Gemini 2.5 Flash.`);
-    }
-    return text;
+    throw lastErr || new Error('Tất cả model Gemini đang quá tải. Vui lòng thử lại sau ít phút.');
   }
 
 
@@ -743,8 +770,8 @@
   }
 
   async function askGeminiSignalJsonDirect(snap, apiKey, model) {
-    const useModel = (model || DEFAULT_MODEL).trim();
-    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(useModel)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+    const primary = (model || DEFAULT_MODEL).trim();
+    const candidates = [...new Set([primary, ...FALLBACK_MODELS])];
     const prompt = [
       'Bạn là AI quét tín hiệu giao dịch tự động (SMC + Fibonacci + Chỉ báo MTF + Vĩ mô DXY/Lạm phát Mỹ) cho XAUUSD và BTCUSDT.',
       'CHỈ dựa vào dữ liệu JSON snapshot được cung cấp. TUYỆT ĐỐI KHÔNG tự bịa mức giá cách xa giá hiện tại.',
@@ -754,34 +781,50 @@
       '{"action":"BUY|SELL|WAIT","grade":"A+|A|B|C","confidence":0,"entry":0,"sl":0,"tp1":0,"tp2":0,"tp3":0,"setupTag":"tên ngắn gọn","reason":"lý do ngắn gọn tiếng Việt (<=200 ký tự)","invalidation":"điều kiện hủy"}'
     ].join('\n');
 
-    const genCfg = {
-      maxOutputTokens: 1024,
-      responseMimeType: 'application/json'
-    };
-    if (useModel === 'gemini-helium') {
-      genCfg.thinkingConfig = { thinkingLevel: 'low' };
-    } else {
-      genCfg.temperature = 0.2;
-    }
+    let lastErr = null;
+    for (const useModel of candidates) {
+      const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(useModel)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+      const genCfg = {
+        maxOutputTokens: 1024,
+        responseMimeType: 'application/json'
+      };
+      if (useModel === 'gemini-helium') {
+        genCfg.thinkingConfig = { thinkingLevel: 'low' };
+      } else {
+        genCfg.temperature = 0.2;
+      }
 
-    const res = await fetch(endpoint, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        contents: [{ role: 'user', parts: [{ text: `${prompt}\n\nSNAPSHOT:\n${JSON.stringify(snap)}` }] }],
-        generationConfig: genCfg
-      })
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(data?.error?.message || `Gemini HTTP ${res.status}`);
-    const cand = data?.candidates?.[0];
-    const parts = Array.isArray(cand?.content?.parts) ? cand.content.parts : [];
-    const txt = parts.filter(p => !p?.thought && typeof p?.text === 'string').map(p => p.text).join('').trim();
-    const parsed = extractJsonObj(txt);
-    if (!parsed || typeof parsed !== 'object') {
-      throw new Error('Gemini không trả về JSON hợp lệ cho Auto Scan.');
+      try {
+        const res = await fetch(endpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            contents: [{ role: 'user', parts: [{ text: `${prompt}\n\nSNAPSHOT:\n${JSON.stringify(snap)}` }] }],
+            generationConfig: genCfg
+          })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          const msg = data?.error?.message || `Gemini HTTP ${res.status}`;
+          lastErr = new Error(msg);
+          if (isRetryableGeminiErr(res.status, msg)) continue;
+          throw lastErr;
+        }
+        const cand = data?.candidates?.[0];
+        const parts = Array.isArray(cand?.content?.parts) ? cand.content.parts : [];
+        const txt = parts.filter(p => !p?.thought && typeof p?.text === 'string').map(p => p.text).join('').trim();
+        const parsed = extractJsonObj(txt);
+        if (!parsed || typeof parsed !== 'object') {
+          lastErr = new Error(`Gemini (${useModel}) không trả về JSON hợp lệ cho Auto Scan.`);
+          continue;
+        }
+        return { parsed, model: useModel };
+      } catch (err) {
+        lastErr = err;
+        if (!isRetryableGeminiErr(0, err?.message)) throw err;
+      }
     }
-    return { parsed, model: useModel };
+    throw lastErr || new Error('Tất cả model Gemini đang quá tải. Vui lòng thử lại sau ít phút.');
   }
 
   async function runAutoScanOnce(force = false) {
@@ -840,7 +883,7 @@
             autoLastSource = 'bridge';
             if (bData.added && bData.signal) {
               upsertAiSignal(bData.signal, true);
-              autoLastStatus = `✅ Đã thêm ${bData.signal.side === 'long' ? 'BUY' : 'SELL'} ${symKey === 'BTCUSDT' ? 'BTC' : 'XAU'} (${bData.signal.aiConfidence}%) qua Bridge.`;
+              autoLastStatus = `✅ Đã thêm ${bData.signal.side === 'long' ? 'BUY' : 'SELL'} ${symKey === 'BTCUSDT' ? 'BTC' : 'XAU'} (${bData.signal.aiConfidence}%) · ${bData.model || bData.signal.aiModel || 'Gemini'} (Bridge).`;
               autoLastTone = 'ok';
               toast(autoLastStatus);
               return bData;
@@ -941,7 +984,7 @@
         source: 'gemini_browser'
       };
       upsertAiSignal(sig, true);
-      autoLastStatus = `✅ Đã thêm ${action} ${symKey === 'BTCUSDT' ? 'BTC' : 'XAU'} (${confidence}%) vào Tín hiệu gợi ý.`;
+      autoLastStatus = `✅ Đã thêm ${action} ${symKey === 'BTCUSDT' ? 'BTC' : 'XAU'} (${confidence}%) · ${model}.`;
       autoLastTone = 'ok';
       toast(autoLastStatus);
       return { ok: true, added: true, signal: sig };
