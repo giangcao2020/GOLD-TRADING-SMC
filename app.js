@@ -99,11 +99,33 @@
     spotXau: null,
     xauOffset: 0,
     xauFeed: (() => {
-      const def = { provider: 'twelvedata', apiKey: 'c42cb28a207a4b259629ad65e57c7a19' };
+      const def = {
+        provider: 'twelvedata',
+        apiKey: 'c42cb28a207a4b259629ad65e57c7a19',
+        exness: {
+          bridgeUrl: 'ws://localhost:8787',
+          accountId: '',
+          apiKey: '',
+          secretKey: '',
+          instrument: 'XAUUSD'
+        }
+      };
       const saved = storage.get('t49_xau_feed_v43', null);
-      const apiKey = (saved && (saved.apiKey || '').trim()) ? saved.apiKey.trim() : def.apiKey;
-      // V8.1: Chỉ dùng DUY NHẤT Twelve Data XAU/USD (không dùng PAXGUSDT hay OANDA)
-      return { provider: 'twelvedata', apiKey };
+      if (!saved || typeof saved !== 'object') return def;
+      const provider = saved.provider === 'exness' ? 'exness' : 'twelvedata';
+      const apiKey = (saved.apiKey || '').trim() || def.apiKey;
+      const ex = (saved.exness && typeof saved.exness === 'object') ? saved.exness : {};
+      return {
+        provider,
+        apiKey,
+        exness: {
+          bridgeUrl: (ex.bridgeUrl || '').trim() || def.exness.bridgeUrl,
+          accountId: (ex.accountId || '').trim(),
+          apiKey: (ex.apiKey || '').trim(),
+          secretKey: (ex.secretKey || '').trim(),
+          instrument: (ex.instrument || '').trim() || 'XAUUSD'
+        }
+      };
     })(),
     xauActiveSource: 'Twelve Data XAU/USD',
     xauFeedLastErr: '',
@@ -1243,7 +1265,36 @@
     return _tdInflight[interval];
   }
 
+  async function testExnessBridgeConnection() {
+    const msgEl = $('#xauFeedTestMsg');
+    if (!msgEl) return;
+    const rawUrl = ($('#exnessBridgeUrl')?.value || state.xauFeed?.exness?.bridgeUrl || '').trim();
+    if (!rawUrl) {
+      msgEl.innerHTML = '<span class="down">⚠ Vui lòng nhập Bridge WebSocket URL (vd: ws://localhost:8787).</span>';
+      return;
+    }
+    const httpUrl = rawUrl.replace(/^wss:\/\//i, 'https://').replace(/^ws:\/\//i, 'http://').replace(/\/+$/, '') + '/health';
+    msgEl.innerHTML = '⏳ Đang kiểm tra Exness Bridge...';
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 5000);
+    try {
+      const res = await fetch(httpUrl, { signal: ctrl.signal });
+      clearTimeout(timer);
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      const d = await res.json();
+      const exState = d.exnessState || 'idle';
+      const lastPrice = Number.isFinite(+d.lastPrice) && +d.lastPrice > 0 ? ` · Giá gần nhất: <b>${(+d.lastPrice).toFixed(2)}</b>` : '';
+      const envNote = d.hasEnvCreds ? ' (đã có key trong .env)' : ' (dùng key tự điền trên web)';
+      msgEl.innerHTML = `<span class="up">✓ Bridge hoạt động · trạng thái Exness: <b>${exState}</b>${envNote}${lastPrice}</span>`;
+    } catch (e) {
+      clearTimeout(timer);
+      msgEl.innerHTML = `<span class="down">✕ Không kết nối được Bridge (${httpUrl}): ${e?.message || 'Lỗi mạng/chưa bật server'}</span>`;
+    }
+  }
+
   async function testXauFeedConnection() {
+    const prov = ($('#xauFeedProvider')?.value || state.xauFeed?.provider || 'twelvedata');
+    if (prov === 'exness') return testExnessBridgeConnection();
     const msgEl = $('#xauFeedTestMsg');
     const key = ($('#xauApiKey')?.value || state.xauFeed?.apiKey || '').trim();
     if (!msgEl) return;
@@ -1324,7 +1375,9 @@
         state.candleSource[k] = provTag;
         state.isLive[k] = true;
         state.xauOffset = 0;
-        state.xauActiveSource = provLbl;
+        if (!(state.xauFeed?.provider === 'exness' && typeof exnessWsConnected !== 'undefined' && exnessWsConnected)) {
+          state.xauActiveSource = provLbl;
+        }
         if (!state.lastSuccessfulFetch) state.lastSuccessfulFetch = {};
         if (!state.candleLastTimestamp) state.candleLastTimestamp = {};
         if (!state.feedStale) state.feedStale = {};
@@ -7128,7 +7181,10 @@
     if ($('#btnRefreshAllSignals')) $('#btnRefreshAllSignals').textContent = `↻ Quét lại ${_curLbl}`;
     if ($('#connText')) $('#connText').textContent = _isBtc ? 'Live · Binance' : `Live · ${state.xauActiveSource || 'Twelve Data XAU/USD'}`;
     if ($('#dataFeedCardTitle')) $('#dataFeedCardTitle').textContent = _isBtc ? 'Nguồn nến BTC/USDT (Binance)' : 'Nguồn nến XAUUSD (Canvas)';
-    if ($('#xauFeedStatus')) $('#xauFeedStatus').textContent = _isBtc ? 'Binance · BTCUSDT' : 'Twelve Data XAU/USD';
+    if ($('#xauFeedStatus')) {
+      if (_isBtc) $('#xauFeedStatus').textContent = 'Binance · BTCUSDT';
+      else if (typeof updateXauFeedStatus === 'function') updateXauFeedStatus();
+    }
   }
 
   function renderWatchlist() {
@@ -13435,10 +13491,12 @@
   }
 
   function isXauSourceUnified() {
-    const wantExt = state.xauFeed && state.xauFeed.provider !== 'paxg' && (state.xauFeed.apiKey || '').trim();
+    const wantExt = state.xauFeed && state.xauFeed.provider !== 'paxg' && ((state.xauFeed.apiKey || '').trim() || state.xauFeed.provider === 'exness');
     if (!wantExt) return true;
-    const provTag = 'twelvedata';
-    return ['15m', '1h', '4h'].every(tf => state.candleSource[keyOf('PAXGUSDT', tf)] === provTag);
+    return ['15m', '1h', '4h'].every(tf => {
+      const src = state.candleSource[keyOf('PAXGUSDT', tf)];
+      return src === 'twelvedata' || src === 'exness';
+    });
   }
 
   function buildIntradaySignalsForSym(sym, limit = 100) {
@@ -17157,13 +17215,185 @@
     liveWsKey = '';
   }
 
-  function connectLiveWs() {
-    if (state.tf === '45m') { closeLiveWs(); return; }
+  // ==================== EXNESS LIVE BRIDGE WEBSOCKET (V15.0) ====================
+  let exnessWs = null;
+  let exnessWsUrlActive = '';
+  let exnessWsConnected = false;
+  let exnessReconnectTimer = null;
+  let exnessLastTickTs = 0;
+  let exnessLastBid = null;
+  let exnessLastAsk = null;
+  let exnessStatusMsg = '';
+  let _exnessSigLastTs = 0;
+
+  function disconnectExnessWs() {
+    clearTimeout(exnessReconnectTimer);
+    exnessReconnectTimer = null;
+    exnessWsConnected = false;
+    exnessWsUrlActive = '';
+    if (exnessWs) {
+      try { exnessWs.onclose = null; exnessWs.close(); } catch (e) {}
+      exnessWs = null;
+    }
+  }
+
+  function applyExnessTickToCandles(tick) {
+    if (!tick || state.replay.active) return;
+    const bid = Number.isFinite(+tick.bid) ? +tick.bid : null;
+    const ask = Number.isFinite(+tick.ask) ? +tick.ask : null;
+    const rawPrice = Number.isFinite(+tick.price) ? +tick.price : (bid !== null && ask !== null ? (bid + ask) / 2 : (bid ?? ask));
+    if (!Number.isFinite(rawPrice) || rawPrice <= 0) return;
+
+    const ts = Number.isFinite(+tick.time) && +tick.time > 0
+      ? (+tick.time < 1e12 ? +tick.time * 1000 : +tick.time)
+      : Date.now();
+
+    exnessLastTickTs = ts;
+    if (bid !== null) exnessLastBid = bid;
+    if (ask !== null) exnessLastAsk = ask;
+    if (bid !== null && ask !== null) state.spotXau = (bid + ask) / 2;
+
+    const inst = (state.xauFeed?.exness?.instrument || 'XAUUSD').toUpperCase();
+    state.xauActiveSource = `Exness Live (${inst})`;
+    state.xauFeedLastErr = '';
+
+    const tfs = ['1m', '5m', '15m', '30m', '1h', '4h', '1d'];
+    if (!state.lastSuccessfulFetch) state.lastSuccessfulFetch = {};
+    if (!state.candleLastTimestamp) state.candleLastTimestamp = {};
+    if (!state.feedStale) state.feedStale = {};
+
+    for (const tf of tfs) {
+      const k = keyOf('PAXGUSDT', tf);
+      const arr = state.candles[k];
+      if (!arr || !arr.length) continue;
+      const ms = TF_MS[tf] || 900000;
+      const bucket = Math.floor(ts / ms) * ms;
+      const last = arr[arr.length - 1];
+      if (bucket === last.t) {
+        last.c = rawPrice;
+        if (rawPrice > last.h) last.h = rawPrice;
+        if (rawPrice < last.l) last.l = rawPrice;
+        last.v = (last.v || 0) + 1;
+      } else if (bucket > last.t) {
+        arr.push({ t: bucket, o: rawPrice, h: rawPrice, l: rawPrice, c: rawPrice, v: 1 });
+        if (arr.length > 1050) arr.shift();
+      }
+      state.isLive[k] = true;
+      state.candleSource[k] = 'exness';
+      state.lastSuccessfulFetch[k] = Date.now();
+      state.candleLastTimestamp[k] = arr[arr.length - 1].t;
+      state.feedStale[k] = false;
+    }
+
+    const activeArr = state.candles[keyOf('PAXGUSDT', state.tf)] || state.candles[keyOf('PAXGUSDT', '1h')];
+    if (activeArr && activeArr.length) {
+      updateTickerFromCandles('PAXGUSDT', activeArr);
+    } else {
+      state.ticker['PAXGUSDT'] = { price: rawPrice, chg: 0, pct: 0 };
+    }
+
     if (state.sym === 'PAXGUSDT') {
-      // V8.1: XAUUSD dùng duy nhất Twelve Data, không mở stream Binance PAXGUSDT
-      closeLiveWs();
+      updateConnPill();
+      updateXauFeedStatus();
+      if (state.chartMode === 'canvas' && !state.drag) renderChart();
+      renderWatchlist();
+      const now = Date.now();
+      if (!_exnessSigLastTs || now - _exnessSigLastTs > 3000) {
+        _exnessSigLastTs = now;
+        renderSignalsPanel();
+        runAutoBots();
+        renderPaper();
+        renderAutoBots();
+        renderSignalHistoryCard();
+      }
+    }
+  }
+
+  function connectExnessWs() {
+    if (state.xauFeed?.provider !== 'exness') { disconnectExnessWs(); return; }
+    const ex = state.xauFeed?.exness || {};
+    const url = (ex.bridgeUrl || '').trim();
+    if (!url) {
+      exnessStatusMsg = 'Chưa nhập Bridge URL';
+      updateXauFeedStatus();
       return;
     }
+    if (exnessWs && exnessWsUrlActive === url && (exnessWs.readyState === 0 || exnessWs.readyState === 1)) return;
+    disconnectExnessWs();
+    exnessWsUrlActive = url;
+    exnessStatusMsg = 'Đang kết nối Bridge...';
+    updateXauFeedStatus();
+
+    try {
+      const ws = new WebSocket(url);
+      exnessWs = ws;
+      ws.onopen = () => {
+        if (ws !== exnessWs) return;
+        exnessWsConnected = true;
+        exnessStatusMsg = 'Đã nối Bridge · đang xác thực Exness...';
+        updateXauFeedStatus();
+        ws.send(JSON.stringify({
+          type: 'auth_and_subscribe',
+          accountId: (ex.accountId || '').trim(),
+          apiKey: (ex.apiKey || '').trim(),
+          secretKey: (ex.secretKey || '').trim(),
+          instrument: (ex.instrument || 'XAUUSD').trim() || 'XAUUSD'
+        }));
+      };
+      ws.onmessage = (ev) => {
+        if (ws !== exnessWs) return;
+        try {
+          const msg = JSON.parse(ev.data);
+          if (!msg) return;
+          if (msg.type === 'tick') {
+            exnessStatusMsg = '';
+            applyExnessTickToCandles(msg);
+          } else if (msg.type === 'status') {
+            exnessStatusMsg = msg.message || msg.state || '';
+            if (msg.state === 'error') state.xauFeedLastErr = exnessStatusMsg;
+            else if (msg.state === 'connected' || msg.state === 'subscribed') state.xauFeedLastErr = '';
+            updateXauFeedStatus();
+            updateConnPill();
+          } else if (msg.type === 'error') {
+            state.xauFeedLastErr = msg.message || 'Lỗi từ Exness Bridge';
+            exnessStatusMsg = state.xauFeedLastErr;
+            updateXauFeedStatus();
+          }
+        } catch (e) {}
+      };
+      ws.onerror = () => {
+        if (ws !== exnessWs) return;
+        exnessStatusMsg = 'Lỗi kết nối WebSocket Bridge';
+        updateXauFeedStatus();
+      };
+      ws.onclose = () => {
+        if (ws !== exnessWs) return;
+        exnessWsConnected = false;
+        exnessWs = null;
+        if (state.xauFeed?.provider === 'exness' && !exnessReconnectTimer) {
+          exnessStatusMsg = 'Mất kết nối Bridge · đang thử lại...';
+          updateXauFeedStatus();
+          exnessReconnectTimer = setTimeout(() => {
+            exnessReconnectTimer = null;
+            if (state.xauFeed?.provider === 'exness') connectExnessWs();
+          }, 4000);
+        }
+      };
+    } catch (e) {
+      exnessWsConnected = false;
+      exnessStatusMsg = e?.message || 'URL Bridge không hợp lệ';
+      updateXauFeedStatus();
+    }
+  }
+
+  function connectLiveWs() {
+    if (state.sym === 'PAXGUSDT') {
+      closeLiveWs();
+      if (state.xauFeed?.provider === 'exness') connectExnessWs();
+      else disconnectExnessWs();
+      return;
+    }
+    if (state.tf === '45m') { closeLiveWs(); return; }
     const k = keyOf();
     if (liveWs && liveWsKey === k && (liveWs.readyState === 0 || liveWs.readyState === 1)) return;
     closeLiveWs();
@@ -17319,36 +17549,86 @@
 
   function updateXauFeedStatus() {
     const el = $('#xauFeedStatus');
-    if (el) {
-      const _hl = getXauFeedHealth(state.tf || '15m');
-      const _ageTxt = _hl.staleAgeSec != null ? ` · Tuổi cache: ${_hl.staleAgeSec}s` : '';
-      const _stTag = _hl.stale && _hl.lastSuccessfulFetch ? ' [STALE]' : '';
-      const errNote = state.xauFeedLastErr ? ` · Lỗi API: ${state.xauFeedLastErr}` : '';
-      el.textContent = `Đang dùng: ${state.xauActiveSource || 'Twelve Data XAU/USD'}${_stTag}${_ageTxt}${errNote}`;
+    if (!el) return;
+    if (state.xauFeed?.provider === 'exness') {
+      const ba = (exnessLastBid !== null && exnessLastAsk !== null)
+        ? ` · B:${exnessLastBid.toFixed(2)}/A:${exnessLastAsk.toFixed(2)}`
+        : '';
+      const st = exnessWsConnected
+        ? (exnessLastTickTs ? `Live${ba}` : (exnessStatusMsg || 'Đã nối Bridge'))
+        : (exnessStatusMsg || 'Chưa nối Bridge');
+      const errNote = state.xauFeedLastErr ? ` · ${state.xauFeedLastErr}` : '';
+      el.textContent = `Exness: ${st}${errNote}`;
+      return;
     }
+    const _hl = getXauFeedHealth(state.tf || '15m');
+    const _ageTxt = _hl.staleAgeSec != null ? ` · Tuổi cache: ${_hl.staleAgeSec}s` : '';
+    const _stTag = _hl.stale && _hl.lastSuccessfulFetch ? ' [STALE]' : '';
+    const errNote = state.xauFeedLastErr ? ` · Lỗi API: ${state.xauFeedLastErr}` : '';
+    el.textContent = `Đang dùng: ${state.xauActiveSource || 'Twelve Data XAU/USD'}${_stTag}${_ageTxt}${errNote}`;
   }
 
-  // Init XAU feed config UI (V8.1: Twelve Data XAU/USD duy nhất)
+  function syncXauFeedFormUI() {
+    const prov = $('#xauFeedProvider')?.value || state.xauFeed?.provider || 'twelvedata';
+    const isEx = prov === 'exness';
+    if ($('#exnessConfigWrap')) $('#exnessConfigWrap').style.display = isEx ? 'block' : 'none';
+    if ($('#btnSaveXauFeed')) $('#btnSaveXauFeed').textContent = isEx ? 'Lưu & Kết nối Exness' : 'Lưu & Tải lại Twelve Data';
+    if ($('#btnTestXauFeed')) $('#btnTestXauFeed').textContent = isEx ? 'Kiểm tra Bridge' : 'Kiểm tra API';
+  }
+
+  // Init XAU feed config UI (V15.0: Twelve Data + Exness Trading API qua Bridge)
   if ($('#xauFeedProvider')) {
-    $('#xauFeedProvider').value = 'twelvedata';
+    const ex = state.xauFeed?.exness || {};
+    $('#xauFeedProvider').value = state.xauFeed?.provider === 'exness' ? 'exness' : 'twelvedata';
     if ($('#xauApiKey')) $('#xauApiKey').value = state.xauFeed?.apiKey || '';
+    if ($('#exnessBridgeUrl')) $('#exnessBridgeUrl').value = ex.bridgeUrl || 'ws://localhost:8787';
+    if ($('#exnessAccountId')) $('#exnessAccountId').value = ex.accountId || '';
+    if ($('#exnessApiKey')) $('#exnessApiKey').value = ex.apiKey || '';
+    if ($('#exnessSecretKey')) $('#exnessSecretKey').value = ex.secretKey || '';
+    if ($('#exnessInstrument')) $('#exnessInstrument').value = ex.instrument || 'XAUUSD';
+    syncXauFeedFormUI();
     updateXauFeedStatus();
+
+    $('#xauFeedProvider').addEventListener('change', syncXauFeedFormUI);
     $('#btnTestXauFeed')?.addEventListener('click', () => testXauFeedConnection());
     $('#btnSaveXauFeed')?.addEventListener('click', async () => {
+      const prov = $('#xauFeedProvider').value === 'exness' ? 'exness' : 'twelvedata';
       state.xauFeed = {
-        provider: 'twelvedata',
-        apiKey: ($('#xauApiKey')?.value || '').trim()
+        provider: prov,
+        apiKey: ($('#xauApiKey')?.value || '').trim(),
+        exness: {
+          bridgeUrl: ($('#exnessBridgeUrl')?.value || '').trim() || 'ws://localhost:8787',
+          accountId: ($('#exnessAccountId')?.value || '').trim(),
+          apiKey: ($('#exnessApiKey')?.value || '').trim(),
+          secretKey: ($('#exnessSecretKey')?.value || '').trim(),
+          instrument: ($('#exnessInstrument')?.value || 'XAUUSD').trim().toUpperCase() || 'XAUUSD'
+        }
       };
       storage.set('t49_xau_feed_v43', state.xauFeed);
       state.xauOffset = 0;
-      if (!state.xauFeed.apiKey) {
-        toast('Vui lòng nhập API key Twelve Data');
-        return;
+      syncXauFeedFormUI();
+      if (prov === 'exness') {
+        if (!state.xauFeed.exness.bridgeUrl) {
+          toast('Vui lòng nhập Bridge WebSocket URL');
+          return;
+        }
+        toast('Đang kết nối Exness Live Bridge...');
+        closeLiveWs();
+        disconnectExnessWs();
+        if (state.xauFeed.apiKey) await loadAllForCurrent();
+        connectExnessWs();
+        updateXauFeedStatus();
+      } else {
+        disconnectExnessWs();
+        if (!state.xauFeed.apiKey) {
+          toast('Vui lòng nhập API key Twelve Data');
+          return;
+        }
+        toast('Đang tải lại dữ liệu Twelve Data XAU/USD...');
+        closeLiveWs();
+        await loadAllForCurrent();
+        toast(`Đã cập nhật nguồn XAU: ${state.xauActiveSource}`);
       }
-      toast('Đang tải lại dữ liệu Twelve Data XAU/USD...');
-      closeLiveWs();
-      await loadAllForCurrent();
-      toast(`Đã cập nhật nguồn XAU: ${state.xauActiveSource}`);
     });
   }
 
