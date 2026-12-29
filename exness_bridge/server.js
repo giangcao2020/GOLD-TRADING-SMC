@@ -37,7 +37,7 @@ let lastBid = null;
 let lastAsk = null;
 let lastTickTime = null;
 const lastTicks = {}; // instrument -> { instrument, bid, ask, price, time }
-const SERVER_VERSION = '2.0-multi-inst';
+const SERVER_VERSION = '2.1-gemini-ai';
 const diag = {
   lastWsUrl: '',
   lastOpenAt: null,
@@ -59,6 +59,203 @@ function hasEnvCreds() {
     (process.env.EXNESS_PRIVATE_KEY || '').trim()
   );
 }
+
+// ==================== GEMINI AUTO AI SIGNAL ENGINE (v2.1) ====================
+const AI_DEFAULT_MODEL = (process.env.GEMINI_MODEL || 'gemini-2.5-flash').trim() || 'gemini-2.5-flash';
+const AI_COOLDOWN_MS = 3 * 60 * 1000; // 3 phút / symbol+tf
+const AI_DEDUPE_WINDOW_MS = 15 * 60 * 1000; // 15 phút
+const AI_MAX_SIGNALS_PER_SYM = 100;
+const aiSignalsBySym = { PAXGUSDT: [], BTCUSDT: [] };
+const aiCooldownByKey = {};
+
+function getEnvGeminiKey() {
+  return (process.env.GEMINI_API_KEY || '').trim();
+}
+
+function normalizeSymKey(sym) {
+  const s = String(sym || 'PAXGUSDT').toUpperCase();
+  if (s.includes('BTC')) return 'BTCUSDT';
+  return 'PAXGUSDT';
+}
+
+function countAllAiSignals() {
+  return Object.values(aiSignalsBySym).reduce((acc, arr) => acc + (Array.isArray(arr) ? arr.length : 0), 0);
+}
+
+function readJsonBody(req, maxBytes = 1024 * 1024) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let size = 0;
+    req.on('data', (chunk) => {
+      size += chunk.length;
+      if (size > maxBytes) {
+        reject(new Error('Payload quá lớn (>1MB)'));
+        try { req.destroy(); } catch (e) {}
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => {
+      try {
+        const raw = Buffer.concat(chunks).toString('utf8').trim();
+        resolve(raw ? JSON.parse(raw) : {});
+      } catch (e) {
+        reject(new Error('JSON không hợp lệ'));
+      }
+    });
+    req.on('error', reject);
+  });
+}
+
+function updateAiSignalsWithTick(tick) {
+  if (!tick || !Number.isFinite(+tick.price)) return;
+  const price = +tick.price;
+  const symKey = normalizeSymKey(tick.instrument);
+  const list = aiSignalsBySym[symKey];
+  if (!Array.isArray(list) || !list.length) return;
+  const now = tick.time || Date.now();
+  let changed = false;
+
+  for (const s of list) {
+    if (!s || s.status === 'win' || s.status === 'loss' || s.status === 'expired' || s.status === 'cancelled') continue;
+    const isLong = s.side === 'long';
+    const entry = Number(s.entry);
+    const sl = Number(s.sl);
+    const tp1 = Number(s.tp1);
+    const tp2 = Number(s.tp2);
+    const tp3 = Number(s.tp3);
+    if (!Number.isFinite(entry) || !Number.isFinite(sl) || !Number.isFinite(tp1)) continue;
+
+    if (s.status === 'pending') {
+      const tol = Math.max(1e-6, entry * 0.0008);
+      const hitEntry = isLong ? (price <= entry + tol && price >= sl) : (price >= entry - tol && price <= sl);
+      if (hitEntry) {
+        s.status = 'open';
+        s.openedAt = now;
+        changed = true;
+      } else if ((isLong && price <= sl) || (!isLong && price >= sl)) {
+        s.status = 'cancelled';
+        s.closedAt = now;
+        s.closePrice = price;
+        s.closeReason = 'Giá quét qua SL trước khi khớp Entry';
+        changed = true;
+      }
+    }
+
+    if (s.status === 'open') {
+      s.priceDelta = isLong ? (price - entry) : (entry - price);
+      if (Number.isFinite(tp1) && (isLong ? price >= tp1 : price <= tp1)) s.hitTp1 = true;
+      if (Number.isFinite(tp2) && (isLong ? price >= tp2 : price <= tp2)) s.hitTp2 = true;
+      if (Number.isFinite(tp3) && (isLong ? price >= tp3 : price <= tp3)) s.hitTp3 = true;
+
+      if (isLong ? price <= sl : price >= sl) {
+        s.status = 'loss';
+        s.closedAt = now;
+        s.closePrice = sl;
+        s.closeReason = 'Chạm SL';
+        changed = true;
+      } else if (isLong ? price >= tp1 : price <= tp1) {
+        s.status = 'win';
+        s.closedAt = now;
+        s.closePrice = tp1;
+        s.closeReason = s.hitTp3 ? 'Chạm TP3' : (s.hitTp2 ? 'Chạm TP2' : 'Chạm TP1');
+        changed = true;
+      }
+    }
+  }
+
+  if (changed) {
+    broadcast({ type: 'ai_signals_sync', sym: symKey, signals: list.slice(0, 50) });
+  }
+}
+
+function isValidAiGeometry(side, entry, sl, tp1) {
+  if (!Number.isFinite(entry) || !Number.isFinite(sl) || !Number.isFinite(tp1)) return false;
+  if (entry <= 0 || sl <= 0 || tp1 <= 0) return false;
+  if (side === 'long') return sl < entry && entry < tp1;
+  if (side === 'short') return sl > entry && entry > tp1;
+  return false;
+}
+
+function isDuplicateAiSignal(symKey, tf, side, entry, now) {
+  const list = aiSignalsBySym[symKey] || [];
+  return list.some((s) => {
+    if (!s || s.side !== side) return false;
+    const sameEntry = Math.abs((Number(s.entry) || 0) - entry) <= Math.max(1e-6, entry * 0.0015);
+    if (!sameEntry) return false;
+    if (s.status === 'pending' || s.status === 'open') return true;
+    return Math.abs(now - (Number(s.time) || 0)) <= AI_DEDUPE_WINDOW_MS && String(s.tf || '') === String(tf || '');
+  });
+}
+
+function extractJsonObject(text) {
+  const s = String(text || '').trim();
+  if (!s) return null;
+  try { return JSON.parse(s); } catch (e) {}
+  const cleaned = s.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
+  try { return JSON.parse(cleaned); } catch (e) {}
+  const m = cleaned.match(/\{[\s\S]*\}/);
+  if (m) {
+    try { return JSON.parse(m[0]); } catch (e) {}
+  }
+  return null;
+}
+
+async function runGeminiAutoScanOnServer({ snapshot, apiKey, model }) {
+  const useModel = (model || AI_DEFAULT_MODEL).trim() || AI_DEFAULT_MODEL;
+  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(useModel)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+
+  const systemPrompt = [
+    'Bạn là AI quét tín hiệu giao dịch tự động (SMC + Fibonacci Retracement/Extension + Chỉ báo MTF + Vĩ mô DXY/Lạm phát Mỹ) cho XAUUSD và BTCUSDT.',
+    'CHỈ dựa vào dữ liệu JSON snapshot được cung cấp. TUYỆT ĐỐI KHÔNG tự bịa mức giá không hợp lý hoặc cách xa giá hiện tại.',
+    'Chỉ đề xuất BUY hoặc SELL khi thực sự có lợi thế rõ ràng (đồng thuận đa khung/chỉ báo hoặc nến đảo chiều tại vùng Fibo/POI sạch). Nếu phân hóa hoặc rủi ro cao, trả về WAIT.',
+    'Nếu BUY: BẮT BUỘC sl < entry < tp1 (tp2/tp3 tăng dần nếu có).',
+    'Nếu SELL: BẮT BUỘC sl > entry > tp1 (tp2/tp3 giảm dần nếu có).',
+    'Trả về DUY NHẤT một JSON object hợp lệ đúng cấu trúc sau (không kèm markdown):',
+    '{"action":"BUY|SELL|WAIT","grade":"A+|A|B|C","confidence":0,"entry":0,"sl":0,"tp1":0,"tp2":0,"tp3":0,"setupTag":"tên ngắn gọn","reason":"lý do ngắn gọn bằng tiếng Việt (<=200 ký tự)","invalidation":"điều kiện hủy ngắn gọn"}'
+  ].join('\n');
+
+  const genCfg = {
+    maxOutputTokens: 1024,
+    responseMimeType: 'application/json',
+  };
+  if (useModel === 'gemini-helium') {
+    genCfg.thinkingConfig = { thinkingLevel: 'low' };
+  } else {
+    genCfg.temperature = 0.2;
+  }
+
+  const payload = {
+    contents: [
+      {
+        role: 'user',
+        parts: [
+          { text: `${systemPrompt}\n\nSNAPSHOT:\n${JSON.stringify(snapshot)}` },
+        ],
+      },
+    ],
+    generationConfig: genCfg,
+  };
+
+  const res = await fetch(endpoint, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data?.error?.message || `Gemini HTTP ${res.status}`);
+  }
+  const cand = data?.candidates?.[0];
+  const parts = Array.isArray(cand?.content?.parts) ? cand.content.parts : [];
+  const rawText = parts.filter((p) => !p?.thought && typeof p?.text === 'string').map((p) => p.text).join('').trim();
+  const parsed = extractJsonObject(rawText);
+  if (!parsed || typeof parsed !== 'object') {
+    throw new Error(`Gemini trả về dữ liệu không phải JSON hợp lệ: ${rawText.slice(0, 140)}`);
+  }
+  return { parsed, model: useModel };
+}
+
 
 function base64UrlEncode(input) {
   const buf = Buffer.isBuffer(input) ? input : Buffer.from(String(input), 'utf8');
@@ -192,17 +389,26 @@ async function resolveAccessPoint({ accountId, apiKey, secretKey }) {
   return String(ap).replace(/^https?:\/\//i, '').replace(/^wss?:\/\//i, '').split('/')[0].trim();
 }
 
-// ==================== HTTP SERVER (/health) + WS SERVER ====================
-const server = http.createServer((req, res) => {
+// ==================== HTTP SERVER (/health + /api/ai-*) + WS SERVER ====================
+const server = http.createServer(async (req, res) => {
   res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
   if (req.method === 'OPTIONS') {
     res.writeHead(204);
     res.end();
     return;
   }
-  if (req.url && req.url.startsWith('/health')) {
+
+  let parsedUrl;
+  try {
+    parsedUrl = new URL(req.url || '/', `http://localhost:${PORT}`);
+  } catch (e) {
+    parsedUrl = new URL('/', `http://localhost:${PORT}`);
+  }
+  const pathname = parsedUrl.pathname;
+
+  if (pathname === '/health') {
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({
       ok: true,
@@ -211,6 +417,9 @@ const server = http.createServer((req, res) => {
       lastError,
       instruments: currentCreds.instruments,
       hasEnvCreds: hasEnvCreds(),
+      hasGeminiKey: Boolean(getEnvGeminiKey()),
+      geminiModel: AI_DEFAULT_MODEL,
+      aiSignalCount: countAllAiSignals(),
       lastPrice,
       lastBid,
       lastAsk,
@@ -220,8 +429,166 @@ const server = http.createServer((req, res) => {
     }));
     return;
   }
+
+  if (pathname === '/api/ai-signals' && req.method === 'GET') {
+    const symParam = parsedUrl.searchParams.get('sym');
+    if (symParam) {
+      const symKey = normalizeSymKey(symParam);
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, sym: symKey, signals: aiSignalsBySym[symKey] || [] }));
+    } else {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, signalsBySym: aiSignalsBySym, count: countAllAiSignals() }));
+    }
+    return;
+  }
+
+  if (pathname === '/api/ai-signals' && req.method === 'DELETE') {
+    const symParam = parsedUrl.searchParams.get('sym');
+    if (symParam) {
+      const symKey = normalizeSymKey(symParam);
+      const cleared = (aiSignalsBySym[symKey] || []).length;
+      aiSignalsBySym[symKey] = [];
+      broadcast({ type: 'ai_signals_sync', sym: symKey, signals: [] });
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, sym: symKey, cleared }));
+    } else {
+      const cleared = countAllAiSignals();
+      aiSignalsBySym.PAXGUSDT = [];
+      aiSignalsBySym.BTCUSDT = [];
+      broadcast({ type: 'ai_signals_sync', sym: 'PAXGUSDT', signals: [] });
+      broadcast({ type: 'ai_signals_sync', sym: 'BTCUSDT', signals: [] });
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, cleared }));
+    }
+    return;
+  }
+
+  if (pathname === '/api/ai-scan' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const snapshot = body?.snapshot;
+      if (!snapshot || typeof snapshot !== 'object') {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: false, error: 'Thiếu dữ liệu snapshot biểu đồ.' }));
+        return;
+      }
+
+      const apiKey = getEnvGeminiKey() || String(body?.apiKey || '').trim();
+      if (!apiKey) {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: false, error: 'Chưa cấu hình GEMINI_API_KEY trên Render hoặc trên trình duyệt.' }));
+        return;
+      }
+
+      const symKey = normalizeSymKey(snapshot.symbol);
+      const tf = String(snapshot.activeTf || '15m').toLowerCase();
+      const force = Boolean(body?.force);
+      const minConfidence = Math.max(40, Math.min(95, Number(body?.minConfidence) || 65));
+      const cooldownKey = `${symKey}|${tf}`;
+      const now = Date.now();
+      const lastRun = aiCooldownByKey[cooldownKey] || 0;
+
+      if (!force && (now - lastRun) < AI_COOLDOWN_MS) {
+        const waitSec = Math.ceil((AI_COOLDOWN_MS - (now - lastRun)) / 1000);
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: true, added: false, cooldown: true, waitSec, reason: `Đang nghỉ cooldown ${waitSec}s cho ${symKey} ${tf}.` }));
+        return;
+      }
+
+      aiCooldownByKey[cooldownKey] = now;
+      const { parsed, model } = await runGeminiAutoScanOnServer({
+        snapshot,
+        apiKey,
+        model: body?.model || AI_DEFAULT_MODEL,
+      });
+
+      const action = String(parsed.action || 'WAIT').toUpperCase();
+      const confidence = Math.max(0, Math.min(100, Math.round(Number(parsed.confidence) || 0)));
+      const side = action === 'BUY' ? 'long' : (action === 'SELL' ? 'short' : null);
+
+      if (!side) {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: true, added: false, reason: parsed.reason || 'Gemini khuyến nghị WAIT (đứng ngoài).', analysis: parsed, model }));
+        return;
+      }
+      if (confidence < minConfidence) {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: true, added: false, reason: `Độ tin cậy ${confidence}% thấp hơn ngưỡng ${minConfidence}%.`, analysis: parsed, model }));
+        return;
+      }
+
+      const entry = Number(parsed.entry);
+      const sl = Number(parsed.sl);
+      const tp1 = Number(parsed.tp1);
+      const risk = Math.abs(entry - sl);
+      const tp2 = Number.isFinite(Number(parsed.tp2)) && Number(parsed.tp2) > 0
+        ? Number(parsed.tp2)
+        : (side === 'long' ? entry + risk * 2 : entry - risk * 2);
+      const tp3 = Number.isFinite(Number(parsed.tp3)) && Number(parsed.tp3) > 0
+        ? Number(parsed.tp3)
+        : (side === 'long' ? entry + risk * 3 : entry - risk * 3);
+
+      if (!isValidAiGeometry(side, entry, sl, tp1)) {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: true, added: false, reason: 'Mức Entry/SL/TP từ Gemini không hợp lệ hình học.', analysis: parsed, model }));
+        return;
+      }
+
+      if (isDuplicateAiSignal(symKey, tf, side, entry, now)) {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: true, added: false, duplicate: true, reason: 'Tín hiệu trùng vùng giá với tín hiệu AI gần đây.', analysis: parsed, model }));
+        return;
+      }
+
+      const rr1 = risk > 1e-8 ? Number((Math.abs(tp1 - entry) / risk).toFixed(2)) : 0;
+      const sig = {
+        id: `ai_auto_${symKey}_${tf}_${now}_${Math.floor(Math.random() * 1000)}`,
+        sym: symKey,
+        tf,
+        setup: 'ai_auto',
+        srcSetupLbl: 'AI Auto (Gemini)',
+        side,
+        time: now,
+        entry,
+        plannedEntry: entry,
+        sl,
+        tp1,
+        tp2,
+        tp3,
+        rr1,
+        grade: String(parsed.grade || (confidence >= 80 ? 'A' : (confidence >= 70 ? 'B' : 'C'))).toUpperCase(),
+        aiConfidence: confidence,
+        aiModel: model,
+        entryTrigger: String(parsed.setupTag || parsed.reason || 'Gemini AI Auto Scan').slice(0, 120),
+        reason: String(parsed.reason || '').slice(0, 260),
+        invalidation: String(parsed.invalidation || '').slice(0, 180),
+        status: 'pending',
+        hitTp1: false,
+        hitTp2: false,
+        hitTp3: false,
+        source: 'gemini_bridge',
+      };
+
+      if (!Array.isArray(aiSignalsBySym[symKey])) aiSignalsBySym[symKey] = [];
+      aiSignalsBySym[symKey].unshift(sig);
+      if (aiSignalsBySym[symKey].length > AI_MAX_SIGNALS_PER_SYM) {
+        aiSignalsBySym[symKey] = aiSignalsBySym[symKey].slice(0, AI_MAX_SIGNALS_PER_SYM);
+      }
+
+      broadcast({ type: 'ai_signal', signal: sig });
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, added: true, signal: sig, analysis: parsed, model }));
+      return;
+    } catch (err) {
+      res.writeHead(500, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: false, error: err?.message || 'Lỗi quét AI trên server' }));
+      return;
+    }
+  }
+
   res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
-  res.end('Exness GOLD-TRADING-SMC Bridge is running.\n');
+  res.end('Exness GOLD-TRADING-SMC Bridge v2.1 (Gemini AI Auto Scan) is running.\n');
 });
 
 const wss = new WebSocket.Server({ server });
@@ -425,6 +792,7 @@ async function connectExnessStream() {
           lastBid = tick.bid;
           lastAsk = tick.ask;
           lastTickTime = tick.time;
+          updateAiSignalsWithTick(tick);
           broadcast(tick);
         }
       }
@@ -445,6 +813,7 @@ async function connectExnessStream() {
       lastBid = tick.bid;
       lastAsk = tick.ask;
       lastTickTime = tick.time;
+      updateAiSignalsWithTick(tick);
       broadcast(tick);
     }
   });
@@ -503,6 +872,11 @@ wss.on('connection', (client) => {
   client.send(JSON.stringify({ type: 'status', state: exnessState, message: lastError || exnessState, instruments: currentCreds.instruments }));
   for (const t of Object.values(lastTicks)) {
     client.send(JSON.stringify(t));
+  }
+  for (const [symKey, list] of Object.entries(aiSignalsBySym)) {
+    if (Array.isArray(list) && list.length) {
+      client.send(JSON.stringify({ type: 'ai_signals_sync', sym: symKey, signals: list.slice(0, 50) }));
+    }
   }
 
   client.on('message', async (raw) => {
