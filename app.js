@@ -303,33 +303,42 @@
     }
   }
 
-  function maybeNotifyTelegramSignal(sig) {
+  const _tgInflightKeys = new Set();
+  async function maybeNotifyTelegramSignal(sig) {
     const cfg = getTgConfig();
     if (!cfg.enabled || !cfg.token || !cfg.chatId || !sig) return;
     const key = sig.id || `${sig.sym}_${sig.side}_${sig.time || Math.round(sig.entry)}`;
     const sent = storage.get('t49_tg_sent_v55', {}) || {};
-    if (sent[key]) return;
-    sent[key] = Date.now();
-    // Giữ tối đa 200 id đã gửi
-    const keys = Object.keys(sent);
-    if (keys.length > 200) {
-      keys.sort((a, b) => sent[a] - sent[b]).slice(0, keys.length - 200).forEach(k => delete sent[k]);
+    if (sent[key] || _tgInflightKeys.has(key)) return;
+    _tgInflightKeys.add(key);
+    try {
+      const sideTxt = sig.side === 'long' ? '🟢 BUY' : '🔴 SELL';
+      const tpUsd1 = getExpectedTpUsd(sig.sym, sig.entry, sig.tp1).toFixed(1);
+      const msg = [
+        `<b>${sideTxt} ${symMeta(sig.sym).label} · ${TF_LBL[sig.tf] || sig.tf}</b>`,
+        sig.entryTrigger ? `Tín hiệu: <b>${sig.entryTrigger}</b>` : '',
+        `Entry: <b>${fmtP(sig.entry, sig.sym)}</b>`,
+        `SL: <b>${fmtP(sig.sl, sig.sym)}</b>`,
+        `TP1: <b>${fmtP(sig.tp1, sig.sym)}</b> (+$${tpUsd1} @ 0.005 lot)`,
+        sig.tp2 != null ? `TP2: <b>${fmtP(sig.tp2, sig.sym)}</b>` : '',
+        sig.tpLabel ? `Mục tiêu: ${sig.tpLabel}` : '',
+        buildStructuralSwingTgText(sig.sym, sig.entry),
+        `🕒 ${fmtTimeUtc7(sig.time || Date.now())}`
+      ].filter(Boolean).join('\n');
+      const res = await sendTelegramMessage(msg);
+      if (res && res.ok) {
+        const latestSent = storage.get('t49_tg_sent_v55', {}) || {};
+        latestSent[key] = Date.now();
+        // Giữ tối đa 200 id đã gửi
+        const keys = Object.keys(latestSent);
+        if (keys.length > 200) {
+          keys.sort((a, b) => latestSent[a] - latestSent[b]).slice(0, keys.length - 200).forEach(k => delete latestSent[k]);
+        }
+        storage.set('t49_tg_sent_v55', latestSent);
+      }
+    } finally {
+      _tgInflightKeys.delete(key);
     }
-    storage.set('t49_tg_sent_v55', sent);
-    const sideTxt = sig.side === 'long' ? '🟢 BUY' : '🔴 SELL';
-    const tpUsd1 = getExpectedTpUsd(sig.sym, sig.entry, sig.tp1).toFixed(1);
-    const msg = [
-      `<b>${sideTxt} ${symMeta(sig.sym).label} · ${TF_LBL[sig.tf] || sig.tf}</b>`,
-      sig.entryTrigger ? `Tín hiệu: <b>${sig.entryTrigger}</b>` : '',
-      `Entry: <b>${fmtP(sig.entry, sig.sym)}</b>`,
-      `SL: <b>${fmtP(sig.sl, sig.sym)}</b>`,
-      `TP1: <b>${fmtP(sig.tp1, sig.sym)}</b> (+$${tpUsd1} @ 0.005 lot)`,
-      sig.tp2 != null ? `TP2: <b>${fmtP(sig.tp2, sig.sym)}</b>` : '',
-      sig.tpLabel ? `Mục tiêu: ${sig.tpLabel}` : '',
-      buildStructuralSwingTgText(sig.sym, sig.entry),
-      `🕒 ${fmtTimeUtc7(sig.time || Date.now())}`
-    ].filter(Boolean).join('\n');
-    sendTelegramMessage(msg);
   }
   // V10.6: Tự động gửi Telegram theo vòng đời lệnh (Lệnh chờ mới -> Khớp/Mở mới -> Chạm TP1/TP2/TP3 -> Chạm SL/Đóng)
   let _lastTgLifecycleTs = 0;
@@ -1243,11 +1252,18 @@
         if (!data || data.status === 'error' || !Array.isArray(data.values) || data.values.length < 30) {
           throw new Error(data?.message || 'Dữ liệu Twelve Data không hợp lệ');
         }
-        const arr = data.values.slice().reverse().map(r => {
+        const byTs = new Map();
+        for (const r of data.values) {
           const dt = String(r.datetime || '').replace(' ', 'T');
           const ts = new Date(dt.endsWith('Z') ? dt : (dt.length <= 10 ? dt + 'T00:00:00Z' : dt + 'Z')).getTime();
-          return { t: ts, o: +r.open, h: +r.high, l: +r.low, c: +r.close, v: +(r.volume || 1) };
-        }).filter(b => Number.isFinite(b.t) && Number.isFinite(b.c));
+          const o = +r.open, h = +r.high, l = +r.low, c = +r.close;
+          const vRaw = +r.volume;
+          const v = (Number.isFinite(vRaw) && vRaw >= 0) ? vRaw : 1;
+          if (!Number.isFinite(ts) || !Number.isFinite(o) || !Number.isFinite(h) || !Number.isFinite(l) || !Number.isFinite(c)) continue;
+          if (l <= 0 || h < l || h < Math.max(o, c) || l > Math.min(o, c)) continue;
+          byTs.set(ts, { t: ts, o, h, l, c, v });
+        }
+        const arr = Array.from(byTs.values()).sort((a, b) => a.t - b.t);
         if (arr.length >= 30) {
           _tdCache[interval] = { ts: Date.now(), data: arr };
           _saveTdCache();
@@ -10885,7 +10901,7 @@
 
   function _smcPdfCalcPdhPdl(bars, refIdx) {
     if (!bars || refIdx < 5) return { pdh: null, pdl: null, prevDayKey: null };
-    const toDayKey = (ts) => new Date(Number(ts) || 0).toISOString().slice(0, 10);
+    const toDayKey = (ts) => new Date((Number(ts) || 0) + 7 * 3600000).toISOString().slice(0, 10);
     const curDay = toDayKey(bars[refIdx].t);
     let prevDay = null, pdh = -Infinity, pdl = Infinity;
     for (let k = refIdx - 1; k >= 0; k--) {
@@ -11075,15 +11091,37 @@
   function _smcPdfDetectFvgInRange(bars, startIdx, endIdx, isLong) {
     const s = Math.max(0, startIdx);
     const e = Math.min(bars.length - 3, endIdx);
-    for (let k = s; k <= e; k++) {
+    const evalEnd = Math.min(bars.length - 1, endIdx);
+    let bestPartial = null;
+    for (let k = e; k >= s; k--) {
+      let bot = null, top = null;
       if (isLong && bars[k + 2].l > bars[k].h) {
-        return { bot: bars[k].h, top: bars[k + 2].l, idx: k + 1 };
+        bot = bars[k].h; top = bars[k + 2].l;
+      } else if (!isLong && bars[k].l > bars[k + 2].h) {
+        bot = bars[k + 2].h; top = bars[k].l;
       }
-      if (!isLong && bars[k].l > bars[k + 2].h) {
-        return { bot: bars[k + 2].h, top: bars[k].l, idx: k + 1 };
+      if (bot === null || top === null || top <= bot) continue;
+      const gap = top - bot;
+      let maxFill = 0;
+      let invalidated = false;
+      for (let m = k + 3; m <= evalEnd; m++) {
+        const b = bars[m];
+        if (!b) continue;
+        if (isLong) {
+          if (b.c < bot) { invalidated = true; maxFill = 1; break; }
+          if (b.l < top) maxFill = Math.max(maxFill, Math.min(1, (top - b.l) / gap));
+        } else {
+          if (b.c > top) { invalidated = true; maxFill = 1; break; }
+          if (b.h > bot) maxFill = Math.max(maxFill, Math.min(1, (b.h - bot) / gap));
+        }
       }
+      if (invalidated || maxFill >= 1) continue;
+      const fillPct = Math.round(maxFill * 100);
+      const cand = { bot, top, idx: k + 1, status: fillPct > 0 ? 'partial' : 'fresh', fillPct, invalidated: false };
+      if (cand.status === 'fresh') return cand;
+      if (!bestPartial) bestPartial = cand;
     }
-    return null;
+    return bestPartial;
   }
 
   function _smcPdfDetectLiquidityAndWyckoff(bars, obIdx, bosIdx, isLong, atr) {
@@ -14322,7 +14360,7 @@
 
   function _aeCalcPrevDayRange(h1Bars) {
     if (!h1Bars || h1Bars.length < 10) return null;
-    const toDayKey = (ts) => new Date(Number(ts) || 0).toISOString().slice(0, 10);
+    const toDayKey = (ts) => new Date((Number(ts) || 0) + 7 * 3600000).toISOString().slice(0, 10);
     const lastDay = toDayKey(h1Bars[h1Bars.length - 1].t);
     let prevDay = null, hi = -Infinity, lo = Infinity, cl = null;
     for (let i = h1Bars.length - 1; i >= 0; i--) {
