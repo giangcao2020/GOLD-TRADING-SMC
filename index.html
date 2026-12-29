@@ -84,6 +84,18 @@
   .ai-md code { font-size:9.5px; padding:1px 3px; border-radius:4px; background:rgba(148,163,184,0.18); }
   [data-theme="dark"] .ai-tab.active { background:rgba(255,255,255,0.12); color:#f8fafc; }
   [data-theme="dark"] .ai-score-pill { background:rgba(255,255,255,0.14); }
+  .ai-auto-box { margin:0 0 7px; padding:7px 8px; border-radius:8px; border:1px dashed var(--border, #cbd5e1); background:var(--bg-2, #f8fafc); }
+  .ai-auto-box.on { border-style:solid; border-color:rgba(124,58,237,0.45); background:rgba(124,58,237,0.06); }
+  .ai-auto-hd { display:flex; align-items:center; justify-content:space-between; gap:6px; margin-bottom:5px; }
+  .ai-auto-toggle { display:flex; align-items:center; gap:5px; font-size:10px; color:var(--text, #0f172a); cursor:pointer; }
+  .ai-auto-pill { font-size:8.8px; font-weight:700; padding:2px 6px; border-radius:999px; background:rgba(124,58,237,0.14); color:#6d28d9; white-space:nowrap; }
+  .ai-auto-controls { display:flex; gap:5px; align-items:center; margin-bottom:4px; flex-wrap:wrap; }
+  .ai-auto-sel { border:1px solid var(--border, #cbd5e1); background:var(--bg, #fff); color:var(--text, #0f172a); border-radius:6px; padding:4px 6px; font-size:9.8px; font-weight:700; }
+  .ai-auto-status { font-size:9.2px; color:var(--text-3, #64748b); line-height:1.35; }
+  .ai-auto-status.ok { color:var(--up, #059669); font-weight:700; }
+  .ai-auto-status.warn { color:#d97706; }
+  .ai-auto-status.err { color:var(--down, #dc2626); }
+  [data-theme="dark"] .ai-auto-pill { background:rgba(167,139,250,0.2); color:#ddd6fe; }
 </style>
 <style id="fibExtLiveStyles">
   #fibExtLiveCard { padding: 10px 10px 9px; }
@@ -619,6 +631,7 @@
             <button class="sh-setup-btn" data-shsetup="h1_div">M15·M30·1H·4H PK kép</button>
             <button class="sh-setup-btn" data-shsetup="smc">SMC</button>
             <button class="sh-setup-btn" data-shsetup="smc_m15">SMC M15</button>
+            <button class="sh-setup-btn" data-shsetup="ai_auto">🤖 AI Auto</button>
           </div>
           <div class="sh-sym-tabs" id="shSymTabs">
             <button class="sh-sym-btn active" data-shsym="PAXGUSDT">XAUUSD<small id="wrSymXau">--%</small></button>
@@ -939,8 +952,8 @@
 
 <div id="toast"></div>
 
-<script src="app.js?v=229"></script>
+<script src="app.js?v=230"></script>
 <script src="macro_dxy.js?v=1"></script>
-<script src="ai_analyzer.js?v=6"></script>
+<script src="ai_analyzer.js?v=7"></script>
 </body>
 </html>

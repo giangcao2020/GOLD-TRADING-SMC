@@ -11,6 +11,22 @@
     { id: 'gemini-2.0-flash', label: 'Gemini 2.0 Flash (Dự phòng)' }
   ];
 
+  // ==================== AI AUTO SCAN (GEMINI · v7) ====================
+  const AUTO_CFG_STORAGE = 't49_ai_auto_cfg_v1';
+  const AUTO_SIG_STORAGE = 't49_ai_auto_signals_v1';
+  const FEED_CFG_STORAGE = 't49_xau_feed_v43';
+  const AUTO_MAX_PER_SYM = 100;
+  const AUTO_DEDUPE_MS = 15 * 60 * 1000;
+  const AUTO_COOLDOWN_MS = 3 * 60 * 1000;
+
+  let isAutoScanning = false;
+  let autoTimerHandle = null;
+  let autoLastScanAt = 0;
+  let autoLastStatus = '';
+  let autoLastTone = ''; // 'ok' | 'warn' | 'err' | ''
+  let autoLastSource = ''; // 'bridge' | 'browser'
+  const autoCooldownMap = {};
+
   let lastLocalResult = null;
   let lastGeminiText = '';
   let lastGeminiMeta = '';
@@ -552,6 +568,405 @@
     return text;
   }
 
+
+  // =========================================================================
+  // AI AUTO SCAN ENGINE (Bridge Render -> Fallback trình duyệt Gemini API)
+  // =========================================================================
+  function normSymKey(sym) {
+    const s = String(sym || 'PAXGUSDT').toUpperCase();
+    return s.includes('BTC') ? 'BTCUSDT' : 'PAXGUSDT';
+  }
+
+  function getAutoCfg() {
+    const def = { enabled: false, intervalMin: 5, minConfidence: 70 };
+    try {
+      const raw = JSON.parse(localStorage.getItem(AUTO_CFG_STORAGE) || '{}');
+      if (!raw || typeof raw !== 'object') return def;
+      return {
+        enabled: Boolean(raw.enabled),
+        intervalMin: [3, 5, 15, 30].includes(Number(raw.intervalMin)) ? Number(raw.intervalMin) : 5,
+        minConfidence: [60, 70, 80].includes(Number(raw.minConfidence)) ? Number(raw.minConfidence) : 70
+      };
+    } catch (_) {
+      return def;
+    }
+  }
+
+  function saveAutoCfg(cfg) {
+    try { localStorage.setItem(AUTO_CFG_STORAGE, JSON.stringify(cfg)); } catch (_) {}
+  }
+
+  function getStoredSignalsMap() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(AUTO_SIG_STORAGE) || '{}');
+      if (raw && typeof raw === 'object') {
+        return {
+          PAXGUSDT: Array.isArray(raw.PAXGUSDT) ? raw.PAXGUSDT : [],
+          BTCUSDT: Array.isArray(raw.BTCUSDT) ? raw.BTCUSDT : []
+        };
+      }
+    } catch (_) {}
+    return { PAXGUSDT: [], BTCUSDT: [] };
+  }
+
+  function saveStoredSignalsMap(map) {
+    try {
+      localStorage.setItem(AUTO_SIG_STORAGE, JSON.stringify(map));
+    } catch (_) {}
+  }
+
+  function getAiAutoSignals(sym) {
+    const map = getStoredSignalsMap();
+    if (!sym) return [...map.PAXGUSDT, ...map.BTCUSDT].sort((a, b) => (b.time || 0) - (a.time || 0));
+    const key = normSymKey(sym);
+    return (map[key] || []).slice().sort((a, b) => (b.time || 0) - (a.time || 0));
+  }
+
+  function getBridgeHttpBase() {
+    try {
+      const feed = JSON.parse(localStorage.getItem(FEED_CFG_STORAGE) || '{}');
+      const raw = String(feed?.exness?.bridgeUrl || '').trim();
+      if (!raw) return '';
+      if (/^wss:\/\//i.test(raw)) return raw.replace(/^wss:\/\//i, 'https://').replace(/\/+$/, '');
+      if (/^ws:\/\//i.test(raw)) return raw.replace(/^ws:\/\//i, 'http://').replace(/\/+$/, '');
+      if (/^https?:\/\//i.test(raw)) return raw.replace(/\/+$/, '');
+      return '';
+    } catch (_) {
+      return '';
+    }
+  }
+
+  function isValidAiGeometry(side, entry, sl, tp1) {
+    if (!Number.isFinite(entry) || !Number.isFinite(sl) || !Number.isFinite(tp1)) return false;
+    if (entry <= 0 || sl <= 0 || tp1 <= 0) return false;
+    if (side === 'long') return sl < entry && entry < tp1;
+    if (side === 'short') return sl > entry && entry > tp1;
+    return false;
+  }
+
+  function isDuplicateLocalAi(list, tf, side, entry, now) {
+    return (list || []).some(s => {
+      if (!s || s.side !== side) return false;
+      const sameEntry = Math.abs((Number(s.entry) || 0) - entry) <= Math.max(1e-6, entry * 0.0015);
+      if (!sameEntry) return false;
+      if (s.status === 'pending' || s.status === 'open') return true;
+      return Math.abs(now - (Number(s.time) || 0)) <= AUTO_DEDUPE_MS && String(s.tf || '') === String(tf || '');
+    });
+  }
+
+  function extractJsonObj(text) {
+    const s = String(text || '').trim();
+    if (!s) return null;
+    try { return JSON.parse(s); } catch (_) {}
+    const cleaned = s.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
+    try { return JSON.parse(cleaned); } catch (_) {}
+    const m = cleaned.match(/\{[\s\S]*\}/);
+    if (m) {
+      try { return JSON.parse(m[0]); } catch (_) {}
+    }
+    return null;
+  }
+
+  function upsertAiSignal(sig, notify = true) {
+    if (!sig || !sig.id || (sig.side !== 'long' && sig.side !== 'short')) return false;
+    const key = normSymKey(sig.sym);
+    const map = getStoredSignalsMap();
+    const list = map[key] || [];
+    const idx = list.findIndex(x => x && x.id === sig.id);
+    if (idx >= 0) {
+      list[idx] = { ...list[idx], ...sig, sym: key, setup: 'ai_auto' };
+      map[key] = list;
+      saveStoredSignalsMap(map);
+      if (notify && window.XAUPRO_AI_BRIDGE?.onAiSignalAdded) {
+        try { window.XAUPRO_AI_BRIDGE.onAiSignalAdded(list[idx], true); } catch (_) {}
+      }
+      return false;
+    }
+    const clean = {
+      ...sig,
+      sym: key,
+      setup: 'ai_auto',
+      srcSetupLbl: sig.srcSetupLbl || 'AI Auto (Gemini)',
+      status: sig.status || 'pending',
+      plannedEntry: Number(sig.plannedEntry ?? sig.entry)
+    };
+    list.unshift(clean);
+    map[key] = list.slice(0, AUTO_MAX_PER_SYM);
+    saveStoredSignalsMap(map);
+    if (notify && window.XAUPRO_AI_BRIDGE?.onAiSignalAdded) {
+      try { window.XAUPRO_AI_BRIDGE.onAiSignalAdded(clean, false); } catch (_) {}
+    }
+    return true;
+  }
+
+  function syncSignalsFromServer(sym, signals) {
+    if (!Array.isArray(signals)) return;
+    const key = normSymKey(sym);
+    const map = getStoredSignalsMap();
+    const cur = map[key] || [];
+    const byId = new Map(cur.map(x => [x.id, x]));
+    for (const s of signals) {
+      if (!s || !s.id) continue;
+      if (byId.has(s.id)) byId.set(s.id, { ...byId.get(s.id), ...s, sym: key, setup: 'ai_auto' });
+      else byId.set(s.id, { ...s, sym: key, setup: 'ai_auto' });
+    }
+    const merged = Array.from(byId.values()).sort((a, b) => (b.time || 0) - (a.time || 0)).slice(0, AUTO_MAX_PER_SYM);
+    map[key] = merged;
+    saveStoredSignalsMap(map);
+    if (window.XAUPRO_AI_BRIDGE?.onAiSignalAdded && merged[0]) {
+      try { window.XAUPRO_AI_BRIDGE.onAiSignalAdded(merged[0], true); } catch (_) {}
+    }
+  }
+
+  async function clearAiAutoSignals(sym) {
+    const map = getStoredSignalsMap();
+    if (sym) {
+      map[normSymKey(sym)] = [];
+    } else {
+      map.PAXGUSDT = [];
+      map.BTCUSDT = [];
+    }
+    saveStoredSignalsMap(map);
+    const httpBase = getBridgeHttpBase();
+    if (httpBase) {
+      try {
+        const q = sym ? `?sym=${encodeURIComponent(normSymKey(sym))}` : '';
+        await fetch(`${httpBase}/api/ai-signals${q}`, { method: 'DELETE' });
+      } catch (_) {}
+    }
+    autoLastStatus = 'Đã xoá danh sách tín hiệu AI Auto.';
+    autoLastTone = '';
+    if (window.XAUPRO_AI_BRIDGE?.onAiSignalAdded) {
+      try { window.XAUPRO_AI_BRIDGE.onAiSignalAdded(null, true); } catch (_) {}
+    }
+    render();
+  }
+
+  async function askGeminiSignalJsonDirect(snap, apiKey, model) {
+    const useModel = (model || DEFAULT_MODEL).trim();
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(useModel)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+    const prompt = [
+      'Bạn là AI quét tín hiệu giao dịch tự động (SMC + Fibonacci + Chỉ báo MTF + Vĩ mô DXY/Lạm phát Mỹ) cho XAUUSD và BTCUSDT.',
+      'CHỈ dựa vào dữ liệu JSON snapshot được cung cấp. TUYỆT ĐỐI KHÔNG tự bịa mức giá cách xa giá hiện tại.',
+      'Chỉ trả BUY hoặc SELL khi đồng thuận rõ ràng. Nếu mâu thuẫn/rủi ro cao thì trả WAIT.',
+      'Nếu BUY: BẮT BUỘC sl < entry < tp1. Nếu SELL: BẮT BUỘC sl > entry > tp1.',
+      'Trả về DUY NHẤT JSON object (không kèm markdown):',
+      '{"action":"BUY|SELL|WAIT","grade":"A+|A|B|C","confidence":0,"entry":0,"sl":0,"tp1":0,"tp2":0,"tp3":0,"setupTag":"tên ngắn gọn","reason":"lý do ngắn gọn tiếng Việt (<=200 ký tự)","invalidation":"điều kiện hủy"}'
+    ].join('\n');
+
+    const genCfg = {
+      maxOutputTokens: 1024,
+      responseMimeType: 'application/json'
+    };
+    if (useModel === 'gemini-helium') {
+      genCfg.thinkingConfig = { thinkingLevel: 'low' };
+    } else {
+      genCfg.temperature = 0.2;
+    }
+
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        contents: [{ role: 'user', parts: [{ text: `${prompt}\n\nSNAPSHOT:\n${JSON.stringify(snap)}` }] }],
+        generationConfig: genCfg
+      })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data?.error?.message || `Gemini HTTP ${res.status}`);
+    const cand = data?.candidates?.[0];
+    const parts = Array.isArray(cand?.content?.parts) ? cand.content.parts : [];
+    const txt = parts.filter(p => !p?.thought && typeof p?.text === 'string').map(p => p.text).join('').trim();
+    const parsed = extractJsonObj(txt);
+    if (!parsed || typeof parsed !== 'object') {
+      throw new Error('Gemini không trả về JSON hợp lệ cho Auto Scan.');
+    }
+    return { parsed, model: useModel };
+  }
+
+  async function runAutoScanOnce(force = false) {
+    if (isAutoScanning) return { ok: false, reason: 'Đang quét...' };
+    const snap = getSnapshot();
+    if (!snap || snap.price == null) {
+      autoLastStatus = 'Chưa có dữ liệu nến để quét.';
+      autoLastTone = 'warn';
+      render();
+      return { ok: false, reason: autoLastStatus };
+    }
+
+    const cfg = getAutoCfg();
+    const symKey = normSymKey(snap.symbol);
+    const tf = String(snap.activeTf || '15m').toLowerCase();
+    const cdKey = `${symKey}|${tf}`;
+    const now = Date.now();
+    if (!force && (now - (autoCooldownMap[cdKey] || 0)) < AUTO_COOLDOWN_MS) {
+      const waitSec = Math.ceil((AUTO_COOLDOWN_MS - (now - (autoCooldownMap[cdKey] || 0))) / 1000);
+      autoLastStatus = `Đang nghỉ cooldown ${waitSec}s (${symKey} ${tf}).`;
+      autoLastTone = '';
+      render();
+      return { ok: true, added: false, cooldown: true };
+    }
+
+    isAutoScanning = true;
+    autoLastStatus = '⏳ Gemini đang quét tín hiệu tự động...';
+    autoLastTone = '';
+    render();
+
+    const savedKey = getSavedKey();
+    const savedModel = getSavedModel();
+    const httpBase = getBridgeHttpBase();
+    let handledByBridge = false;
+
+    try {
+      // 1) Ưu tiên gọi Render Bridge nếu có cấu hình Bridge URL
+      if (httpBase) {
+        try {
+          const bridgeRes = await fetch(`${httpBase}/api/ai-scan`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              snapshot: snap,
+              apiKey: savedKey || undefined,
+              model: savedModel === 'gemini-helium' ? 'gemini-2.5-flash' : savedModel,
+              minConfidence: cfg.minConfidence,
+              force
+            })
+          });
+          const bData = await bridgeRes.json().catch(() => null);
+          if (bridgeRes.ok && bData && bData.ok) {
+            handledByBridge = true;
+            autoCooldownMap[cdKey] = Date.now();
+            autoLastScanAt = Date.now();
+            autoLastSource = 'bridge';
+            if (bData.added && bData.signal) {
+              upsertAiSignal(bData.signal, true);
+              autoLastStatus = `✅ Đã thêm ${bData.signal.side === 'long' ? 'BUY' : 'SELL'} ${symKey === 'BTCUSDT' ? 'BTC' : 'XAU'} (${bData.signal.aiConfidence}%) qua Bridge.`;
+              autoLastTone = 'ok';
+              toast(autoLastStatus);
+              return bData;
+            }
+            autoLastStatus = bData.reason || 'Gemini khuyến nghị WAIT (chưa thêm lệnh).';
+            autoLastTone = bData.duplicate || bData.cooldown ? '' : 'warn';
+            return bData;
+          }
+          // If bridge says missing GEMINI_API_KEY and we have no local key, show message
+          if (!savedKey && bData?.error) {
+            throw new Error(bData.error);
+          }
+        } catch (bridgeErr) {
+          if (!savedKey) {
+            throw bridgeErr;
+          }
+          // Có key cục bộ -> fallback gọi trực tiếp Gemini từ trình duyệt
+        }
+      }
+
+      if (handledByBridge) return { ok: true };
+
+      // 2) Fallback gọi trực tiếp Gemini từ trình duyệt (dùng localStorage key)
+      if (!savedKey) {
+        throw new Error('Chưa có Gemini API Key. Hãy dán key ở mục ⚙️ Key hoặc thêm GEMINI_API_KEY trên Render.');
+      }
+
+      autoCooldownMap[cdKey] = Date.now();
+      const { parsed, model } = await askGeminiSignalJsonDirect(snap, savedKey, savedModel);
+      autoLastScanAt = Date.now();
+      autoLastSource = 'browser';
+
+      const action = String(parsed.action || 'WAIT').toUpperCase();
+      const confidence = Math.max(0, Math.min(100, Math.round(Number(parsed.confidence) || 0)));
+      const side = action === 'BUY' ? 'long' : (action === 'SELL' ? 'short' : null);
+
+      if (!side) {
+        autoLastStatus = `WAIT · ${parsed.reason || 'Chưa có setup đủ mạnh.'}`;
+        autoLastTone = '';
+        return { ok: true, added: false, reason: autoLastStatus };
+      }
+      if (confidence < cfg.minConfidence) {
+        autoLastStatus = `Bỏ qua ${action} (${confidence}% < ngưỡng ${cfg.minConfidence}%).`;
+        autoLastTone = 'warn';
+        return { ok: true, added: false, reason: autoLastStatus };
+      }
+
+      const entry = Number(parsed.entry);
+      const sl = Number(parsed.sl);
+      const tp1 = Number(parsed.tp1);
+      const risk = Math.abs(entry - sl);
+      const tp2 = Number.isFinite(Number(parsed.tp2)) && Number(parsed.tp2) > 0
+        ? Number(parsed.tp2)
+        : (side === 'long' ? entry + risk * 2 : entry - risk * 2);
+      const tp3 = Number.isFinite(Number(parsed.tp3)) && Number(parsed.tp3) > 0
+        ? Number(parsed.tp3)
+        : (side === 'long' ? entry + risk * 3 : entry - risk * 3);
+
+      if (!isValidAiGeometry(side, entry, sl, tp1)) {
+        autoLastStatus = 'Bỏ qua: mức Entry/SL/TP từ Gemini không hợp lệ.';
+        autoLastTone = 'warn';
+        return { ok: true, added: false, reason: autoLastStatus };
+      }
+
+      const curList = getAiAutoSignals(symKey);
+      if (isDuplicateLocalAi(curList, tf, side, entry, Date.now())) {
+        autoLastStatus = 'Bỏ qua: trùng vùng giá với tín hiệu AI gần đây.';
+        autoLastTone = '';
+        return { ok: true, added: false, duplicate: true, reason: autoLastStatus };
+      }
+
+      const rr1 = risk > 1e-8 ? Number((Math.abs(tp1 - entry) / risk).toFixed(2)) : 0;
+      const sig = {
+        id: `ai_auto_${symKey}_${tf}_${Date.now()}_${Math.floor(Math.random() * 1000)}`,
+        sym: symKey,
+        tf,
+        setup: 'ai_auto',
+        srcSetupLbl: 'AI Auto (Gemini)',
+        side,
+        time: Date.now(),
+        entry,
+        plannedEntry: entry,
+        sl,
+        tp1,
+        tp2,
+        tp3,
+        rr1,
+        grade: String(parsed.grade || (confidence >= 80 ? 'A' : (confidence >= 70 ? 'B' : 'C'))).toUpperCase(),
+        aiConfidence: confidence,
+        aiModel: model,
+        entryTrigger: String(parsed.setupTag || parsed.reason || 'Gemini AI Auto Scan').slice(0, 120),
+        reason: String(parsed.reason || '').slice(0, 260),
+        invalidation: String(parsed.invalidation || '').slice(0, 180),
+        status: 'pending',
+        hitTp1: false,
+        hitTp2: false,
+        hitTp3: false,
+        source: 'gemini_browser'
+      };
+      upsertAiSignal(sig, true);
+      autoLastStatus = `✅ Đã thêm ${action} ${symKey === 'BTCUSDT' ? 'BTC' : 'XAU'} (${confidence}%) vào Tín hiệu gợi ý.`;
+      autoLastTone = 'ok';
+      toast(autoLastStatus);
+      return { ok: true, added: true, signal: sig };
+    } catch (err) {
+      autoLastStatus = `❌ ${err?.message || 'Lỗi quét AI Auto'}`;
+      autoLastTone = 'err';
+      return { ok: false, error: autoLastStatus };
+    } finally {
+      isAutoScanning = false;
+      render();
+    }
+  }
+
+  function startAutoLoop() {
+    if (autoTimerHandle) clearInterval(autoTimerHandle);
+    autoTimerHandle = setInterval(() => {
+      const cfg = getAutoCfg();
+      if (!cfg.enabled || isAutoScanning) return;
+      const intervalMs = cfg.intervalMin * 60 * 1000;
+      if ((Date.now() - autoLastScanAt) < intervalMs) return;
+      if (document.hidden) return;
+      runAutoScanOnce(false);
+    }, 30000);
+  }
+
   // =========================================================================
   // UI RENDER & EVENTS
   // =========================================================================
@@ -610,6 +1025,37 @@
           ${isLoadingGemini ? '⏳ Đang hỏi Gemini…' : '✨ Phân tích Gemini AI'}
         </button>
       </div>
+
+      ${(() => {
+        const ac = getAutoCfg();
+        const sigCount = getAiAutoSignals(snap?.symbol).length;
+        const lastTimeStr = autoLastScanAt ? new Date(autoLastScanAt).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : 'Chưa quét';
+        const srcBadge = autoLastSource === 'bridge' ? 'Render Bridge' : (autoLastSource === 'browser' ? 'Trình duyệt' : (getBridgeHttpBase() ? 'Bridge/Web' : 'Web'));
+        return `
+        <div class="ai-auto-box ${ac.enabled ? 'on' : ''}">
+          <div class="ai-auto-hd">
+            <label class="ai-auto-toggle">
+              <input type="checkbox" id="aiAutoEnabled" ${ac.enabled ? 'checked' : ''} />
+              <span><b>🤖 Tự động quét AI (Gemini)</b></span>
+            </label>
+            <span class="ai-auto-pill">${sigCount} lệnh · ${esc(srcBadge)}</span>
+          </div>
+          <div class="ai-auto-controls">
+            <select id="aiAutoInterval" class="ai-auto-sel" title="Chu kỳ quét">
+              ${[3, 5, 15, 30].map(m => `<option value="${m}" ${ac.intervalMin === m ? 'selected' : ''}>Mỗi ${m}p</option>`).join('')}
+            </select>
+            <select id="aiAutoMinConf" class="ai-auto-sel" title="Ngưỡng tin cậy tối thiểu">
+              ${[60, 70, 80].map(c => `<option value="${c}" ${ac.minConfidence === c ? 'selected' : ''}>≥ ${c}%</option>`).join('')}
+            </select>
+            <button type="button" class="ai-btn-mini primary" id="aiBtnAutoScanNow" ${isAutoScanning ? 'disabled' : ''}>
+              ${isAutoScanning ? '⏳ Đang quét…' : 'Quét & thêm'}
+            </button>
+          </div>
+          <div class="ai-auto-status ${esc(autoLastTone)}">
+            ${autoLastStatus ? esc(autoLastStatus) : `Tự động thêm setup đạt chuẩn vào tab <b>🤖 AI Auto</b> &amp; <b>Intraday</b> (Lần cuối: ${esc(lastTimeStr)})`}
+          </div>
+        </div>`;
+      })()}
 
       <div class="ai-tabs">
         <button type="button" class="ai-tab ${activeTab === 'local' ? 'active' : ''}" id="aiTabLocal">Nội bộ (Rule-based)</button>
@@ -797,12 +1243,47 @@
         render();
       }
     });
+
+    document.getElementById('aiAutoEnabled')?.addEventListener('change', (e) => {
+      const cfg = getAutoCfg();
+      cfg.enabled = Boolean(e.target.checked);
+      saveAutoCfg(cfg);
+      if (cfg.enabled) {
+        toast(`Đã bật tự động quét AI mỗi ${cfg.intervalMin} phút`);
+        autoLastScanAt = 0;
+        runAutoScanOnce(false);
+      } else {
+        toast('Đã tắt tự động quét AI');
+        render();
+      }
+    });
+
+    document.getElementById('aiAutoInterval')?.addEventListener('change', (e) => {
+      const cfg = getAutoCfg();
+      cfg.intervalMin = Number(e.target.value) || 5;
+      saveAutoCfg(cfg);
+      toast(`Chu kỳ quét AI: mỗi ${cfg.intervalMin} phút`);
+      render();
+    });
+
+    document.getElementById('aiAutoMinConf')?.addEventListener('change', (e) => {
+      const cfg = getAutoCfg();
+      cfg.minConfidence = Number(e.target.value) || 70;
+      saveAutoCfg(cfg);
+      toast(`Ngưỡng tin cậy AI: ≥ ${cfg.minConfidence}%`);
+      render();
+    });
+
+    document.getElementById('aiBtnAutoScanNow')?.addEventListener('click', () => {
+      runAutoScanOnce(true);
+    });
   }
 
   function init() {
     if (!document.getElementById('aiAnalyzerCard')) return;
     render();
     // Auto-run lightweight local rule summary once data warms up
+    startAutoLoop();
     setTimeout(() => {
       const snap = getSnapshot();
       if (snap && snap.price != null && !lastLocalResult) {
@@ -811,6 +1292,15 @@
       }
     }, 1800);
   }
+
+  window.XAUPRO_AI_AUTO = {
+    getSignals: getAiAutoSignals,
+    scanNow: (force = true) => runAutoScanOnce(force),
+    clearSignals: (sym) => clearAiAutoSignals(sym),
+    addSignalFromServer: (sig) => upsertAiSignal(sig, true),
+    syncSignalsFromServer: (sym, signals) => syncSignalsFromServer(sym, signals),
+    getConfig: getAutoCfg
+  };
 
   window.XAUPRO_AI_UI = {
     refreshLocal: () => {

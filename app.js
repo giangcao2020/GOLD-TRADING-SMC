@@ -866,7 +866,8 @@
     smc:     { id: 'smc',     label: 'SMC',                  entryTf: '15m', atrTf: '1h', htfTf: '4h', active: true },
     smc_m15: { id: 'smc_m15', label: 'SMC M15',              entryTf: '15m', atrTf: '1h', htfTf: '4h', active: true },
     fib_ext: { id: 'fib_ext', label: 'Fib Ext (M15·H1·H4)',  entryTf: '15m', atrTf: '1h', htfTf: '4h', active: true },
-    fvg_h1:  { id: 'fvg_h1',  label: 'FVG H1 (Đã gỡ)',       entryTf: '1h',  atrTf: '1h', htfTf: '4h', active: false }
+    fvg_h1:  { id: 'fvg_h1',  label: 'FVG H1 (Đã gỡ)',       entryTf: '1h',  atrTf: '1h', htfTf: '4h', active: false },
+    ai_auto: { id: 'ai_auto', label: 'AI Auto (Gemini)',     entryTf: '15m', atrTf: '1h', htfTf: '4h', active: true }
   };
 
   function getSetupTfSpec(setupId) {
@@ -13613,6 +13614,86 @@
     });
   }
 
+  function buildAiAutoSignalsForSym(sym, limit = 100) {
+    const normSym = String(sym || 'PAXGUSDT').toUpperCase().includes('BTC') ? 'BTCUSDT' : 'PAXGUSDT';
+    let raw = [];
+    try {
+      if (window.XAUPRO_AI_AUTO?.getSignals) {
+        raw = window.XAUPRO_AI_AUTO.getSignals(normSym) || [];
+      } else {
+        const stored = JSON.parse(localStorage.getItem('t49_ai_auto_signals_v1') || '{}');
+        raw = Array.isArray(stored?.[normSym]) ? stored[normSym] : [];
+      }
+    } catch (e) { raw = []; }
+    if (!raw.length) return [];
+
+    const liveCandles15 = state.candles[keyOf(normSym, '15m')] || [];
+    const lastLivePrice = liveCandles15.length ? Number(liveCandles15[liveCandles15.length - 1]?.c) : null;
+    const out = [];
+
+    for (const orig of raw) {
+      if (!orig || (orig.side !== 'long' && orig.side !== 'short')) continue;
+      const s = { ...orig, sym: normSym, setup: 'ai_auto', srcSetupLbl: orig.srcSetupLbl || 'AI Auto (Gemini)' };
+      const isLong = s.side === 'long';
+      const entry = Number(s.entry ?? s.plannedEntry);
+      const sl = Number(s.sl);
+      const tp1 = Number(s.tp1);
+      if (!Number.isFinite(entry) || !Number.isFinite(sl) || !Number.isFinite(tp1)) continue;
+      s.entry = entry;
+      s.plannedEntry = Number.isFinite(Number(s.plannedEntry)) ? Number(s.plannedEntry) : entry;
+
+      // Update status against candles created after signal time if not already closed
+      if (s.status !== 'win' && s.status !== 'loss' && s.status !== 'expired' && s.status !== 'cancelled') {
+        const tfCandles = state.candles[keyOf(normSym, s.tf || '15m')] || liveCandles15;
+        const afterBars = tfCandles.filter(b => Number(b.t) >= (Number(s.time) || 0) - 15 * 60 * 1000);
+        for (const bar of afterBars) {
+          const hi = Number(bar.h), lo = Number(bar.l);
+          if (!Number.isFinite(hi) || !Number.isFinite(lo)) continue;
+          if (s.status === 'pending') {
+            const tol = Math.max(1e-6, entry * 0.0008);
+            const hitEntry = isLong ? (lo <= entry + tol && hi >= entry - tol) : (hi >= entry - tol && lo <= entry + tol);
+            if (hitEntry) {
+              s.status = 'open';
+              s.openedAt = s.openedAt || bar.t;
+            } else if ((isLong && lo <= sl) || (!isLong && hi >= sl)) {
+              s.status = 'cancelled';
+              s.closedAt = bar.t;
+              s.closePrice = sl;
+              s.closeReason = 'Giá chạm SL trước khi khớp Entry';
+              break;
+            }
+          }
+          if (s.status === 'open') {
+            if (Number.isFinite(tp1) && (isLong ? hi >= tp1 : lo <= tp1)) s.hitTp1 = true;
+            if (Number.isFinite(Number(s.tp2)) && (isLong ? hi >= Number(s.tp2) : lo <= Number(s.tp2))) s.hitTp2 = true;
+            if (Number.isFinite(Number(s.tp3)) && (isLong ? hi >= Number(s.tp3) : lo <= Number(s.tp3))) s.hitTp3 = true;
+            if (isLong ? lo <= sl : hi >= sl) {
+              s.status = 'loss';
+              s.closedAt = bar.t;
+              s.closePrice = sl;
+              s.closeReason = 'Chạm SL';
+              break;
+            }
+            if (isLong ? hi >= tp1 : lo <= tp1) {
+              s.status = 'win';
+              s.closedAt = bar.t;
+              s.closePrice = tp1;
+              s.closeReason = s.hitTp3 ? 'Chạm TP3' : (s.hitTp2 ? 'Chạm TP2' : 'Chạm TP1');
+              break;
+            }
+          }
+        }
+        if (s.status === 'open' && Number.isFinite(lastLivePrice)) {
+          s.priceDelta = isLong ? (lastLivePrice - entry) : (entry - lastLivePrice);
+        }
+      }
+      out.push(s);
+    }
+
+    out.sort((a, b) => (b.time || 0) - (a.time || 0));
+    return out.slice(0, limit);
+  }
+
   function buildIntradaySignalsForSym(sym, limit = 100) {
     if (sym === 'PAXGUSDT' && !isXauSourceUnified()) return [];
     // V10.1: Intraday gom toàn bộ các phương pháp còn lại trong ngày (H4/M15, 1H PK kép, FVG H1, SMC, Fibonacci)
@@ -13620,9 +13701,10 @@
     const h1d = buildH1DivSignalsForSym(sym, 100).filter(x => x.status !== 'expired');
     const fvg = (typeof buildFvgH1SignalsForSym === 'function' ? buildFvgH1SignalsForSym(sym, 100) : []).filter(x => x.status !== 'expired');
     const smc = (typeof buildSmcSignalsForSym === 'function' ? buildSmcSignalsForSym(sym, 100) : []).filter(x => x.status !== 'expired');
+    const aiAuto = (typeof buildAiAutoSignalsForSym === 'function' ? buildAiAutoSignalsForSym(sym, 50) : []).filter(x => x.status !== 'expired' && x.status !== 'cancelled');
     const h4Clean = h4.filter(x => !(String(x.entryTrigger || '').includes('OTE') || String(x.ictTag || '').includes('OTE') || String(x.entryTrigger || '').includes('OB mới + MSS')));
-    const labelOf = (x) => x.srcSetupLbl || (x.setup === 'h1_div' ? `${(TF_LBL[x.tf] || '1H').toUpperCase()} PK kép` : (x.setup === 'fvg_h1' ? 'FVG H1' : (x.setup === 'smc' ? 'SMC' : 'H4/M15')));
-    const pool = [...h4Clean, ...h1d, ...fvg, ...smc].map(x => ({
+    const labelOf = (x) => x.srcSetupLbl || (x.setup === 'ai_auto' ? 'AI Auto (Gemini)' : (x.setup === 'h1_div' ? `${(TF_LBL[x.tf] || '1H').toUpperCase()} PK kép` : (x.setup === 'fvg_h1' ? 'FVG H1' : (x.setup === 'smc' ? 'SMC' : 'H4/M15'))));
+    const pool = [...h4Clean, ...h1d, ...fvg, ...smc, ...aiAuto].map(x => ({
       ...x,
       srcSetupLbl: labelOf(x),
       intradayScore: scoreIntradayCandidate(x) // V10.5 Audit: bỏ nâng sàn nhân tạo 92
@@ -13735,7 +13817,7 @@
     const calcWr = (symId) => {
       const raw = state.shSetup === 'intraday'
         ? buildIntradaySignalsForSym(symId, 150)
-        : (state.shSetup === 'h1_div' ? buildH1DivSignalsForSym(symId, 100) : (state.shSetup === 'fvg_h1' ? buildFvgH1SignalsForSym(symId, 100) : (state.shSetup === 'smc' ? buildSmcSignalsForSym(symId, 100) : (state.shSetup === 'smc_m15' ? buildSmcM15SignalsForSym(symId, 100) : buildRecentSignalHistoryForSym(symId, 100, state.shSetup)))));
+        : (state.shSetup === 'ai_auto' ? buildAiAutoSignalsForSym(symId, 100) : (state.shSetup === 'h1_div' ? buildH1DivSignalsForSym(symId, 100) : (state.shSetup === 'fvg_h1' ? buildFvgH1SignalsForSym(symId, 100) : (state.shSetup === 'smc' ? buildSmcSignalsForSym(symId, 100) : (state.shSetup === 'smc_m15' ? buildSmcM15SignalsForSym(symId, 100) : buildRecentSignalHistoryForSym(symId, 100, state.shSetup))))));
       const list = raw.filter(x => isSignalPriceSane(x));
       const w = list.filter(x => x.status === 'win').length;
       const l = list.filter(x => x.status === 'loss').length;
@@ -13798,7 +13880,7 @@
     badge.textContent = closed > 0 ? `${symMeta(state.shSym).label} ${wr}% WR` : '--% WR';
 
     const tpr = calcTpRates(all);
-    const atrUseLbl = state.shSetup === 'intraday' ? 'Intraday (Gom: H4/M15 + M15·M30·1H·4H PK kép + SMC)' : (state.shSetup === 'h1_div' ? 'M15 · M30 · 1H · 4H PK kép RSI+MACD · Fib ≥ 0.5' : (state.shSetup === 'fvg_h1' ? 'FVG H1 (CHoCH/BOS · OB→FVG 100% chưa lấp · biên ≤ 0.25 ATR14 · chặn OB đối nghịch RR ≥ 1:1.5)' : (state.shSetup === 'smc' ? 'SMC chuẩn PDF — KHÔNG CHẶN (hiển thị toàn bộ: Thông thường · Rủi ro 50% · Thận trọng · chấm điểm 0–100%)' : (state.shSetup === 'smc_m15' ? 'SMC M15 (TV: Swing 25 · MSS 3 Close) · đóng khi xong BSL/SSL' : (state.shSetup === 'fib_ext' ? 'Fib Ext M15 + H1 + H4 (Pivot 5 · Chờ nến rejection đóng trong vùng 0.618–0.786 · SL Fib 0.79 A→B · TP 0.85 / 1.272 / 1.886)' : 'H4/M15 · ATR H4 · H1 EMA14 + RSI 50')))));
+    const atrUseLbl = state.shSetup === 'ai_auto' ? 'AI Auto (Gemini tự động quét SMC + Fibo + Chỉ báo + Vĩ mô)' : (state.shSetup === 'intraday' ? 'Intraday (Gom: H4/M15 + M15·M30·1H·4H PK kép + SMC + AI Auto)'  : (state.shSetup === 'h1_div' ? 'M15 · M30 · 1H · 4H PK kép RSI+MACD · Fib ≥ 0.5' : (state.shSetup === 'fvg_h1' ? 'FVG H1 (CHoCH/BOS · OB→FVG 100% chưa lấp · biên ≤ 0.25 ATR14 · chặn OB đối nghịch RR ≥ 1:1.5)' : (state.shSetup === 'smc' ? 'SMC chuẩn PDF — KHÔNG CHẶN (hiển thị toàn bộ: Thông thường · Rủi ro 50% · Thận trọng · chấm điểm 0–100%)' : (state.shSetup === 'smc_m15' ? 'SMC M15 (TV: Swing 25 · MSS 3 Close) · đóng khi xong BSL/SSL' : (state.shSetup === 'fib_ext' ? 'Fib Ext M15 + H1 + H4 (Pivot 5 · Chờ nến rejection đóng trong vùng 0.618–0.786 · SL Fib 0.79 A→B · TP 0.85 / 1.272 / 1.886)' : 'H4/M15 · ATR H4 · H1 EMA14 + RSI 50'))))));
     const _dailyPnlClosed = all
       .filter(x => (x.status === 'win' || x.status === 'loss') && utc7DayKey(x.time || 0) === _todayKey)
       .reduce((acc, x) => {
@@ -13827,7 +13909,7 @@
         <div class="tp-rate-box"><span>TP Mục tiêu (0.005)</span><b class="gold">$${BOT_TP_USD[state.shSym] || 10}</b><small>${symMeta(state.shSym).label}</small></div>
         <div class="tp-rate-box"><span>Đạt TP2 / TP3</span><b style="color:#0ea5e9">${tpr.p2}% / ${tpr.p3}%</b><small>${tpr.t2}/${tpr.t3}</small></div>
       </div>
-      <div style="font-size:9.3px;color:var(--text-3);margin-bottom:4px">Vào lệnh: <b>${state.shSetup === 'intraday' ? 'M15 / 1H' : (state.shSetup === 'h1_div' ? 'M15 / M30 / 1H / 4H' : (state.shSetup === 'fvg_h1' ? '1H' : (state.shSetup === 'fib_ext' ? 'M15 / H1 / H4 (Rejection trong vùng Fib 0.618–0.786 theo khung xác nhận)' : 'M15')))}</b> · Biên độ SL/TP theo <b>${atrUseLbl}</b></div>
+      <div style="font-size:9.3px;color:var(--text-3);margin-bottom:4px">Vào lệnh: <b>${state.shSetup === 'ai_auto' ? 'Theo Gemini (M15 / 1H / 4H)' : (state.shSetup === 'intraday' ? 'M15 / 1H' : (state.shSetup === 'h1_div' ? 'M15 / M30 / 1H / 4H' : (state.shSetup === 'fvg_h1' ? '1H' : (state.shSetup === 'fib_ext' ? 'M15 / H1 / H4 (Rejection trong vùng Fib 0.618–0.786 theo khung xác nhận)' : 'M15'))))}</b> · Biên độ SL/TP theo <b>${atrUseLbl}</b></div>
       <div style="display:flex;flex-wrap:wrap;gap:6px;margin:4px 0 5px;padding:5px 7px;border-radius:6px;background:var(--bg-2);border:1px solid var(--border);font-size:9.3px;line-height:1.35">
         <span><b>V8.1</b></span>
         <span>Setup WR: <b class="gold">${_v81.closedSetups > 0 ? _v81.setupWr + '% (' + _v81.setupWins + '/' + _v81.closedSetups + ')' : '—'}</b></span>
@@ -13847,7 +13929,17 @@
       ${state.shSetup === 'fvg_h1' ? renderFvgH1AuditPanelHtmlV96(state.shSym) : ''}
       ${state.shSetup === 'smc' ? renderSmcPdfStatusBarHtml(state.shSym) : ''}
       ${state.shSetup === 'h1_div' ? renderMtfDivFilterBarHtml(state.shSym) : ''}
+      ${state.shSetup === 'ai_auto' ? `<div style="display:flex;gap:6px;align-items:center;margin:6px 0 4px;padding:6px 8px;border-radius:7px;background:rgba(124,58,237,0.08);border:1px solid rgba(124,58,237,0.22);font-size:10px"><span>🤖 <b>Gemini AI Auto</b></span><button type="button" id="btnShAiScanNow" style="margin-left:auto;padding:3px 8px;border-radius:6px;border:none;background:#7c3aed;color:#fff;font-size:9.5px;font-weight:700;cursor:pointer">Quét AI ngay</button><button type="button" id="btnShAiClear" style="padding:3px 8px;border-radius:6px;border:1px solid var(--border);background:var(--bg-1);color:var(--down);font-size:9.5px;font-weight:700;cursor:pointer">Xoá AI Auto</button></div>` : ''}
     `;
+    const _btnAiScan = $('#btnShAiScanNow');
+    if (_btnAiScan) _btnAiScan.onclick = () => {
+      if (window.XAUPRO_AI_AUTO?.scanNow) window.XAUPRO_AI_AUTO.scanNow(true);
+      else toast('Module AI Auto chưa sẵn sàng');
+    };
+    const _btnAiClear = $('#btnShAiClear');
+    if (_btnAiClear) _btnAiClear.onclick = () => {
+      if (window.XAUPRO_AI_AUTO?.clearSignals) window.XAUPRO_AI_AUTO.clearSignals(state.shSym);
+    };
     $$('.div-tf-flt-btn').forEach(b => {
       b.onclick = () => {
         state.divTfFilter = b.dataset.divtf || 'all';
@@ -17489,6 +17581,16 @@
             else if (msg.state === 'connected' || msg.state === 'subscribed') state.xauFeedLastErr = '';
             updateXauFeedStatus();
             updateConnPill();
+          } else if (msg.type === 'ai_signal' && msg.signal) {
+            if (window.XAUPRO_AI_AUTO?.addSignalFromServer) {
+              window.XAUPRO_AI_AUTO.addSignalFromServer(msg.signal);
+            } else {
+              renderSignalHistoryCard();
+            }
+          } else if (msg.type === 'ai_signals_sync' && Array.isArray(msg.signals)) {
+            if (window.XAUPRO_AI_AUTO?.syncSignalsFromServer) {
+              window.XAUPRO_AI_AUTO.syncSignalsFromServer(msg.sym, msg.signals);
+            }
           } else if (msg.type === 'error') {
             state.xauFeedLastErr = msg.message || 'Lỗi từ Exness Bridge';
             exnessStatusMsg = state.xauFeedLastErr;
@@ -18351,7 +18453,17 @@
     fmtP: (v, sym) => _aiSafe(() => fmtP(v, sym || state.sym), String(v ?? '—')),
     toast: (msg) => _aiSafe(() => toast(msg), null),
     getActiveSymbol: () => state.sym || 'PAXGUSDT',
-    getActiveTf: () => state.tf || '15m'
+    getActiveTf: () => state.tf || '15m',
+    onAiSignalAdded: (sig, silentOnly = false) => _aiSafe(() => {
+      renderSignalHistoryCard();
+      if (sig && !silentOnly && typeof maybeNotifyTelegramSignal === 'function') {
+        try { maybeNotifyTelegramSignal(sig); } catch (_) {}
+      }
+      if (sig && !silentOnly) {
+        const dir = sig.side === 'long' ? 'BUY' : 'SELL';
+        toast(`🤖 AI Auto thêm lệnh ${dir} ${symMeta(sig.sym).label} (${sig.aiConfidence ?? '—'}%)`);
+      }
+    }, null)
   };
 
 })();
