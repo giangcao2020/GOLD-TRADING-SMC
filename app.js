@@ -7290,7 +7290,9 @@
     syncTfButtonsUI();
     try { renderChart(); } catch (e) { console.error('renderChart error:', e); }
     try { renderWatchlist(); } catch (e) { console.error('renderWatchlist error:', e); }
-    try { renderSmc18Card(); } catch (e) { console.error('renderSmc18Card error:', e); }
+    { const _sb = document.querySelector('.side-body'); const _st = _sb ? _sb.scrollTop : 0;
+      try { renderSmc18Card(); } catch (e) { console.error('renderSmc18Card error:', e); }
+      if (_sb && _st > 0) _sb.scrollTop = _st; }
     try { renderSignalsPanel(); } catch (e) { console.error('renderSignalsPanel error:', e); }
     try { renderFibExtLiveCard(); } catch (e) { console.error('renderFibExtLiveCard error:', e); }
     try { runAutoBots(); } catch (e) { console.error('runAutoBots error:', e); }
@@ -8216,11 +8218,12 @@
     return Number.isFinite(bar.closeTime) ? bar.closeTime : (bar.t + (SMC18_TF_MS[tf] || 900000));
   }
 
-  function _smc18FmtTime(ts) {
+  function _smc18FmtTime(ts, withTz = true) {
     if (!Number.isFinite(ts) || ts <= 0) return '—';
     try {
       const d = new Date(ts + SMC18_VN_SHIFT);
-      return `${String(d.getUTCDate()).padStart(2, '0')}/${String(d.getUTCMonth() + 1).padStart(2, '0')} ${String(d.getUTCHours()).padStart(2, '0')}:${String(d.getUTCMinutes()).padStart(2, '0')}`;
+      const s = `${String(d.getUTCDate()).padStart(2, '0')}/${String(d.getUTCMonth() + 1).padStart(2, '0')} ${String(d.getUTCHours()).padStart(2, '0')}:${String(d.getUTCMinutes()).padStart(2, '0')}`;
+      return withTz ? `${s} (UTC+7)` : s;
     } catch (_) { return '—'; }
   }
 
@@ -9429,7 +9432,7 @@
       vTxt += 'Bằng chứng LONG/SHORT mâu thuẫn — đứng ngoài!';
     } else if (res.isConfirmed) {
       bCls = 'high'; bTxt = `CONFIRMED ${res.dominant === 'long' ? 'BUY' : 'SELL'}`; vCls = 'ote-ok';
-      vTxt += `Trigger <b>${res.bestRev.name} (${res.bestRev.tf} · ${res.bestRev.grade})</b> sau vùng setup!`;
+      vTxt += `Trigger <b>${res.bestRev.name} (${res.bestRev.tf} · ${res.bestRev.grade})</b> · Confirm: <b>${_smc18FmtTime(res.bestRev.t)}</b>!`;
     } else if (res.topPlan) {
       bTxt = 'WAIT_CONFIRM';
       vTxt += `<b>KẾ HOẠCH THAM KHẢO – CHƯA XÁC NHẬN.</b>`;
@@ -9461,7 +9464,7 @@
         const pill = `<span class="s18-pill ${stCls}">${m.state}</span>`;
         const zStr = Number.isFinite(m.zoneLow) ? `Vùng [${fmtP(m.zoneLow, sym)}–${fmtP(m.zoneHigh, sym)}]` : '';
         const invStr = Number.isFinite(m.invalidationPrice) ? ` · Inv ${fmtP(m.invalidationPrice, sym)}` : '';
-        const revStr = m.rev ? `<span class="s18-rev">🕯 ${m.rev.name} (${m.rev.tf}·${m.rev.grade})</span>` : '';
+        const revStr = m.rev ? `<span class="s18-rev">🕯 ${m.rev.name} (${m.rev.tf}·${m.rev.grade}) · Confirm: ${_smc18FmtTime(m.rev.t)}</span>` : '';
         const planLine = m.plan
           ? `<div class="s18-plan mono">${m.plan.entryType} · E:${fmtP(m.plan.entry, sym)} · SL:<span class="down">${fmtP(m.plan.sl, sym)}</span> · TP1:<span class="up">${fmtP(m.plan.tp1, sym)}</span> (${m.plan.rr1.toFixed(1)}R) · TP2:<span class="up">${fmtP(m.plan.tp2, sym)}</span> (${m.plan.rr2.toFixed(1)}R)</div>`
           : '';
@@ -9485,6 +9488,7 @@
           <div class="ote-cell"><div class="ote-lbl">TP1 (${topP.tp1Src})</div><div class="ote-val mono up">${fmtP(topP.tp1, sym)}</div></div>
           <div class="ote-cell"><div class="ote-lbl">TP2 (${topP.tp2Src})</div><div class="ote-val mono up">${fmtP(topP.tp2, sym)}</div></div>
           <div class="ote-cell"><div class="ote-lbl">WR Backtest / NK</div><div class="ote-val mono">${bt.stats.total ? bt.stats.wr.toFixed(0) + '%' : '—'} / ${jStats.total ? jStats.wr.toFixed(0) + '%' : '—'}</div></div>
+          ${res.bestRev ? `<div class="ote-cell" style="grid-column:span 2"><div class="ote-lbl">Thời gian Confirm (UTC+7)</div><div class="ote-val mono up">${_smc18FmtTime(res.bestRev.t)}</div></div>` : ''}
         </div>
         <div style="display:flex;gap:5px;margin-bottom:6px">
           <button type="button" class="btn-sec ote-act-btn" id="s18BtnLogTop">${res.isConfirmed ? '📌 Ghi lệnh CONFIRMED' : '📝 Ghi MANUAL-PENDING'}</button>
@@ -9515,7 +9519,7 @@
             <span class="s18-name"><b>${t.side === 'long' ? '▲ BUY' : '▼ SELL'}</b> #${t.modelNum} ${srcTag}</span>
             ${stLbl}
           </div>
-          <div class="s18-note">${_smc18FmtTime(t.entryT)} · 🕯 ${t.revName || '—'}</div>
+          <div class="s18-note"><b>Confirm:</b> ${_smc18FmtTime(t.entryT)}${t.exitT ? ` → Thoát: ${_smc18FmtTime(t.exitT)}` : ''} · 🕯 ${t.revName || '—'}</div>
           <div class="s18-plan mono">E:${fmtP(t.entry, sym)} · SL:<span class="down">${fmtP(t.sl, sym)}</span> · TP1:<span class="up">${fmtP(t.tp1, sym)}</span> · TP2:<span class="up">${fmtP(t.tp2, sym)}</span></div>
           ${acts}
         </div>`;
@@ -9549,7 +9553,7 @@
             <span class="s18-name"><b>${t.side === 'long' ? '▲ BUY' : '▼ SELL'}</b> #${t.modelNum} ${t.modelName}</span>
             <span class="s18-pill ${t.pnlR > 0 ? 'buy' : 'sell'}">${t.pnlR > 0 ? '+' : ''}${t.pnlR.toFixed(2)}R</span>
           </div>
-          <div class="s18-note">${_smc18FmtTime(t.entryT)} → ${_smc18FmtTime(t.exitT)} · ${t.entryType} · 🕯 ${t.revName}</div>
+          <div class="s18-note"><b>Confirm:</b> ${_smc18FmtTime(t.entryT)} → ${_smc18FmtTime(t.exitT)} · ${t.entryType} · 🕯 ${t.revName}</div>
           <div class="s18-plan mono">E:${fmtP(t.entry, sym)} · SL:${fmtP(t.sl, sym)} · TP1:${fmtP(t.tp1, sym)} · TP2:${fmtP(t.tp2, sym)}</div>
         </div>`
       ).join('');
@@ -9568,8 +9572,11 @@
       `;
     }
 
+    const _prevS18ListTop = host.querySelector('.s18-list')?.scrollTop || 0;
     host.innerHTML = `${tabBar}${bodyHtml}<div class="s18-foot">V15.0: OB/FVG/IFVG lifecycle thật · Xác nhận nến đúng thứ tự &amp; vùng · Chống đếm trùng theo Evidence Family · Parity Live/Backtest.</div>`;
 
+    const _newS18List = host.querySelector('.s18-list');
+    if (_newS18List && _prevS18ListTop > 0) _newS18List.scrollTop = _prevS18ListTop;
     host.querySelectorAll('[data-s18tab]').forEach(btn => {
       btn.addEventListener('click', () => { state.smc18Tab = btn.dataset.s18tab; renderSmc18Card(); });
     });
@@ -19767,6 +19774,7 @@
   });
 
   canvas.addEventListener('pointerup', () => { state.drag = null; });
+  canvas.addEventListener('pointercancel', () => { state.drag = null; });
   canvas.addEventListener('dblclick', () => { state.pricePadScale = 1; state.pricePan = 0; state.scaleAuto = true; $('#btnScaleAuto')?.classList.add('active'); renderChart(); toast('Đã căn lại trục giá tự động'); });
   canvas.addEventListener('pointerleave', () => { state.cross = null; if (!state.drag) renderChart(); });
 
@@ -19779,7 +19787,7 @@
     const minFutureOff = -Math.round(state.viewCount * 0.65);
     const maxOff = Math.max(0, getActiveCandles().length - 12);
     state.viewOffset = Math.max(minFutureOff, Math.min(maxOff, state.viewOffset));
-    state.pricePan = 0;
+    if (state.scaleAuto) state.pricePan = 0;
     renderChart();
   }, { passive: false });
 
@@ -20028,7 +20036,7 @@
     const minFutureOff = -Math.round(state.viewCount * 0.65);
     const maxOff = Math.max(0, getActiveCandles().length - 12);
     state.viewOffset = Math.max(minFutureOff, Math.min(maxOff, state.viewOffset));
-    state.pricePan = 0;
+    if (state.scaleAuto) state.pricePan = 0;
     if ($('#lblZoomVal')) $('#lblZoomVal').textContent = e.target.value;
     renderChart();
   });
@@ -20205,12 +20213,12 @@
   $('#navZoomIn').addEventListener('click', () => {
     state.viewCount = Math.max(20, Math.round(state.viewCount * 0.8));
     state.viewOffset = Math.max(-Math.round(state.viewCount * 0.65), state.viewOffset);
-    state.pricePan = 0;
+    if (state.scaleAuto) state.pricePan = 0;
     renderChart();
   });
   $('#navZoomOut').addEventListener('click', () => {
     state.viewCount = Math.min(getActiveCandles().length, Math.round(state.viewCount * 1.25));
-    state.pricePan = 0;
+    if (state.scaleAuto) state.pricePan = 0;
     renderChart();
   });
   $('#navLeft').addEventListener('click', () => { state.viewOffset = Math.min(Math.max(0, getActiveCandles().length - 18), state.viewOffset + 10); renderChart(); });

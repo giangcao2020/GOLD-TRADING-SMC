@@ -3064,3 +3064,5 @@ body {
 }
 
 /* V15.0 SMC18 audit update */
+
+.side-body, #smc18Card .s18-list { overflow-anchor: none; overscroll-behavior: contain; }
