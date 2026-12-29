@@ -64,7 +64,13 @@
 
   function getSnapshot() {
     if (!window.XAUPRO_AI_BRIDGE?.getSnapshot) return null;
-    try { return window.XAUPRO_AI_BRIDGE.getSnapshot(); } catch (_) { return null; }
+    try {
+      const s = window.XAUPRO_AI_BRIDGE.getSnapshot();
+      if (s && !s.macroDxy && window.XAUPRO_MACRO?.getSnapshot) {
+        s.macroDxy = window.XAUPRO_MACRO.getSnapshot(s.symbol);
+      }
+      return s;
+    } catch (_) { return null; }
   }
 
   // Safe lightweight Markdown -> HTML for Gemini response
@@ -369,6 +375,28 @@
       );
     }
 
+    // 9. Vĩ mô Mỹ: Chỉ số DXY & Dữ liệu Lạm phát (CPI / Core PCE / PPI / Fed / US10Y) — tối đa ±18 điểm
+    const macro = snap.macroDxy || null;
+    if (macro && macro.impact) {
+      const ms = Number(macro.impact.score) || 0;
+      const isBtcSym = String(snap.symbol || '').toUpperCase().includes('BTC');
+      const maxMacroPts = isBtcSym ? 12 : 18;
+      const macroPts = Math.round((Math.abs(ms) / 100) * maxMacroPts);
+      const dxyVal = macro.dxy?.value != null ? fmtNum(macro.dxy.value, 2) : '—';
+      const cpiVal = macro.inflationUS?.cpiYoy != null ? fmtNum(macro.inflationUS.cpiYoy, 1) : '—';
+      const pceVal = macro.inflationUS?.corePceYoy != null ? fmtNum(macro.inflationUS.corePceYoy, 1) : '—';
+      const y10Val = macro.yields?.us10y != null ? fmtNum(macro.yields.us10y, 2) : '—';
+      if (ms <= -15) {
+        bear += Math.max(4, macroPts);
+        conflicts.push(`Vĩ mô & DXY ngược gió (${ms}/100): DXY ${dxyVal} · US10Y ${y10Val}% · CPI ${cpiVal}% · Core PCE ${pceVal}% → ${macro.impact.biasLbl}.`);
+      } else if (ms >= 15) {
+        bull += Math.max(4, macroPts);
+        agreements.push(`Vĩ mô & DXY thuận gió (+${ms}/100): DXY ${dxyVal} · US10Y ${y10Val}% · CPI ${cpiVal}% · Core PCE ${pceVal}% → ${macro.impact.biasLbl}.`);
+      } else {
+        agreements.push(`Vĩ mô & DXY trung tính (${ms >= 0 ? '+' : ''}${ms}/100): DXY ${dxyVal} · CPI ${cpiVal}% · Core PCE ${pceVal}%.`);
+      }
+    }
+
     // Tính điểm & kết luận
     const totalActive = Math.max(1, bull + bear);
     const diff = bull - bear;
@@ -449,6 +477,7 @@
       fibReversalScan: fibRevs.slice(0, 4),
       touchingFibLevels: (htfReact.touchingFibLevels || []).slice(0, 3),
       indicatorSummary: indSum,
+      macroSummary: macro ? { dxy: macro.dxy?.value, cpi: macro.inflationUS?.cpiYoy, corePce: macro.inflationUS?.corePceYoy, us10y: macro.yields?.us10y, score: macro.impact?.score ?? 0, biasLbl: macro.impact?.biasLbl || '' } : null,
       plan,
       levels
     };
@@ -460,19 +489,21 @@
   async function askGeminiAi(snap, apiKey, model) {
     const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
     const systemText = [
-      'Bạn là chuyên gia phân tích giao dịch SMC, Structural Pivot đa khung (D1/W1/MN) & Fibonacci Retracement/Extension (XAU/USD, BTC/USDT).',
-      'Chỉ dựa ĐÚNG vào dữ liệu JSON snapshot được cung cấp bên dưới. TUYỆT ĐỐI KHÔNG tự bịa mức giá không có trong dữ liệu.',
-      'QUY TẮC ƯU TIÊN CAO NHẤT: Luôn kiểm tra `fibReversalScan` trước — nếu có nến đảo chiều (Pin Bar, Hammer, Shooting Star, Doji, Engulfing) tại vùng Fibonacci Retracement D1/W1/MN (nhất là vùng vàng OTE 0.618–0.786), hãy ưu tiên lấy đó làm tín hiệu soi giá và cơ sở đặt Entry/SL.',
-      'Trả lời ngắn gọn, súc tích bằng tiếng Việt, tối ưu đọc trên màn hình điện thoại theo đúng 5 mục sau:',
-      '### 1. Bias tổng & Điểm tin cậy',
-      '(Ghi rõ: BUY / SELL / ĐỨNG NGOÀI, điểm tin cậy /100 và lý do cốt lõi trong 1-2 câu.)',
-      '### 2. Soi giá tại vùng Fibo Retracement & Nến đảo chiều (ƯU TIÊN)',
-      '(Phân tích trực tiếp `fibReversalScan`, `fibRetracementMTF` và `htfPriceReaction`: giá đang nằm ở Discount/Premium/OTE của D1/W1/MN nào? Đã có nến đảo chiều nào rút râu/nhấn chìm ngay tại mốc Fibo chưa? Phản ứng mạnh hay yếu?)',
-      '### 3. Đồng thuận Chỉ báo & Đa khung (MACD · RSI · EMA×SMA · ADX · Pivot D1–MN · Fib Ext)',
-      '(Đánh giá trực tiếp `indicatorsMTF`: giao cắt EMA9×SMA20 / EMA21×SMA50 / EMA50×SMA200, tín hiệu MACD & histogram, vùng RSI & phân kỳ, độ mạnh xu hướng ADX/DI, Stochastic, Bollinger %B, SuperTrend, VWAP — kết hợp `structuralPivotMTF`, Tầng A và Fib Ext.)',
-      '### 4. Kịch bản ưu tiên (Entry / SL / TP)',
-      '(Ưu tiên dùng mốc giá nến đảo chiều tại Fibo Retracement nếu có; nếu chưa có nến đảo chiều thì nêu rõ vùng Fibo/Pivot cần chờ.)',
-      '### 5. Điều kiện hủy & Rủi ro cần tránh',
+      'Bạn là chuyên gia phân tích giao dịch SMC, Vĩ mô (Lạm phát Mỹ, Fed, DXY, US10Y), Structural Pivot đa khung (D1/W1/MN) & Fibonacci Retracement/Extension (XAU/USD, BTC/USDT).',
+      'Chỉ dựa ĐÚNG vào dữ liệu JSON snapshot được cung cấp bên dưới. TUYỆT ĐỐI KHÔNG tự bịa mức giá hoặc số liệu vĩ mô không có trong dữ liệu.',
+      'QUY TẮC ƯU TIÊN CAO NHẤT: Luôn kiểm tra `fibReversalScan` trước — nếu có nến đảo chiều tại vùng Fibonacci Retracement (nhất là OTE 0.618–0.786), kết hợp đối chiếu ngay với `macroDxy` (áp lực từ DXY, US10Y, CPI, Core PCE, PPI và lập trường Fed) để xác định tín hiệu đang THUẬN hay NGƯỢC gió vĩ mô.',
+      'Trả lời ngắn gọn, súc tích bằng tiếng Việt, tối ưu đọc trên màn hình điện thoại theo đúng 6 mục sau:',
+      '### 1. Bias tổng & Điểm tin cậy (Kỹ thuật + Vĩ mô)',
+      '(Ghi rõ: BUY / SELL / ĐỨNG NGOÀI, điểm tin cậy /100 và nêu rõ Kỹ thuật có đang thuận hay ngược với DXY & Lạm phát.)',
+      '### 2. Đánh giá Vĩ mô: Chỉ số DXY & Dữ liệu Lạm phát Mỹ',
+      '(Phân tích trực tiếp `macroDxy`: DXY hiện tại, US10Y & Real Yield, CPI/Core CPI, Core PCE, PPI và chính sách Fed — đánh giá tác động ngắn hạn & trung hạn lên XAU/USD hoặc BTC/USDT.)',
+      '### 3. Soi giá tại vùng Fibo Retracement & Nến đảo chiều (ƯU TIÊN)',
+      '(Phân tích `fibReversalScan`, `fibRetracementMTF` và `htfPriceReaction`: giá ở Discount/Premium/OTE nào? Đã có nến đảo chiều xác nhận chưa?)',
+      '### 4. Đồng thuận Chỉ báo & Đa khung (MACD · RSI · EMA×SMA · ADX · Pivot D1–MN · Fib Ext)',
+      '(Đánh giá `indicatorsMTF`, `structuralPivotMTF`, Tầng A và Fib Ext.)',
+      '### 5. Kịch bản ưu tiên (Entry / SL / TP)',
+      '(Ưu tiên mốc giá nến đảo chiều tại Fibo Retracement nếu có; điều chỉnh kỳ vọng TP/quản trị rủi ro chặt hơn nếu ngược gió DXY/Fed.)',
+      '### 6. Điều kiện hủy & Rủi ro vĩ mô cần tránh',
       '(1-2 gạch đầu dòng thật thực tế để bảo toàn vốn.)'
     ].join('\n');
 
@@ -609,6 +640,12 @@
           <span><b>${local.indicatorSummary.totalBull}▲</b> / <b>${local.indicatorSummary.totalBear}▼</b> / ${local.indicatorSummary.totalNeut}–</span>
         </div>` : ''}
 
+        ${local.macroSummary ? `
+        <div class="ai-macro-bar">
+          <span>🌍 <b>DXY ${fmtNum(local.macroSummary.dxy, 2)}</b> · CPI ${fmtNum(local.macroSummary.cpi, 1)}% · PCE ${fmtNum(local.macroSummary.corePce, 1)}%</span>
+          <b class="${local.macroSummary.score >= 15 ? 'up' : (local.macroSummary.score <= -15 ? 'dn' : '')}">${local.macroSummary.score >= 0 ? '+' : ''}${local.macroSummary.score}</b>
+        </div>` : ''}
+
         ${(local.fibReversalScan && local.fibReversalScan.length) ? `
         <div class="ai-fib-scan">
           <div class="ai-fib-scan-hd"><span>🕯 Soi giá · Nến đảo chiều tại Fibo Retracement</span><span>${local.fibReversalScan.length} tín hiệu</span></div>
@@ -643,11 +680,11 @@
           <ul class="ai-list">${local.plan.map(x => `<li>${esc(x)}</li>`).join('')}</ul>
         </div>
       </div>
-      ` : `<div class="ai-empty">Bấm <b>⚡ Phân tích nhanh (0đ)</b> để tổng hợp chỉ báo đa khung (MACD · RSI · EMA×SMA · ADX · Stoch · BB · ST · VWAP), Pivot D1–MN, Fibo và SMC tức thì.</div>`) : ''}
+      ` : `<div class="ai-empty">Bấm <b>⚡ Phân tích nhanh (0đ)</b> để tổng hợp chỉ báo đa khung, Pivot D1–MN, Fibo, SMC cùng dữ liệu Lạm phát Mỹ &amp; chỉ số DXY tức thì.</div>`) : ''}
 
       ${activeTab === 'gemini' ? `
       <div class="ai-body">
-        ${isLoadingGemini ? `<div class="ai-empty">⏳ Gemini đang đọc toàn bộ tín hiệu đa khung &amp; Fib Ext…</div>` : ''}
+        ${isLoadingGemini ? `<div class="ai-empty">⏳ Gemini đang đọc tín hiệu đa khung, Fibo, dữ liệu Lạm phát &amp; chỉ số DXY…</div>` : ''}
         ${!isLoadingGemini && lastError ? `<div class="ai-err">❌ ${esc(lastError)}</div>` : ''}
         ${!isLoadingGemini && !lastError && lastGeminiText ? `
           <div class="ai-gemini-meta">${esc(lastGeminiMeta)}</div>

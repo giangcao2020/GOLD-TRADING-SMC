@@ -3,8 +3,8 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-<title>XAUUSD / BTCUSDT SMC PRO V14.8 AI — Tổ hợp Chỉ báo (MACD·RSI·EMA×MA·ADX) · Fibo · Pivot · Telegram 24/7</title>
-<link rel="stylesheet" href="style.css?v=99" />
+<title>XAUUSD / BTCUSDT SMC PRO V14.9 AI — Vĩ mô · DXY · Lạm phát · Chỉ báo · Fibo · Pivot</title>
+<link rel="stylesheet" href="style.css?v=100" />
 
 
 
@@ -494,7 +494,7 @@
       <button class="side-tab active" data-tab="signals">Tín hiệu</button>
       <button class="side-tab" data-tab="watch">Danh sách</button>
       <button class="side-tab" data-tab="data">Dữ liệu</button>
-      <button class="side-tab" data-tab="paper">Giả lập</button>
+      <button class="side-tab" data-tab="macro">Vĩ mô &amp; DXY</button>
     </nav>
 
     <div class="side-body">
@@ -502,6 +502,7 @@
       <section class="side-pane active" id="pane-signals">
         <button class="btn-primary btn-scan-all" style="width:100%;margin-bottom:8px" data-scan-all>🔄 Quét toàn bộ dữ liệu</button>
         <div id="activeSignalCard"></div>
+        <div class="card macro-quick-strip" id="macroQuickStrip" title="Chạm để mở tab Vĩ mô · Lạm phát &amp; DXY"></div>
         <div class="card" id="aiAnalyzerCard" style="margin-bottom:8px"></div>
         <div class="card" id="indicatorConfluenceCard" style="margin-bottom:8px">
           <div class="card-hd">
@@ -577,7 +578,7 @@
           <div class="kv-row"><span>Âu (London Killzone)</span><b>14:00 – 17:00</b></div>
           <div class="kv-row"><span>Mỹ (NY Killzone)</span><b>19:00 – 23:00</b></div>
         </div>
-        <div class="risk-note">Lưu ý: Tín hiệu &amp; bot giả lập chỉ mang tính tham khảo phân tích kỹ thuật, không phải khuyến nghị đầu tư tài chính.</div>
+        <div class="risk-note">Lưu ý: Tín hiệu, dữ liệu vĩ mô &amp; DXY chỉ mang tính tham khảo phân tích, không phải khuyến nghị đầu tư tài chính.</div>
       </section>
 
       <!-- TAB 2: WATCHLIST -->
@@ -705,45 +706,8 @@
         </div>
       </section>
 
-      <!-- TAB 4: PAPER TRADING -->
-      <section class="side-pane" id="pane-paper">
-        <div class="card" id="paperAllSummaryCard">
-          <div class="card-hd">
-            <span>📊 Tổng hợp Giả lập (<span id="ptAllSymLbl">XAUUSD</span>)</span>
-            <span id="ptAllWrBadge" class="acc-pill">--%</span>
-          </div>
-          <div class="setup-report-tabs cols-4" style="margin-bottom:6px">
-            <button class="pt-all-setup-btn active" data-ptsetup="intraday">Intraday</button>
-            <button class="pt-all-setup-btn" data-ptsetup="h4">H4 / M15</button>
-            <button class="pt-all-setup-btn" data-ptsetup="h1_div">M15·M30·1H·4H PK kép</button>
-            <button class="pt-all-setup-btn" data-ptsetup="smc">SMC</button>
-            <button class="pt-all-setup-btn" data-ptsetup="smc_m15">SMC M15</button>
-          </div>
-          <div id="paperAllSummaryBody"></div>
-          <div style="font-size:9.8px;color:var(--text-3);margin-top:5px">Cơ chế: <b>Không kéo SL về BE</b> — bot chạy đến khi đạt tối thiểu <b>TP1</b> hoặc SL. <b>Lot 0.005</b> · <b>SMC M15</b> khớp TradingView (<b>Swing 25 · MSS Pivot 3 Close</b>) · đóng lệnh ngay khi hoàn thành <b>BSL/SSL</b>.</div>
-        </div>
-        <div id="autoBotsWrap" style="display:flex;flex-direction:column;gap:8px"></div>
-        <div class="card" id="botMethodHistCard" style="display:none">
-          <div class="card-hd">
-            <span id="bmhTitle">📜 Lịch sử lệnh theo phương pháp</span>
-            <button type="button" id="btnCloseBmh" style="font-size:10px;color:var(--text-2);cursor:pointer">Đóng ×</button>
-          </div>
-          <div id="bmhBody"></div>
-        </div>
-
-
-        <!-- V12.5: Đã bỏ Tài khoản giả lập & Đặt lệnh nhanh theo yêu cầu -->
-
-        <div class="card">
-          <div class="card-hd"><span>Lệnh đang mở</span><span id="ptOpenCnt" class="mono">0</span></div>
-          <div id="ptOpenList" style="display:flex;flex-direction:column;gap:6px"></div>
-        </div>
-
-        <div class="card">
-          <div class="card-hd"><span>Lịch sử theo tuần (<span id="ptHistSymLbl">XAUUSD</span> · chạm để xem lệnh)</span><span id="ptHistCnt" class="mono">0</span></div>
-          <div id="ptHistList" style="display:block"></div>
-        </div>
-      </section>
+      <!-- TAB 4: MACRO, INFLATION & DXY -->
+      <section class="side-pane" id="pane-macro"></section>
     </div>
   </aside>
 
@@ -775,9 +739,9 @@
       <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><circle cx="4" cy="6" r="1"/><circle cx="4" cy="12" r="1"/><circle cx="4" cy="18" r="1"/></svg>
       <span>Danh sách</span>
     </button>
-    <button class="mnav-btn" data-mtab="paper">
-      <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="5" width="20" height="14" rx="2"/><line x1="2" y1="10" x2="22" y2="10"/></svg>
-      <span>Giả lập</span>
+    <button class="mnav-btn" data-mtab="macro">
+      <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8M12 3a15 15 0 0 1 0 18M12 3a15 15 0 0 0 0 18"/></svg>
+      <span>Vĩ mô</span>
     </button>
   </nav>
 </div>
@@ -945,7 +909,8 @@
 
 <div id="toast"></div>
 
-<script src="app.js?v=225"></script>
-<script src="ai_analyzer.js?v=5"></script>
+<script src="app.js?v=226"></script>
+<script src="macro_dxy.js?v=1"></script>
+<script src="ai_analyzer.js?v=6"></script>
 </body>
 </html>

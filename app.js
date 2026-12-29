@@ -7114,6 +7114,7 @@
     try { renderPaperAllSummary(); } catch (e) { console.error('renderPaperAllSummary error:', e); }
     try { renderPaper(); } catch (e) { console.error('renderPaper error:', e); }
     try { renderAutoBots(); } catch (e) { console.error('renderAutoBots error:', e); }
+    if (window.XAUPRO_MACRO?.render) try { window.XAUPRO_MACRO.render(); } catch (e) { console.error('macro render error:', e); }
     try { renderAeKeyLevelsCard(); renderStructuralPivotCard(); renderHtfFibRetraceCard(); } catch (e) { console.error('renderAe/Struct error:', e); }
     try { renderSignalHistoryCard(); } catch (e) { console.error('renderSignalHistoryCard error:', e); }
     try { saveDraws(); } catch (e) {}
@@ -8664,7 +8665,7 @@
           <button class="btn-primary" id="btnApplySigChart">↗ Vẽ lên Canvas</button>
           <button class="btn-sec" id="btnCopySig">📋 Chép Entry/SL/TP</button>
         </div>
-        <button class="btn-sec" id="btnSendSigPaper" style="width:100%;margin-top:6px">⚡ Đưa lệnh này sang Giả lập</button>
+        <button class="btn-sec" id="btnSendSigPaper" style="width:100%;margin-top:6px">🌍 Đối chiếu Vĩ mô · Lạm phát &amp; DXY</button>
       </div>
     `;
     $('#btnApplySigChart').addEventListener('click', () => applySignalToChart(sig));
@@ -8676,9 +8677,9 @@
     });
     $$('[data-sigtf]').forEach(b => b.addEventListener('click', () => selectSignalTf(b.dataset.sigtf)));
     $('#btnSendSigPaper').addEventListener('click', () => {
-      prefillPaperFromSignal(true);
-      switchSideTab('paper');
-      toast('Đã điền Entry / SL / TP vào mục Giả lập');
+      switchSideTab('macro');
+      if (window.XAUPRO_MACRO?.render) window.XAUPRO_MACRO.render();
+      toast('Đã mở dữ liệu Lạm phát Mỹ & chỉ số DXY');
     });
 
     renderSmcEntryFilter();
@@ -16107,6 +16108,7 @@
   }
 
   function renderPaper() {
+    if (!$('#ptOpenList') || !$('#ptHistList')) return;
     ensureAutoBots();
     let unreal = 0;
     for (const bSym of ['PAXGUSDT', 'BTCUSDT']) {
@@ -17852,7 +17854,8 @@
     }, []);
 
     return {
-      version: 'XAUPRO_V14.6_AI',
+      version: 'XAUPRO_V14.9_AI',
+      macroDxy: (window.XAUPRO_MACRO?.getSnapshot ? _aiSafe(() => window.XAUPRO_MACRO.getSnapshot(sym), null) : null),
       symbol: sym,
       label: meta?.label || sym,
       activeTf: tf,
