@@ -162,7 +162,7 @@ async function resolveAccessPoint({ accountId, apiKey, secretKey }) {
   if (!ap) {
     throw new Error(`Không tìm thấy access_point trong phản hồi Host Discovery: ${text.slice(0, 200)}`);
   }
-  return String(ap).replace(/^https?:\/\//i, '').replace(/^wss?:\/\//i, '').replace(/\/+$/, '');
+  return String(ap).replace(/^https?:\/\//i, '').replace(/^wss?:\/\//i, '').split('/')[0].trim();
 }
 
 // ==================== HTTP SERVER (/health) + WS SERVER ====================
@@ -339,6 +339,20 @@ async function connectExnessStream() {
       lastTickTime = tick.time;
       broadcast(tick);
     }
+  });
+
+  ws.on('unexpected-response', (_req, res) => {
+    if (ws !== exnessWs) return;
+    const chunks = [];
+    res.on('data', (c) => chunks.push(c));
+    res.on('end', () => {
+      const body = Buffer.concat(chunks).toString('utf8').slice(0, 300);
+      const msg = `WS Upgrade HTTP ${res.statusCode}: ${body || res.statusMessage}`;
+      console.error('[Exness]', msg);
+      setExnessState('error', msg);
+      stopExnessStream();
+      scheduleReconnect();
+    });
   });
 
   ws.on('error', (err) => {
