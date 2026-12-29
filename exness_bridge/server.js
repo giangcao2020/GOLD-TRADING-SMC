@@ -89,29 +89,37 @@ function parseEd25519PrivateKey(rawKey) {
 }
 
 /**
- * Ký request / WebSocket handshake theo chuẩn Exness API (Ed25519).
- * LƯU Ý: Nếu Exness trả lỗi sai chữ ký, hãy đối chiếu lại cấu trúc JSON EXN-DATA
- * trên trang Request Signing trong Developer Portal của bạn.
+ * Ký request / WebSocket handshake đúng chuẩn OpenAPI Exness (Ed25519):
+ * - payload JSON có api_key, idempotency_key, timestamp (ms, NUMBER), sign_version (1, NUMBER), method, path, body_hash (base64url SHA-256)
+ * - EXN-DATA = base64url(payload_bytes) (không padding "=")
+ * - EXN-SIGN = base64url(Ed25519_sign(payload_bytes, private_key)) (ký trên raw JSON bytes)
  */
 function signExnessRequest({ method, path, query = '', body = '', apiKey, privateKey, idempotencyKey = '' }) {
-  const timestamp = String(Math.floor(Date.now() / 1000));
+  const timestamp = Date.now(); // JSON number (milliseconds)
+  const fullPath = query ? `${path}?${query}` : path;
+  const bodyBuf = Buffer.isBuffer(body) ? body : Buffer.from(String(body || ''), 'utf8');
+  const bodyHash = base64UrlEncode(crypto.createHash('sha256').update(bodyBuf).digest());
+
   const payloadObj = {
-    method: method.toUpperCase(),
-    path,
-    query,
-    body,
+    api_key: apiKey,
+    idempotency_key: idempotencyKey,
     timestamp,
+    sign_version: 1,
+    method: method.toUpperCase(),
+    path: fullPath,
+    body_hash: bodyHash,
   };
-  const exnData = base64UrlEncode(JSON.stringify(payloadObj));
+  const payloadBytes = Buffer.from(JSON.stringify(payloadObj), 'utf8');
+  const exnData = base64UrlEncode(payloadBytes);
   const privKeyObj = parseEd25519PrivateKey(privateKey);
-  const signature = crypto.sign(null, Buffer.from(exnData, 'utf8'), privKeyObj);
+  const signature = crypto.sign(null, payloadBytes, privKeyObj);
   const exnSign = base64UrlEncode(signature);
 
   return {
     'User-Agent': USER_AGENT,
     'EXN-API-KEY': apiKey,
     'EXN-IDEMPOTENCY-KEY': idempotencyKey,
-    'EXN-TIMESTAMP': timestamp,
+    'EXN-TIMESTAMP': String(timestamp),
     'EXN-SIGN-VERSION': '1',
     'EXN-DATA': exnData,
     'EXN-SIGN': exnSign,
@@ -133,11 +141,20 @@ async function resolveAccessPoint({ accountId, apiKey, secretKey }) {
     privateKey: secretKey,
     idempotencyKey: '',
   });
-  const url = `${GATEWAY_HOST}${path}?${query}`;
-  const res = await fetch(url, { method: 'GET', headers });
-  const text = await res.text();
+  const hosts = [GATEWAY_HOST];
+  if (!hosts.includes('https://api.exness-api.com')) hosts.push('https://api.exness-api.com');
+  let res = null;
+  let text = '';
+  for (const h of hosts) {
+    const url = `${h}${path}?${query}`;
+    res = await fetch(url, { method: 'GET', headers });
+    text = await res.text();
+    const isHtml = text.trimStart().startsWith('<');
+    if (res.ok && !isHtml) break;
+    if (!isHtml) break; // Nếu JSON lỗi từ Exness thì dừng luôn để báo lỗi rõ
+  }
   if (!res.ok) {
-    throw new Error(`Host Discovery HTTP ${res.status}: ${text.slice(0, 200)}`);
+    throw new Error(`Host Discovery HTTP ${res.status}: ${text.slice(0, 240)}`);
   }
   let data = {};
   try { data = JSON.parse(text); } catch (e) {}
