@@ -8200,117 +8200,458 @@
   }
 
 
-  // ==================== 18 DẠNG SMC + NẾN ĐẢO CHIỀU XÁC NHẬN (TAB DANH SÁCH) ====================
+  // ==================== 18 DẠNG SMC V15.0 (CHUẨN HÓA · AUDIT · PARITY LIVE/BACKTEST) ====================
   if (!state.smc18Filter) state.smc18Filter = 'all';
+  if (!state.smc18Tab) state.smc18Tab = 'models'; // 'models' | 'journal' | 'bt'
+  const SMC18_JOURNAL_KEY = 't49_smc18_journal_v1';
+  const SMC18_TF_MS = { '15m': 900000, '1h': 3600000, '4h': 14400000, '1d': 86400000 };
+  const SMC18_VN_SHIFT = 7 * 3600 * 1000;
+  const SMC18_MAX_CONFIRM_BARS = 6;
 
-  function _smc18MkPlan(side, entry, slRaw, atr, tp2Hint = null, tp1Hint = null) {
+  // Map model group/family (Section 5: Evidence family anti-double-counting)
+  const SMC18_FAMILIES = ['Liquidity', 'Structure', 'Imbalance', 'Location', 'MTF_Time'];
+
+  function _smc18CloseTime(bar, tf) {
+    if (!bar || !Number.isFinite(bar.t)) return 0;
+    return Number.isFinite(bar.closeTime) ? bar.closeTime : (bar.t + (SMC18_TF_MS[tf] || 900000));
+  }
+
+  function _smc18FmtTime(ts) {
+    if (!Number.isFinite(ts) || ts <= 0) return '—';
+    try {
+      const d = new Date(ts + SMC18_VN_SHIFT);
+      return `${String(d.getUTCDate()).padStart(2, '0')}/${String(d.getUTCMonth() + 1).padStart(2, '0')} ${String(d.getUTCHours()).padStart(2, '0')}:${String(d.getUTCMinutes()).padStart(2, '0')}`;
+    } catch (_) { return '—'; }
+  }
+
+  // Section 6: Strict Entry / SL / TP validation & metadata
+  function _smc18MkPlan(side, entry, slRaw, atr, opts = {}) {
     if (!Number.isFinite(entry) || !Number.isFinite(slRaw) || !Number.isFinite(atr) || atr <= 0) return null;
     const isLong = side === 'long';
-    const buf = 0.10 * atr;
-    const sl = isLong ? (Math.min(slRaw, entry - 0.35 * atr) - buf) : (Math.max(slRaw, entry + 0.35 * atr) + buf);
+    const buf = Number.isFinite(opts.buffer) ? opts.buffer : 0.10 * atr;
+    const minSl = 0.35 * atr;
+    const rawStop = isLong ? (Math.min(slRaw, entry - minSl) - buf) : (Math.max(slRaw, entry + minSl) + buf);
+    const sl = rawStop;
     const slDist = Math.abs(entry - sl);
-    if (slDist <= 0) return null;
+    if (!(slDist > 0)) return null;
+    if (isLong && !(sl < entry)) return null;
+    if (!isLong && !(sl > entry)) return null;
+
     let tp1 = isLong ? (entry + 1.5 * slDist) : (entry - 1.5 * slDist);
-    if (Number.isFinite(tp1Hint)) {
-      const ok1 = isLong ? (tp1Hint >= entry + 1.0 * slDist) : (tp1Hint <= entry - 1.0 * slDist);
-      if (ok1) tp1 = tp1Hint;
+    let tp1Src = 'FALLBACK 1.5R';
+    if (Number.isFinite(opts.tp1Hint)) {
+      const ok1 = isLong ? (opts.tp1Hint >= entry + 1.0 * slDist) : (opts.tp1Hint <= entry - 1.0 * slDist);
+      if (ok1) { tp1 = opts.tp1Hint; tp1Src = opts.tp1Label || 'Internal Liq'; }
     }
+
     let tp2 = isLong ? (entry + 2.5 * slDist) : (entry - 2.5 * slDist);
-    if (Number.isFinite(tp2Hint)) {
-      const ok2 = isLong ? (tp2Hint > tp1 + 0.3 * slDist) : (tp2Hint < tp1 - 0.3 * slDist);
-      if (ok2) tp2 = tp2Hint;
+    let tp2Src = 'FALLBACK 2.5R';
+    if (Number.isFinite(opts.tp2Hint)) {
+      const ok2 = isLong ? (opts.tp2Hint > tp1 + 0.3 * slDist) : (opts.tp2Hint < tp1 - 0.3 * slDist);
+      if (ok2) { tp2 = opts.tp2Hint; tp2Src = opts.tp2Label || 'External DOL'; }
     }
+
+    // Mandatory order sanity checks
+    if (isLong && !(tp1 > entry && tp2 > tp1)) return null;
+    if (!isLong && !(tp1 < entry && tp2 < tp1)) return null;
+
     const rr1 = Math.abs(tp1 - entry) / slDist;
     const rr2 = Math.abs(tp2 - entry) / slDist;
-    return { side, entry, sl, tp1, tp2, slDist, rr1, rr2 };
-  }
-
-  function _smc18FindReversal(bars, tf, targetSide) {
-    if (!Array.isArray(bars) || bars.length < 8) return null;
-    try {
-      const revs = detectReversalCandles(bars) || [];
-      const minIdx = Math.max(0, bars.length - 6);
-      const wantDir = targetSide === 'long' ? 'bull' : (targetSide === 'short' ? 'bear' : null);
-      const hits = revs.filter(r => r.idx >= minIdx && (!wantDir || r.dir === wantDir));
-      if (!hits.length) return null;
-      const best = hits[hits.length - 1];
-      const sc = scoreReversalCandle(bars, best.idx, best.dir, tf) || { pct: 0, grade: 'C', gCls: '' };
-      return {
-        tf: TF_LBL[tf] || tf.toUpperCase(),
-        idx: best.idx,
-        barsAgo: (bars.length - 1) - best.idx,
-        dir: best.dir,
-        side: best.dir === 'bull' ? 'long' : 'short',
-        name: best.name || best.tag || 'Reversal',
-        tag: best.tag || 'REV',
-        pct: sc.pct || 0,
-        grade: sc.grade || 'C',
-        price: bars[best.idx].c
-      };
-    } catch (_) {
-      return null;
-    }
-  }
-
-  function _smc18EvalModels(sym = state.sym) {
-    const nowRef = Date.now();
-    const h4 = getClosedCandles(state.candles[keyOf(sym, '4h')] || [], '4h', nowRef);
-    const h1 = getClosedCandles(state.candles[keyOf(sym, '1h')] || [], '1h', nowRef);
-    const m15 = getClosedCandles(state.candles[keyOf(sym, '15m')] || [], '15m', nowRef);
-    if (m15.length < 30 || h1.length < 20) {
-      return { ok: false, models: [], bestRev: null, topPlan: null, independentGroups: 0, matchedCount: 0, dominant: 'neutral' };
-    }
-
-    const atrArr = calcATR(m15, 14);
-    const atr = Number(atrArr[atrArr.length - 1]) || (m15[m15.length - 1].c * 0.002);
-    const last = m15[m15.length - 1];
-    const px = last.c;
-
-    // Shared closed-candle building blocks
-    const stM15 = _smcSpecStructure(m15, atrArr);
-    const stH1 = _smcSpecStructure(h1, calcATR(h1, 14));
-    const stH4 = h4.length >= 20 ? _smcSpecStructure(h4, calcATR(h4, 14)) : { state: 'NEUTRAL' };
-    const h4Bias = h4.length >= 20 ? getBias(h4) : 'flat';
-    const h1Bias = getBias(h1);
-
-    const revBullM15 = _smc18FindReversal(m15, '15m', 'long');
-    const revBearM15 = _smc18FindReversal(m15, '15m', 'short');
-    const revBullH1 = _smc18FindReversal(h1, '1h', 'long');
-    const revBearH1 = _smc18FindReversal(h1, '1h', 'short');
-    const getRev = (side) => {
-      if (side === 'long') return revBullM15 || revBullH1;
-      if (side === 'short') return revBearM15 || revBearH1;
-      return revBullM15 || revBearM15 || revBullH1 || revBearH1;
+    return {
+      side,
+      entry,
+      entryType: opts.entryType || 'limit-at-zone', // 'market-on-close' | 'limit-at-zone' | 'retest-confirmed'
+      sl,
+      slDist,
+      slBasis: opts.slBasis || 'structure-extreme',
+      buffer: buf,
+      tp1,
+      tp1Src,
+      tp2,
+      tp2Src,
+      rr1,
+      rr2
     };
+  }
 
-    // Dealing range (last 48 closed M15 bars)
-    const drWin = m15.slice(-48);
-    const drHi = Math.max(...drWin.map(b => b.h));
-    const drLo = Math.min(...drWin.map(b => b.l));
-    const drRng = Math.max(atr, drHi - drLo);
-    const drEq = (drHi + drLo) / 2;
-    const drPos = (px - drLo) / drRng; // 0 = bottom, 1 = top
+  // Phase 1: Order Block Lifecycle Tracker (Fixes P0 #1: T06 Breaker & T07 Mitigation)
+  // Does NOT rely on nonexistent o.mitigated field!
+  function _smc18BuildObLifecycle(bars, atrArr) {
+    const obs = [];
+    if (!Array.isArray(bars) || bars.length < 10) return obs;
+    const startI = Math.max(2, bars.length - 120);
+    for (let i = startI; i < bars.length - 2; i++) {
+      const b0 = bars[i];
+      const b1 = bars[i + 1];
+      const b2 = bars[i + 2];
+      const atr = Number(atrArr[i]) || Math.max(1e-6, b0.h - b0.l);
+      const dispMoveBull = (b1.c - b1.o) >= 0.85 * atr && b2.c > b0.h;
+      const dispMoveBear = (b1.o - b1.c) >= 0.85 * atr && b2.c < b0.l;
+      let ob = null;
+      if (b0.c < b0.o && dispMoveBull) {
+        ob = {
+          id: `OB_BULL_${b0.t}`,
+          type: 'bull',
+          createdIdx: i + 2,
+          createdAt: b2.t,
+          top: Math.max(b0.o, b0.c),
+          bot: b0.l,
+          mid: (Math.max(b0.o, b0.c) + b0.l) / 2,
+          state: 'active',
+          touchCount: 0,
+          touchIdx: -1,
+          penetrationPct: 0,
+          brokenIdx: -1,
+          brokenAt: 0,
+          retestIdx: -1,
+          retestAt: 0
+        };
+      } else if (b0.c > b0.o && dispMoveBear) {
+        ob = {
+          id: `OB_BEAR_${b0.t}`,
+          type: 'bear',
+          createdIdx: i + 2,
+          createdAt: b2.t,
+          top: b0.h,
+          bot: Math.min(b0.o, b0.c),
+          mid: (b0.h + Math.min(b0.o, b0.c)) / 2,
+          state: 'active',
+          touchCount: 0,
+          touchIdx: -1,
+          penetrationPct: 0,
+          brokenIdx: -1,
+          brokenAt: 0,
+          retestIdx: -1,
+          retestAt: 0
+        };
+      }
+      if (!ob || !(ob.top > ob.bot)) continue;
 
-    // Previous day H/L (UTC+7)
-    const vnShift = 7 * 3600 * 1000;
-    const todayKey = new Date(last.t + vnShift).toISOString().slice(0, 10);
-    let pdh = null, pdl = null;
-    for (let i = m15.length - 1; i >= 0; i--) {
-      const dk = new Date(m15[i].t + vnShift).toISOString().slice(0, 10);
-      if (dk < todayKey) {
-        if (pdh === null) { pdh = m15[i].h; pdl = m15[i].l; }
-        else {
-          pdh = Math.max(pdh, m15[i].h);
-          pdl = Math.min(pdl, m15[i].l);
+      const zoneH = ob.top - ob.bot;
+      for (let k = ob.createdIdx + 1; k < bars.length; k++) {
+        const bk = bars[k];
+        if (ob.brokenIdx === -1) {
+          // Check invalidation / break (becomes breaker candidate)
+          if (ob.type === 'bull' && bk.c < ob.bot) {
+            ob.brokenIdx = k;
+            ob.brokenAt = bk.t;
+            ob.state = 'breaker_candidate';
+            continue;
+          }
+          if (ob.type === 'bear' && bk.c > ob.top) {
+            ob.brokenIdx = k;
+            ob.brokenAt = bk.t;
+            ob.state = 'breaker_candidate';
+            continue;
+          }
+          // Check mitigation touch AFTER OB creation
+          const touches = (bk.l <= ob.top && bk.h >= ob.bot);
+          if (touches) {
+            ob.touchCount += 1;
+            if (ob.touchIdx === -1) ob.touchIdx = k;
+            const pen = ob.type === 'bull'
+              ? Math.min(1, Math.max(0, (ob.top - bk.l) / zoneH))
+              : Math.min(1, Math.max(0, (bk.h - ob.bot) / zoneH));
+            ob.penetrationPct = Math.max(ob.penetrationPct, pen * 100);
+            ob.state = ob.penetrationPct >= 85 ? 'mitigated_full' : 'mitigated_partial';
+          }
+        } else {
+          // After OB broken: check retest of flipped Breaker zone
+          const retest = (bk.l <= ob.top && bk.h >= ob.bot);
+          if (retest) {
+            ob.retestIdx = k;
+            ob.retestAt = bk.t;
+            const rejected = ob.type === 'bull' ? (bk.c < ob.mid) : (bk.c > ob.mid);
+            ob.state = rejected ? 'breaker_confirmed' : 'breaker_retested';
+          }
+          // Breaker invalidated if close pushes back past original extreme
+          if (ob.type === 'bull' && bk.c > ob.top + 0.1 * atr) {
+            ob.state = 'invalidated';
+            break;
+          }
+          if (ob.type === 'bear' && bk.c < ob.bot - 0.1 * atr) {
+            ob.state = 'invalidated';
+            break;
+          }
         }
-        if (new Date(m15[i].t + vnShift).getUTCHours() === 0 && m15[i].t < last.t - 24 * 3600 * 1000) break;
+      }
+      obs.push(ob);
+    }
+    return obs;
+  }
+
+  // Phase 1: FVG & IFVG Lifecycle Tracker (Fixes P1 #3 T08 & P1 #4 T09)
+  function _smc18BuildFvgLifecycle(bars, atrArr) {
+    const fvgs = [];
+    if (!Array.isArray(bars) || bars.length < 5) return fvgs;
+    const startI = Math.max(2, bars.length - 80);
+    for (let i = startI; i < bars.length; i++) {
+      const b0 = bars[i - 2];
+      const b1 = bars[i - 1];
+      const b2 = bars[i];
+      const atr = Number(atrArr[i]) || Math.max(1e-6, b1.h - b1.l);
+      let f = null;
+      if (b2.l > b0.h && (b2.l - b0.h) >= 0.08 * atr) {
+        const b1Body = Math.abs(b1.c - b1.o);
+        const b1Rng = Math.max(1e-9, b1.h - b1.l);
+        const isDisp = (b1.c > b1.o) && (b1Body >= 0.85 * atr) && (b1Body / b1Rng >= 0.55);
+        f = {
+          id: `FVG_BULL_${b2.t}`,
+          side: 'long',
+          createdIdx: i,
+          t: b2.t,
+          lo: b0.h,
+          hi: b2.l,
+          mid: (b0.h + b2.l) / 2,
+          width: b2.l - b0.h,
+          impulseId: isDisp ? `IMP_${b1.t}` : null,
+          dispIdx: isDisp ? (i - 1) : -1,
+          dispClose: isDisp ? b1.c : NaN,
+          state: 'active',
+          invertedAtIdx: -1,
+          invertedAt: 0,
+          retestIdx: -1,
+          retestAt: 0
+        };
+      } else if (b2.h < b0.l && (b0.l - b2.h) >= 0.08 * atr) {
+        const b1Body = Math.abs(b1.c - b1.o);
+        const b1Rng = Math.max(1e-9, b1.h - b1.l);
+        const isDisp = (b1.c < b1.o) && (b1Body >= 0.85 * atr) && (b1Body / b1Rng >= 0.55);
+        f = {
+          id: `FVG_BEAR_${b2.t}`,
+          side: 'short',
+          createdIdx: i,
+          t: b2.t,
+          lo: b2.h,
+          hi: b0.l,
+          mid: (b2.h + b0.l) / 2,
+          width: b0.l - b2.h,
+          impulseId: isDisp ? `IMP_${b1.t}` : null,
+          dispIdx: isDisp ? (i - 1) : -1,
+          dispClose: isDisp ? b1.c : NaN,
+          state: 'active',
+          invertedAtIdx: -1,
+          invertedAt: 0,
+          retestIdx: -1,
+          retestAt: 0
+        };
+      }
+      if (!f) continue;
+
+      for (let k = f.createdIdx + 1; k < bars.length; k++) {
+        const bk = bars[k];
+        if (f.invertedAtIdx === -1) {
+          if (f.side === 'long' && bk.c < f.lo) {
+            f.invertedAtIdx = k;
+            f.invertedAt = bk.t;
+            f.state = 'inverted_candidate';
+          } else if (f.side === 'short' && bk.c > f.hi) {
+            f.invertedAtIdx = k;
+            f.invertedAt = bk.t;
+            f.state = 'inverted_candidate';
+          }
+        } else {
+          // Wait for retest of flipped IFVG zone
+          const touches = (bk.l <= f.hi && bk.h >= f.lo);
+          if (touches) {
+            f.retestIdx = k;
+            f.retestAt = bk.t;
+            const invSide = f.side === 'long' ? 'short' : 'long';
+            const rej = invSide === 'long' ? (bk.c >= f.mid) : (bk.c <= f.mid);
+            f.state = rej ? 'ifvg_retested' : 'inverted_candidate';
+          }
+        }
+      }
+      fvgs.push(f);
+    }
+    return fvgs;
+  }
+
+  // Confirmed impulse leg A -> B from pivot structure (Fixes P1 #5 T10: OTE anchor)
+  function _smc18FindConfirmedImpulse(stM15) {
+    const highs = stM15.allHighs || [];
+    const lows = stM15.allLows || [];
+    if (!highs.length || !lows.length) return null;
+    const lastH = highs[highs.length - 1];
+    const lastL = lows[lows.length - 1];
+    if (lastH.idx > lastL.idx) {
+      return { side: 'long', A: lastL, B: lastH, leg: lastH.price - lastL.price, sourceTF: 'M15', id: `LEG_L_${lastL.t}_${lastH.t}` };
+    }
+    return { side: 'short', A: lastH, B: lastL, leg: lastH.price - lastL.price, sourceTF: 'M15', id: `LEG_S_${lastH.t}_${lastL.t}` };
+  }
+
+  // Section 4: Strict Temporal + Spatial + Directional reversal confirmation (T01, T02, T03, T04, T05)
+  function _smc18CheckConfirmCandle(m15, h1, revListM15, revListH1, side, createdIdx, zoneLo, zoneHi, invalidationPrice, atr, decisionCloseTime) {
+    if (!side || !Number.isFinite(createdIdx) || createdIdx < 0) {
+      return { state: 'IDLE', rev: null, reason: 'NO_SIDE' };
+    }
+    const wantDir = side === 'long' ? 'bull' : 'bear';
+    const lastIdx = m15.length - 1;
+    const maxSearchIdx = Math.min(lastIdx, createdIdx + SMC18_MAX_CONFIRM_BARS);
+
+    // T05: Invalidation check strictly BEFORE trigger bar
+    let invIdx = -1;
+    if (Number.isFinite(invalidationPrice)) {
+      for (let k = createdIdx + 1; k <= maxSearchIdx; k++) {
+        const bk = m15[k];
+        if ((side === 'long' && bk.c < invalidationPrice) || (side === 'short' && bk.c > invalidationPrice)) {
+          invIdx = k;
+          break;
+        }
       }
     }
 
-    // Asian session H/L (07:00-14:00 UTC+7)
+    const tol = 0.50 * atr;
+    const loBound = Number.isFinite(zoneLo) ? (zoneLo - tol) : -Infinity;
+    const hiBound = Number.isFinite(zoneHi) ? (zoneHi + tol) : Infinity;
+
+    // T01: MUST be strictly AFTER setup event (r.idx > createdIdx)
+    // T02: MUST touch/close within setup zone + ATR tolerance
+    // T03: MUST match direction (LONG=bull, SHORT=bear)
+    const m15Match = (revListM15 || []).find(r => {
+      if (r.idx <= createdIdx || r.idx > maxSearchIdx) return false;
+      if (invIdx !== -1 && r.idx >= invIdx) return false;
+      if (r.dir !== wantDir) return false;
+      const b = m15[r.idx];
+      if (!b) return false;
+      return (b.l <= hiBound && b.h >= loBound);
+    });
+
+    if (m15Match) {
+      const sc = scoreReversalCandle(m15, m15Match.idx, m15Match.dir, '15m') || { pct: 0, grade: 'C' };
+      return {
+        state: 'CONFIRMED',
+        rev: {
+          tf: 'M15',
+          idx: m15Match.idx,
+          t: m15[m15Match.idx].t,
+          closeTime: _smc18CloseTime(m15[m15Match.idx], '15m'),
+          dir: m15Match.dir,
+          side,
+          name: m15Match.name || m15Match.tag || 'Reversal',
+          pct: sc.pct || 0,
+          grade: sc.grade || 'C'
+        },
+        reason: 'CONFIRMED_M15'
+      };
+    }
+
+    if (invIdx !== -1) {
+      return { state: 'INVALIDATED', rev: null, reason: 'INVALIDATED_BEFORE_TRIGGER' };
+    }
+
+    // T12: Optional H1 confirmation ONLY when H1 candle closed AFTER setup & <= decisionCloseTime
+    const setupCloseT = _smc18CloseTime(m15[createdIdx], '15m');
+    const h1Match = (revListH1 || []).find(r => {
+      const hb = h1[r.idx];
+      if (!hb) return false;
+      const hClose = _smc18CloseTime(hb, '1h');
+      if (hClose <= setupCloseT || hClose > decisionCloseTime) return false;
+      if (r.dir !== wantDir) return false;
+      return (hb.l <= hiBound && hb.h >= loBound);
+    });
+    if (h1Match) {
+      const sc = scoreReversalCandle(h1, h1Match.idx, h1Match.dir, '1h') || { pct: 0, grade: 'C' };
+      return {
+        state: 'CONFIRMED',
+        rev: {
+          tf: 'H1',
+          idx: h1Match.idx,
+          t: h1[h1Match.idx].t,
+          closeTime: _smc18CloseTime(h1[h1Match.idx], '1h'),
+          dir: h1Match.dir,
+          side,
+          name: h1Match.name || h1Match.tag || 'Reversal',
+          pct: sc.pct || 0,
+          grade: sc.grade || 'C'
+        },
+        reason: 'CONFIRMED_H1'
+      };
+    }
+
+    // T04: Expiry check
+    if (lastIdx - createdIdx > SMC18_MAX_CONFIRM_BARS) {
+      return { state: 'EXPIRED', rev: null, reason: 'EXPIRED_NO_TRIGGER' };
+    }
+    return { state: 'WAIT_CONFIRM', rev: null, reason: 'WAIT_REVERSAL_CLOSE' };
+  }
+
+  // Core shared evaluator used by BOTH live display AND walk-forward backtest (T15 parity!)
+  function _smc18EvalModelsAt(sym, m15, h1Closed, h4Closed) {
+    if (!Array.isArray(m15) || m15.length < 52 || !Array.isArray(h1Closed) || h1Closed.length < 20) {
+      return {
+        ok: false, status: 'DATA_INSUFFICIENT',
+        models: [], matchedCount: 0, confirmedCount: 0,
+        independentFamilies: [], conflict: false,
+        dominant: 'neutral', isConfirmed: false, bestRev: null, topModel: null, topPlan: null
+      };
+    }
+
+    const atrArr = calcATR(m15, 14);
+    const atr = Number(atrArr[atrArr.length - 1]);
+    if (!Number.isFinite(atr) || atr <= 0) {
+      return {
+        ok: false, status: 'DATA_INSUFFICIENT',
+        models: [], matchedCount: 0, confirmedCount: 0,
+        independentFamilies: [], conflict: false,
+        dominant: 'neutral', isConfirmed: false, bestRev: null, topModel: null, topPlan: null
+      };
+    }
+
+    const lastIdx = m15.length - 1;
+    const last = m15[lastIdx];
+    const px = last.c;
+    const decisionCloseTime = _smc18CloseTime(last, '15m');
+
+    // Enforce T12: HTF bars strictly closed <= decisionCloseTime
+    const h1 = h1Closed.filter(b => _smc18CloseTime(b, '1h') <= decisionCloseTime);
+    const h4 = (h4Closed || []).filter(b => _smc18CloseTime(b, '4h') <= decisionCloseTime);
+    if (h1.length < 20) {
+      return {
+        ok: false, status: 'DATA_INSUFFICIENT',
+        models: [], matchedCount: 0, confirmedCount: 0,
+        independentFamilies: [], conflict: false,
+        dominant: 'neutral', isConfirmed: false, bestRev: null, topModel: null, topPlan: null
+      };
+    }
+
+    // Core primitives
+    const stM15 = _smcSpecStructure(m15, atrArr);
+    const stH1 = _smcSpecStructure(h1, calcATR(h1, 14));
+    const h4Bias = h4.length >= 20 ? getBias(h4) : 'flat';
+    const h1Bias = getBias(h1);
+    const obLife = _smc18BuildObLifecycle(m15, atrArr);
+    const fvgLife = _smc18BuildFvgLifecycle(m15, atrArr);
+    const revListM15 = detectReversalCandles(m15) || [];
+    const revListH1 = detectReversalCandles(h1) || [];
+    const impLeg = _smc18FindConfirmedImpulse(stM15);
+
+    const priorHi = stM15.activeHighs.length ? stM15.activeHighs[stM15.activeHighs.length - 1].price : Math.max(...m15.slice(-48).map(b => b.h));
+    const priorLo = stM15.activeLows.length ? stM15.activeLows[stM15.activeLows.length - 1].price : Math.min(...m15.slice(-48).map(b => b.l));
+    const extHi = impLeg ? Math.max(impLeg.A.price, impLeg.B.price) : priorHi;
+    const extLo = impLeg ? Math.min(impLeg.A.price, impLeg.B.price) : priorLo;
+    const extEq = (extHi + extLo) / 2;
+    const extPos = (px - extLo) / Math.max(atr, extHi - extLo);
+
+    // Previous calendar day H/L (UTC+7, strictly excludes today)
+    const todayKey = new Date(last.t + SMC18_VN_SHIFT).toISOString().slice(0, 10);
+    let pdh = null, pdl = null;
+    for (let i = lastIdx; i >= 0; i--) {
+      const dk = new Date(m15[i].t + SMC18_VN_SHIFT).toISOString().slice(0, 10);
+      if (dk < todayKey) {
+        pdh = pdh === null ? m15[i].h : Math.max(pdh, m15[i].h);
+        pdl = pdl === null ? m15[i].l : Math.min(pdl, m15[i].l);
+      } else if (pdh !== null && dk > todayKey) {
+        break;
+      }
+    }
+
+    // Completed Asian session (07:00-14:00 UTC+7)
+    const hrNowVn = new Date(last.t + SMC18_VN_SHIFT).getUTCHours();
+    const asiaDone = hrNowVn >= 14;
     let asiaHi = null, asiaLo = null;
     for (const b of m15.slice(-96)) {
-      const d = new Date(b.t + vnShift);
+      const d = new Date(b.t + SMC18_VN_SHIFT);
       const dk = d.toISOString().slice(0, 10);
       const hr = d.getUTCHours();
       if (dk === todayKey && hr >= 7 && hr < 14) {
@@ -8319,310 +8660,557 @@
       }
     }
 
-    // Recent swing pivots & liquidity
-    const recM15 = m15.slice(-18);
-    const recHi = Math.max(...recM15.map(b => b.h));
-    const recLo = Math.min(...recM15.map(b => b.l));
-    const lastStruct = stM15.lastEvent;
-    const priorHi = stM15.activeHighs.length ? stM15.activeHighs[stM15.activeHighs.length - 1].price : drHi;
-    const priorLo = stM15.activeLows.length ? stM15.activeLows[stM15.activeLows.length - 1].price : drLo;
-
-    // FVG / IFVG / Displacement / OB scan (last 14 closed M15 bars)
-    let latestDisp = null, latestFvg = null, latestIfvg = null;
-    for (let i = Math.max(2, m15.length - 14); i < m15.length; i++) {
-      const b = m15[i];
-      const rng = Math.max(1e-9, b.h - b.l);
-      const body = Math.abs(b.c - b.o);
-      const aPrev = atrArr[i - 1] || atr;
-      if (body >= 0.9 * aPrev && (body / rng) >= 0.58) {
-        latestDisp = { idx: i, side: b.c > b.o ? 'long' : 'short', b };
-      }
-      const b0 = m15[i - 2];
-      if (b.l > b0.h && (b.l - b0.h) >= 0.08 * aPrev) {
-        const inv = m15.slice(i + 1).some(x => x.c < b0.h);
-        if (inv) latestIfvg = { side: 'short', lo: b0.h, hi: b.l, mid: (b0.h + b.l) / 2 };
-        else latestFvg = { side: 'long', lo: b0.h, hi: b.l, mid: (b0.h + b.l) / 2 };
-      }
-      if (b.h < b0.l && (b0.l - b.h) >= 0.08 * aPrev) {
-        const inv = m15.slice(i + 1).some(x => x.c > b0.l);
-        if (inv) latestIfvg = { side: 'long', lo: b.h, hi: b0.l, mid: (b.h + b0.l) / 2 };
-        else latestFvg = { side: 'short', lo: b.h, hi: b0.l, mid: (b.h + b0.l) / 2 };
-      }
-    }
-
-    // OB / Breaker / Mitigation / Rejection from detectOBs if present
-    let obs = [];
-    try { obs = detectOBs(m15, 1.0, 5) || []; } catch (_) { obs = []; }
-    const activeOb = obs.slice().reverse().find(o => !o.mitigated && px >= o.bot - 0.8 * atr && px <= o.top + 0.8 * atr) || null;
-    const brokenOb = obs.slice().reverse().find(o => o.mitigated && px >= o.bot - 1.0 * atr && px <= o.top + 1.0 * atr) || null;
-
-    // Rejection wick check (last 4 closed M15 bars)
-    let rejBlock = null;
-    for (let i = m15.length - 1; i >= m15.length - 4; i--) {
-      const b = m15[i];
-      const rng = Math.max(1e-9, b.h - b.l);
-      const upperW = b.h - Math.max(b.o, b.c);
-      const lowerW = Math.min(b.o, b.c) - b.l;
-      if (lowerW / rng >= 0.55 && rng >= 0.5 * atr) { rejBlock = { side: 'long', lo: b.l, hi: Math.min(b.o, b.c) }; break; }
-      if (upperW / rng >= 0.55 && rng >= 0.5 * atr) { rejBlock = { side: 'short', lo: Math.max(b.o, b.c), hi: b.h }; break; }
-    }
-
-    // Session hour UTC+7
-    const hrVn = new Date(last.t + vnShift).getUTCHours();
-    const inKillzone = (hrVn >= 14 && hrVn <= 17) || (hrVn >= 19 && hrVn <= 23);
-    const inSilverBullet = (hrVn >= 15 && hrVn < 16) || (hrVn >= 21 && hrVn < 22) || (hrVn >= 2 && hrVn < 3);
-
-    const models = [];
-    const add = (num, grp, name, side, note, plan, srcTag) => {
-      const rev = side ? getRev(side) : null;
-      const confirmed = !!(side && rev);
-      models.push({ num, grp, name, active: !!side, side: side || 'neutral', note, plan: plan || null, rev, confirmed, srcTag });
+    // Silver Bullet window check on exact candle timestamp (UTC+7: 15-16, 21-22, 02-03)
+    const _isSbTime = (ts) => {
+      const h = new Date(ts + SMC18_VN_SHIFT).getUTCHours();
+      return (h >= 15 && h < 16) || (h >= 21 && h < 22) || (h >= 2 && h < 3);
     };
 
+    const models = [];
+    const pushModel = (num, grp, family, name, cfg) => {
+      const { side, createdIdx, zoneLo, zoneHi, invPrice, eventIds, note, plan, baseState, extraReasons, extraScore } = cfg;
+      let st = baseState || 'IDLE';
+      let rev = null;
+      let reasons = Array.isArray(extraReasons) ? extraReasons.slice() : [];
+      if (side && Number.isFinite(createdIdx) && createdIdx >= 0 && st !== 'CANDIDATE') {
+        const chk = _smc18CheckConfirmCandle(m15, h1, revListM15, revListH1, side, createdIdx, zoneLo, zoneHi, invPrice, atr, decisionCloseTime);
+        st = chk.state;
+        rev = chk.rev;
+        reasons.push(chk.reason);
+      }
+      const isActive = st === 'CANDIDATE' || st === 'WAIT_CONFIRM' || st === 'CONFIRMED';
+      const isConf = st === 'CONFIRMED';
+      const scoreObj = {
+        struct: (grp === 'C' || (eventIds || []).some(e => e.startsWith('MSS') || e.startsWith('BOS'))) ? 18 : 0,
+        liq: family === 'Liquidity' ? 18 : 0,
+        imb: family === 'Imbalance' ? 16 : 0,
+        loc: (extPos <= 0.45 && side === 'long') || (extPos >= 0.55 && side === 'short') ? 12 : 0,
+        htf: (h1Bias === 'up' && side === 'long') || (h1Bias === 'dn' && side === 'short') ? 14 : 0,
+        rev: rev ? Math.min(18, Math.round((rev.pct || 60) * 0.18)) : 0,
+        rr: plan && plan.rr2 >= 2.0 ? 8 : (plan ? 4 : 0),
+        fresh: Number.isFinite(createdIdx) && (lastIdx - createdIdx) <= 3 ? 6 : 2,
+        bonus: extraScore || 0
+      };
+      const totalScore = isActive ? Math.min(100, Object.values(scoreObj).reduce((a, b) => a + b, 0)) : 0;
+      models.push({
+        modelId: `SMC18_${num}`,
+        num,
+        group: grp,
+        grp,
+        family,
+        name,
+        side: side || 'neutral',
+        state: st,
+        active: isActive,
+        confirmed: isConf,
+        eventIds: eventIds || [],
+        createdAt: Number.isFinite(createdIdx) && m15[createdIdx] ? m15[createdIdx].t : 0,
+        createdIdx: Number.isFinite(createdIdx) ? createdIdx : -1,
+        confirmedAt: rev ? rev.t : 0,
+        confirmIdx: rev ? rev.idx : -1,
+        zoneLow: Number.isFinite(zoneLo) ? zoneLo : NaN,
+        zoneHigh: Number.isFinite(zoneHi) ? zoneHi : NaN,
+        invalidationPrice: Number.isFinite(invPrice) ? invPrice : NaN,
+        entry: plan ? plan.entry : NaN,
+        sl: plan ? plan.sl : NaN,
+        tp1: plan ? plan.tp1 : NaN,
+        tp2: plan ? plan.tp2 : NaN,
+        plan: plan || null,
+        rev,
+        note: note || '',
+        reasonCodes: reasons,
+        expiresAtIdx: Number.isFinite(createdIdx) ? (createdIdx + SMC18_MAX_CONFIRM_BARS) : -1,
+        score: totalScore,
+        scoreBreakdown: scoreObj
+      });
+    };
+
+    // Helper: latest valid MSS/BOS event
+    const lastEv = stM15.lastEvent;
+    const recentEvs = stM15.events || [];
+
     // ===== NHÓM A — LIQUIDITY REVERSAL (1–5) =====
-    // 1. Liquidity Sweep + MSS
-    let m1Side = null, m1Note = 'Chưa có quét + MSS', m1Plan = null;
-    const recentSweepHi = m15.slice(-6).some(b => b.h > priorHi && b.c < priorHi);
-    const recentSweepLo = m15.slice(-6).some(b => b.l < priorLo && b.c > priorLo);
-    if (recentSweepLo && lastStruct && lastStruct.dir === 'BULL' && lastStruct.idx >= m15.length - 8) {
-      m1Side = 'long'; m1Note = `Quét đáy ${fmtP(priorLo, sym)} + ${lastStruct.tag}`;
-      m1Plan = _smc18MkPlan('long', px, recLo, atr, priorHi);
-    } else if (recentSweepHi && lastStruct && lastStruct.dir === 'BEAR' && lastStruct.idx >= m15.length - 8) {
-      m1Side = 'short'; m1Note = `Quét đỉnh ${fmtP(priorHi, sym)} + ${lastStruct.tag}`;
-      m1Plan = _smc18MkPlan('short', px, recHi, atr, priorLo);
-    }
-    add(1, 'A', 'Liquidity Sweep + MSS', m1Side, m1Note, m1Plan, 'sweep');
-
-    // 2. Turtle Soup (false breakout last 20-bar extreme)
-    const win20 = m15.slice(-24, -4);
-    const hi20 = win20.length ? Math.max(...win20.map(b => b.h)) : recHi;
-    const lo20 = win20.length ? Math.min(...win20.map(b => b.l)) : recLo;
-    let m2Side = null, m2Note = 'Chưa có false breakout', m2Plan = null;
-    if (m15.slice(-4).some(b => b.l < lo20) && px > lo20) {
-      m2Side = 'long'; m2Note = `Phá giả đáy 20 nến (${fmtP(lo20, sym)})`;
-      m2Plan = _smc18MkPlan('long', px, recLo, atr, hi20);
-    } else if (m15.slice(-4).some(b => b.h > hi20) && px < hi20) {
-      m2Side = 'short'; m2Note = `Phá giả đỉnh 20 nến (${fmtP(hi20, sym)})`;
-      m2Plan = _smc18MkPlan('short', px, recHi, atr, lo20);
-    }
-    add(2, 'A', 'Turtle Soup', m2Side, m2Note, m2Plan, 'sweep');
-
-    // 3. AMD (Accumulation / Manipulation / Distribution)
-    const acc = m15.slice(-24, -8);
-    const accHi = acc.length ? Math.max(...acc.map(b => b.h)) : drHi;
-    const accLo = acc.length ? Math.min(...acc.map(b => b.l)) : drLo;
-    const tightAcc = (accHi - accLo) <= 3.5 * atr;
-    let m3Side = null, m3Note = 'Chưa rõ pha AMD', m3Plan = null;
-    if (tightAcc && m15.slice(-8).some(b => b.l < accLo) && px > accLo) {
-      m3Side = 'long'; m3Note = `Tích lũy → thao túng dưới ${fmtP(accLo, sym)}`;
-      m3Plan = _smc18MkPlan('long', px, recLo, atr, accHi + (accHi - accLo));
-    } else if (tightAcc && m15.slice(-8).some(b => b.h > accHi) && px < accHi) {
-      m3Side = 'short'; m3Note = `Tích lũy → thao túng trên ${fmtP(accHi, sym)}`;
-      m3Plan = _smc18MkPlan('short', px, recHi, atr, accLo - (accHi - accLo));
-    }
-    add(3, 'A', 'AMD (Accumulation/Manipulation)', m3Side, m3Note, m3Plan, 'amd');
-
-    // 4. Inducement + Liquidity
-    let m4Side = null, m4Note = 'Chưa có IDM rõ', m4Plan = null;
-    if (stM15.state === 'BULL' && px <= drEq && recentSweepLo) {
-      m4Side = 'long'; m4Note = 'Đã quét IDM vùng Discount';
-      m4Plan = _smc18MkPlan('long', px, recLo, atr, drHi);
-    } else if (stM15.state === 'BEAR' && px >= drEq && recentSweepHi) {
-      m4Side = 'short'; m4Note = 'Đã quét IDM vùng Premium';
-      m4Plan = _smc18MkPlan('short', px, recHi, atr, drLo);
-    }
-    add(4, 'A', 'Inducement + Liquidity', m4Side, m4Note, m4Plan, 'sweep');
-
-    // 5. PDH / PDL Reversal
-    let m5Side = null, m5Note = (pdh && pdl) ? `PDH ${fmtP(pdh, sym)} / PDL ${fmtP(pdl, sym)}` : 'Thiếu PDH/PDL', m5Plan = null;
-    if (pdl && m15.slice(-6).some(b => b.l < pdl) && px > pdl) {
-      m5Side = 'long'; m5Note = `Quét PDL ${fmtP(pdl, sym)} rồi hồi lên`;
-      m5Plan = _smc18MkPlan('long', px, recLo, atr, pdh);
-    } else if (pdh && m15.slice(-6).some(b => b.h > pdh) && px < pdh) {
-      m5Side = 'short'; m5Note = `Quét PDH ${fmtP(pdh, sym)} rồi từ chối`;
-      m5Plan = _smc18MkPlan('short', px, recHi, atr, pdl);
-    }
-    add(5, 'A', 'PDH / PDL Reversal', m5Side, m5Note, m5Plan, 'pdhl');
-
-    // ===== NHÓM B — ORDER BLOCK & FVG (6–10) =====
-    // 6. Breaker Block
-    let m6Side = null, m6Note = 'Chưa có OB bị phá retest', m6Plan = null;
-    if (brokenOb) {
-      m6Side = brokenOb.type === 'bull' ? 'short' : 'long'; // flipped role!
-      const mid = (brokenOb.top + brokenOb.bot) / 2;
-      m6Note = `OB cũ bị phá → vai trò ${m6Side === 'long' ? 'hỗ trợ' : 'kháng cự'}`;
-      m6Plan = _smc18MkPlan(m6Side, mid, m6Side === 'long' ? brokenOb.bot : brokenOb.top, atr, m6Side === 'long' ? drHi : drLo);
-    }
-    add(6, 'B', 'Breaker Block', m6Side, m6Note, m6Plan, 'ob');
-
-    // 7. Mitigation Block
-    let m7Side = null, m7Note = 'Chưa có OB chưa lấp gần giá', m7Plan = null;
-    if (activeOb) {
-      m7Side = activeOb.type === 'bull' ? 'long' : 'short';
-      const mid = (activeOb.top + activeOb.bot) / 2;
-      m7Note = `OB ${m7Side === 'long' ? 'Tăng' : 'Giảm'} [${fmtP(activeOb.bot, sym)}–${fmtP(activeOb.top, sym)}]`;
-      m7Plan = _smc18MkPlan(m7Side, mid, m7Side === 'long' ? activeOb.bot : activeOb.top, atr, m7Side === 'long' ? drHi : drLo);
-    }
-    add(7, 'B', 'Mitigation Block', m7Side, m7Note, m7Plan, 'ob');
-
-    // 8. IFVG — Inverse FVG
-    let m8Side = null, m8Note = 'Chưa có FVG bị đảo chiều', m8Plan = null;
-    if (latestIfvg) {
-      m8Side = latestIfvg.side;
-      m8Note = `IFVG ${m8Side === 'long' ? 'Tăng' : 'Giảm'} [${fmtP(latestIfvg.lo, sym)}–${fmtP(latestIfvg.hi, sym)}]`;
-      m8Plan = _smc18MkPlan(m8Side, latestIfvg.mid, m8Side === 'long' ? latestIfvg.lo : latestIfvg.hi, atr, m8Side === 'long' ? drHi : drLo);
-    }
-    add(8, 'B', 'IFVG — Inverse FVG', m8Side, m8Note, m8Plan, 'fvg');
-
-    // 9. Displacement + FVG
-    let m9Side = null, m9Note = 'Chưa có Displacement + FVG', m9Plan = null;
-    if (latestDisp && latestFvg && latestDisp.side === latestFvg.side) {
-      m9Side = latestFvg.side;
-      m9Note = `Mid FVG ${fmtP(latestFvg.mid, sym)}`;
-      m9Plan = _smc18MkPlan(m9Side, latestFvg.mid, m9Side === 'long' ? Math.min(latestFvg.lo, latestDisp.b.l) : Math.max(latestFvg.hi, latestDisp.b.h), atr, m9Side === 'long' ? drHi : drLo);
-    }
-    add(9, 'B', 'Displacement + FVG', m9Side, m9Note, m9Plan, 'disp_fvg');
-
-    // 10. Rejection Block
-    let m10Side = null, m10Note = 'Chưa có râu từ chối mạnh', m10Plan = null;
-    if (rejBlock) {
-      m10Side = rejBlock.side;
-      const mid = (rejBlock.lo + rejBlock.hi) / 2;
-      m10Note = `Vùng từ chối [${fmtP(rejBlock.lo, sym)}–${fmtP(rejBlock.hi, sym)}]`;
-      m10Plan = _smc18MkPlan(m10Side, mid, m10Side === 'long' ? rejBlock.lo : rejBlock.hi, atr, m10Side === 'long' ? drHi : drLo);
-    }
-    add(10, 'B', 'Rejection Block', m10Side, m10Note, m10Plan, 'rej');
-
-    // ===== NHÓM C — MARKET STRUCTURE & FIBONACCI (11–14) =====
-    // 11. CHoCH → BOS
-    let m11Side = null, m11Note = 'Chưa rõ chuỗi CHoCH→BOS', m11Plan = null;
-    const lastEvs = stM15.events.slice(-3);
-    if (lastEvs.length >= 2) {
-      const ePrev = lastEvs[lastEvs.length - 2];
-      const eCur = lastEvs[lastEvs.length - 1];
-      if (ePrev.tag === 'MSS' && eCur.tag === 'BOS' && ePrev.dir === eCur.dir) {
-        m11Side = eCur.dir === 'BULL' ? 'long' : 'short';
-        m11Note = `CHoCH → BOS ${eCur.dir} xác nhận`;
-        m11Plan = _smc18MkPlan(m11Side, px, m11Side === 'long' ? recLo : recHi, atr, m11Side === 'long' ? drHi : drLo);
+    // 1. Liquidity Sweep + MSS (STRICT ORDER: mss.idx > sweep.idx)
+    let m1 = { baseState: 'IDLE', note: 'Chưa có chuỗi Sweep → MSS', eventIds: [] };
+    for (let s = lastIdx - 1; s >= Math.max(20, lastIdx - 10); s--) {
+      const bs = m15[s];
+      const swLo = bs.l < priorLo && bs.c > priorLo;
+      const swHi = bs.h > priorHi && bs.c < priorHi;
+      if (swLo) {
+        const mss = recentEvs.find(e => e.dir === 'BULL' && e.idx > s && e.idx <= s + 6);
+        if (mss) {
+          m1 = {
+            side: 'long', baseState: 'WAIT_CONFIRM', createdIdx: mss.idx,
+            zoneLo: bs.l, zoneHi: Math.max(priorLo, bs.c), invPrice: bs.l,
+            eventIds: [`SWP_LO_${bs.t}`, `MSS_UP_${mss.t}`],
+            note: `Quét đáy ${fmtP(priorLo, sym)} → ${mss.tag} sau ${mss.idx - s} nến`,
+            plan: _smc18MkPlan('long', mss.close, bs.l, atr, { tp2Hint: priorHi, entryType: 'market-on-close', slBasis: 'sweep-low' })
+          };
+          break;
+        }
+      }
+      if (swHi) {
+        const mss = recentEvs.find(e => e.dir === 'BEAR' && e.idx > s && e.idx <= s + 6);
+        if (mss) {
+          m1 = {
+            side: 'short', baseState: 'WAIT_CONFIRM', createdIdx: mss.idx,
+            zoneLo: Math.min(priorHi, bs.c), zoneHi: bs.h, invPrice: bs.h,
+            eventIds: [`SWP_HI_${bs.t}`, `MSS_DN_${mss.t}`],
+            note: `Quét đỉnh ${fmtP(priorHi, sym)} → ${mss.tag} sau ${mss.idx - s} nến`,
+            plan: _smc18MkPlan('short', mss.close, bs.h, atr, { tp2Hint: priorLo, entryType: 'market-on-close', slBasis: 'sweep-high' })
+          };
+          break;
+        }
       }
     }
-    add(11, 'C', 'CHoCH → BOS', m11Side, m11Note, m11Plan, 'struct');
+    pushModel(1, 'A', 'Liquidity', 'Liquidity Sweep + MSS', m1);
 
-    // 12. OTE 0.618–0.786
-    let m12Side = null, m12Note = `Vị trí range: ${(drPos * 100).toFixed(0)}%`, m12Plan = null;
-    if (drPos >= 0.214 && drPos <= 0.382) {
-      m12Side = 'long';
-      const e705 = drHi - 0.705 * drRng;
-      m12Note = `Vùng OTE BUY (${fmtP(e705, sym)})`;
-      m12Plan = _smc18MkPlan('long', e705, drHi - 0.79 * drRng, atr, drHi);
-    } else if (drPos >= 0.618 && drPos <= 0.786) {
-      m12Side = 'short';
-      const e705 = drLo + 0.705 * drRng;
-      m12Note = `Vùng OTE SELL (${fmtP(e705, sym)})`;
-      m12Plan = _smc18MkPlan('short', e705, drLo + 0.79 * drRng, atr, drLo);
+    // 2. Turtle Soup (pool window strictly excludes sweep bar)
+    let m2 = { baseState: 'IDLE', note: 'Chưa có false breakout', eventIds: [] };
+    for (let s = lastIdx; s >= Math.max(25, lastIdx - 6); s--) {
+      const refWin = m15.slice(s - 20, s);
+      const rHi = Math.max(...refWin.map(b => b.h));
+      const rLo = Math.min(...refWin.map(b => b.l));
+      const bs = m15[s];
+      if (bs.l < rLo && bs.c > rLo) {
+        m2 = {
+          side: 'long', baseState: 'WAIT_CONFIRM', createdIdx: s,
+          zoneLo: bs.l, zoneHi: rLo, invPrice: bs.l,
+          eventIds: [`TS_LO_${bs.t}`],
+          note: `Turtle Soup đáy 20 nến (${fmtP(rLo, sym)})`,
+          plan: _smc18MkPlan('long', bs.c, bs.l, atr, { tp2Hint: rHi, entryType: 'retest-confirmed', slBasis: 'ts-low' })
+        };
+        break;
+      }
+      if (bs.h > rHi && bs.c < rHi) {
+        m2 = {
+          side: 'short', baseState: 'WAIT_CONFIRM', createdIdx: s,
+          zoneLo: rHi, zoneHi: bs.h, invPrice: bs.h,
+          eventIds: [`TS_HI_${bs.t}`],
+          note: `Turtle Soup đỉnh 20 nến (${fmtP(rHi, sym)})`,
+          plan: _smc18MkPlan('short', bs.c, bs.h, atr, { tp2Hint: rLo, entryType: 'retest-confirmed', slBasis: 'ts-high' })
+        };
+        break;
+      }
     }
-    add(12, 'C', 'OTE 0.618–0.786', m12Side, m12Note, m12Plan, 'fib');
+    pushModel(2, 'A', 'Liquidity', 'Turtle Soup', m2);
 
-    // 13. Premium / Discount + Equilibrium
-    let m13Side = null, m13Note = `EQ ${fmtP(drEq, sym)} (${(drPos * 100).toFixed(0)}%)`, m13Plan = null;
-    if (drPos < 0.48 && (h1Bias === 'up' || stM15.state === 'BULL')) {
-      m13Side = 'long'; m13Note = `DISCOUNT ${(drPos * 100).toFixed(0)}% (<50%)`;
-      m13Plan = _smc18MkPlan('long', px, drLo, atr, drHi, drEq);
-    } else if (drPos > 0.52 && (h1Bias === 'dn' || stM15.state === 'BEAR')) {
-      m13Side = 'short'; m13Note = `PREMIUM ${(drPos * 100).toFixed(0)}% (>50%)`;
-      m13Plan = _smc18MkPlan('short', px, drHi, atr, drLo, drEq);
+    // 3. AMD (strict A -> M -> D sequence!)
+    let m3 = { baseState: 'IDLE', note: 'Chưa đủ chuỗi A → M → D', eventIds: [] };
+    const accStart = Math.max(0, lastIdx - 28), accEnd = Math.max(10, lastIdx - 10);
+    const accSlice = m15.slice(accStart, accEnd);
+    if (accSlice.length >= 10) {
+      const aHi = Math.max(...accSlice.map(b => b.h));
+      const aLo = Math.min(...accSlice.map(b => b.l));
+      if ((aHi - aLo) <= 3.8 * atr) {
+        const manSlice = m15.slice(accEnd, lastIdx + 1);
+        const manLoIdxOff = manSlice.findIndex(b => b.l < aLo && b.c > aLo);
+        const manHiIdxOff = manSlice.findIndex(b => b.h > aHi && b.c < aHi);
+        if (manLoIdxOff !== -1) {
+          const mIdx = accEnd + manLoIdxOff;
+          const dist = recentEvs.find(e => e.dir === 'BULL' && e.idx > mIdx) || fvgLife.find(f => f.side === 'long' && f.impulseId && f.createdIdx > mIdx);
+          if (dist) {
+            const dIdx = dist.idx != null ? dist.idx : dist.createdIdx;
+            m3 = {
+              side: 'long', baseState: 'WAIT_CONFIRM', createdIdx: dIdx,
+              zoneLo: m15[mIdx].l, zoneHi: aLo, invPrice: m15[mIdx].l,
+              eventIds: [`AMD_A_${accSlice[0].t}`, `AMD_M_${m15[mIdx].t}`, `AMD_D_${m15[dIdx].t}`],
+              note: `Đủ A→M→D Tăng (quét ${fmtP(aLo, sym)})`,
+              plan: _smc18MkPlan('long', m15[dIdx].c, m15[mIdx].l, atr, { tp2Hint: aHi + (aHi - aLo), entryType: 'retest-confirmed', slBasis: 'amd-manip-low' })
+            };
+          } else {
+            m3 = { side: 'long', baseState: 'CANDIDATE', createdIdx: mIdx, zoneLo: m15[mIdx].l, zoneHi: aLo, invPrice: m15[mIdx].l, eventIds: [`AMD_M_${m15[mIdx].t}`], note: 'Có A→M, chờ pha D (Displacement/MSS)' };
+          }
+        } else if (manHiIdxOff !== -1) {
+          const mIdx = accEnd + manHiIdxOff;
+          const dist = recentEvs.find(e => e.dir === 'BEAR' && e.idx > mIdx) || fvgLife.find(f => f.side === 'short' && f.impulseId && f.createdIdx > mIdx);
+          if (dist) {
+            const dIdx = dist.idx != null ? dist.idx : dist.createdIdx;
+            m3 = {
+              side: 'short', baseState: 'WAIT_CONFIRM', createdIdx: dIdx,
+              zoneLo: aHi, zoneHi: m15[mIdx].h, invPrice: m15[mIdx].h,
+              eventIds: [`AMD_A_${accSlice[0].t}`, `AMD_M_${m15[mIdx].t}`, `AMD_D_${m15[dIdx].t}`],
+              note: `Đủ A→M→D Giảm (quét ${fmtP(aHi, sym)})`,
+              plan: _smc18MkPlan('short', m15[dIdx].c, m15[mIdx].h, atr, { tp2Hint: aLo - (aHi - aLo), entryType: 'retest-confirmed', slBasis: 'amd-manip-high' })
+            };
+          } else {
+            m3 = { side: 'short', baseState: 'CANDIDATE', createdIdx: mIdx, zoneLo: aHi, zoneHi: m15[mIdx].h, invPrice: m15[mIdx].h, eventIds: [`AMD_M_${m15[mIdx].t}`], note: 'Có A→M, chờ pha D (Displacement/MSS)' };
+          }
+        }
+      }
     }
-    add(13, 'C', 'Premium / Discount + EQ', m13Side, m13Note, m13Plan, 'fib');
+    pushModel(3, 'A', 'Liquidity', 'AMD (A→M→D)', m3);
+
+    // 4. Inducement + Liquidity (separate internal swing L=2,R=2 swept!)
+    let m4 = { baseState: 'IDLE', note: 'Chưa có quét IDM nội bộ', eventIds: [] };
+    const idmLows = (stM15.allLows || []).filter(p => p.idx >= lastIdx - 25 && p.idx < lastIdx - 2 && p.price > extLo && p.price < extHi);
+    const idmHighs = (stM15.allHighs || []).filter(p => p.idx >= lastIdx - 25 && p.idx < lastIdx - 2 && p.price < extHi && p.price > extLo);
+    if (idmLows.length) {
+      const idm = idmLows[idmLows.length - 1];
+      const swIdx = m15.slice(idm.confirmIdx + 1).findIndex(b => b.l < idm.price && b.c > idm.price);
+      if (swIdx !== -1) {
+        const idxAbs = idm.confirmIdx + 1 + swIdx;
+        m4 = {
+          side: 'long', baseState: 'WAIT_CONFIRM', createdIdx: idxAbs,
+          zoneLo: m15[idxAbs].l, zoneHi: idm.price, invPrice: m15[idxAbs].l,
+          eventIds: [`IDM_LO_${idm.t}`, `SWP_IDM_${m15[idxAbs].t}`],
+          note: `Quét IDM nội bộ ${fmtP(idm.price, sym)}`,
+          plan: _smc18MkPlan('long', m15[idxAbs].c, m15[idxAbs].l, atr, { tp2Hint: extHi, entryType: 'retest-confirmed', slBasis: 'idm-sweep-low' })
+        };
+      }
+    } else if (idmHighs.length) {
+      const idm = idmHighs[idmHighs.length - 1];
+      const swIdx = m15.slice(idm.confirmIdx + 1).findIndex(b => b.h > idm.price && b.c < idm.price);
+      if (swIdx !== -1) {
+        const idxAbs = idm.confirmIdx + 1 + swIdx;
+        m4 = {
+          side: 'short', baseState: 'WAIT_CONFIRM', createdIdx: idxAbs,
+          zoneLo: idm.price, zoneHi: m15[idxAbs].h, invPrice: m15[idxAbs].h,
+          eventIds: [`IDM_HI_${idm.t}`, `SWP_IDM_${m15[idxAbs].t}`],
+          note: `Quét IDM nội bộ ${fmtP(idm.price, sym)}`,
+          plan: _smc18MkPlan('short', m15[idxAbs].c, m15[idxAbs].h, atr, { tp2Hint: extLo, entryType: 'retest-confirmed', slBasis: 'idm-sweep-high' })
+        };
+      }
+    }
+    pushModel(4, 'A', 'Liquidity', 'Inducement + Liquidity', m4);
+
+    // 5. PDH / PDL Reversal (strictly previous calendar day UTC+7)
+    let m5 = { baseState: 'IDLE', note: (pdh && pdl) ? `PDH ${fmtP(pdh, sym)} / PDL ${fmtP(pdl, sym)}` : 'Thiếu dữ liệu ngày trước', eventIds: [] };
+    if (pdl && pdh) {
+      for (let s = lastIdx; s >= Math.max(0, lastIdx - 8); s--) {
+        const bs = m15[s];
+        if (bs.l < pdl && bs.c > pdl) {
+          m5 = {
+            side: 'long', baseState: 'WAIT_CONFIRM', createdIdx: s,
+            zoneLo: bs.l, zoneHi: pdl, invPrice: bs.l,
+            eventIds: [`PDL_SWP_${bs.t}`],
+            note: `Quét PDL ${fmtP(pdl, sym)} + đóng hồi lại`,
+            plan: _smc18MkPlan('long', bs.c, bs.l, atr, { tp2Hint: pdh, entryType: 'retest-confirmed', slBasis: 'pdl-sweep' })
+          };
+          break;
+        }
+        if (bs.h > pdh && bs.c < pdh) {
+          m5 = {
+            side: 'short', baseState: 'WAIT_CONFIRM', createdIdx: s,
+            zoneLo: pdh, zoneHi: bs.h, invPrice: bs.h,
+            eventIds: [`PDH_SWP_${bs.t}`],
+            note: `Quét PDH ${fmtP(pdh, sym)} + đóng từ chối`,
+            plan: _smc18MkPlan('short', bs.c, bs.h, atr, { tp2Hint: pdl, entryType: 'retest-confirmed', slBasis: 'pdh-sweep' })
+          };
+          break;
+        }
+      }
+    }
+    pushModel(5, 'A', 'Liquidity', 'PDH / PDL Reversal', m5);
+
+    // ===== NHÓM B — ORDER BLOCK & FVG (6–10) =====
+    // 6. Breaker Block (strict lifecycle from _smc18BuildObLifecycle — fixes T06!)
+    const brkConf = obLife.slice().reverse().find(o => o.state === 'breaker_confirmed' || o.state === 'breaker_retested');
+    const brkCand = obLife.slice().reverse().find(o => o.state === 'breaker_candidate');
+    let m6 = { baseState: 'IDLE', note: 'Chưa có OB bị phá retest', eventIds: [] };
+    if (brkConf) {
+      const side = brkConf.type === 'bull' ? 'short' : 'long';
+      m6 = {
+        side, baseState: 'WAIT_CONFIRM', createdIdx: brkConf.retestIdx,
+        zoneLo: brkConf.bot, zoneHi: brkConf.top, invPrice: side === 'long' ? brkConf.bot : brkConf.top,
+        eventIds: [brkConf.id, `BRK_RET_${brkConf.retestAt}`],
+        note: `Breaker ${brkConf.state === 'breaker_confirmed' ? 'xác nhận' : 'retest'} [${fmtP(brkConf.bot, sym)}–${fmtP(brkConf.top, sym)}]`,
+        plan: _smc18MkPlan(side, brkConf.mid, side === 'long' ? brkConf.bot : brkConf.top, atr, { tp2Hint: side === 'long' ? extHi : extLo, entryType: 'limit-at-zone', slBasis: 'breaker-extreme' })
+      };
+    } else if (brkCand) {
+      const side = brkCand.type === 'bull' ? 'short' : 'long';
+      m6 = { side, baseState: 'CANDIDATE', createdIdx: brkCand.brokenIdx, zoneLo: brkCand.bot, zoneHi: brkCand.top, invPrice: side === 'long' ? brkCand.bot : brkCand.top, eventIds: [brkCand.id], note: 'Breaker candidate — chờ giá quay lại retest' };
+    }
+    pushModel(6, 'B', 'Imbalance', 'Breaker Block', m6);
+
+    // 7. Mitigation Block (ONLY OBs actually touched after creation — fixes T07!)
+    const mitOb = obLife.slice().reverse().find(o => o.state === 'mitigated_partial' || o.state === 'mitigated_full');
+    let m7 = { baseState: 'IDLE', note: 'Chưa có OB được mitigate sau khi tạo', eventIds: [] };
+    if (mitOb) {
+      const side = mitOb.type === 'bull' ? 'long' : 'short';
+      m7 = {
+        side, baseState: 'WAIT_CONFIRM', createdIdx: mitOb.touchIdx,
+        zoneLo: mitOb.bot, zoneHi: mitOb.top, invPrice: side === 'long' ? mitOb.bot : mitOb.top,
+        eventIds: [mitOb.id, `MIT_T${mitOb.touchCount}`],
+        note: `Chạm ${mitOb.touchCount} lần · lấp ${mitOb.penetrationPct.toFixed(0)}% [${fmtP(mitOb.bot, sym)}–${fmtP(mitOb.top, sym)}]`,
+        plan: _smc18MkPlan(side, mitOb.mid, side === 'long' ? mitOb.bot : mitOb.top, atr, { tp2Hint: side === 'long' ? extHi : extLo, entryType: 'limit-at-zone', slBasis: 'mit-ob-extreme' })
+      };
+    }
+    pushModel(7, 'B', 'Imbalance', 'Mitigation Block', m7);
+
+    // 8. IFVG — Inverse FVG (requires retest after inversion — fixes T08!)
+    const ifvgRet = fvgLife.slice().reverse().find(f => f.state === 'ifvg_retested');
+    const ifvgCand = fvgLife.slice().reverse().find(f => f.state === 'inverted_candidate');
+    let m8 = { baseState: 'IDLE', note: 'Chưa có IFVG đảo vai trò', eventIds: [] };
+    if (ifvgRet) {
+      const side = ifvgRet.side === 'long' ? 'short' : 'long';
+      m8 = {
+        side, baseState: 'WAIT_CONFIRM', createdIdx: ifvgRet.retestIdx,
+        zoneLo: ifvgRet.lo, zoneHi: ifvgRet.hi, invPrice: side === 'long' ? ifvgRet.lo : ifvgRet.hi,
+        eventIds: [ifvgRet.id, `IFVG_RET_${ifvgRet.retestAt}`],
+        note: `IFVG đã retest [${fmtP(ifvgRet.lo, sym)}–${fmtP(ifvgRet.hi, sym)}]`,
+        plan: _smc18MkPlan(side, ifvgRet.mid, side === 'long' ? ifvgRet.lo : ifvgRet.hi, atr, { tp2Hint: side === 'long' ? extHi : extLo, entryType: 'retest-confirmed', slBasis: 'ifvg-extreme' })
+      };
+    } else if (ifvgCand) {
+      const side = ifvgCand.side === 'long' ? 'short' : 'long';
+      m8 = { side, baseState: 'CANDIDATE', createdIdx: ifvgCand.invertedAtIdx, zoneLo: ifvgCand.lo, zoneHi: ifvgCand.hi, invPrice: side === 'long' ? ifvgCand.lo : ifvgCand.hi, eventIds: [ifvgCand.id], note: 'IFVG candidate — chờ giá retest vùng đã đảo' };
+    }
+    pushModel(8, 'B', 'Imbalance', 'IFVG — Inverse FVG', m8);
+
+    // 9. Displacement + FVG (MUST share same impulseId — fixes T09!)
+    const dispFvg = fvgLife.slice().reverse().find(f => f.state === 'active' && f.impulseId);
+    let m9 = { baseState: 'IDLE', note: 'Chưa có FVG gắn cùng impulse Displacement', eventIds: [] };
+    if (dispFvg) {
+      const side = dispFvg.side;
+      m9 = {
+        side, baseState: 'WAIT_CONFIRM', createdIdx: dispFvg.createdIdx,
+        zoneLo: dispFvg.lo, zoneHi: dispFvg.hi, invPrice: side === 'long' ? dispFvg.lo : dispFvg.hi,
+        eventIds: [dispFvg.impulseId, dispFvg.id],
+        note: `Cùng nhịp ${dispFvg.impulseId.slice(0, 10)} · Mid ${fmtP(dispFvg.mid, sym)}`,
+        plan: _smc18MkPlan(side, dispFvg.mid, side === 'long' ? dispFvg.lo : dispFvg.hi, atr, { tp2Hint: side === 'long' ? extHi : extLo, entryType: 'limit-at-zone', slBasis: 'fvg-impulse-edge' })
+      };
+    }
+    pushModel(9, 'B', 'Imbalance', 'Displacement + FVG', m9);
+
+    // 10. Rejection Block (MUST occur AT a valid key zone — not just wick ratio!)
+    let m10 = { baseState: 'IDLE', note: 'Chưa có nến từ chối tại vùng POI', eventIds: [] };
+    const zones = [];
+    if (pdh) zones.push({ tag: 'PDH', lo: pdh - 0.3 * atr, hi: pdh + 0.3 * atr });
+    if (pdl) zones.push({ tag: 'PDL', lo: pdl - 0.3 * atr, hi: pdl + 0.3 * atr });
+    if (priorHi) zones.push({ tag: 'SwingH', lo: priorHi - 0.3 * atr, hi: priorHi + 0.3 * atr });
+    if (priorLo) zones.push({ tag: 'SwingL', lo: priorLo - 0.3 * atr, hi: priorLo + 0.3 * atr });
+    for (const o of obLife.slice(-4)) zones.push({ tag: 'OB', lo: o.bot, hi: o.top });
+    for (const f of fvgLife.slice(-4)) zones.push({ tag: 'FVG', lo: f.lo, hi: f.hi });
+    for (let i = lastIdx; i >= Math.max(0, lastIdx - 4); i--) {
+      const b = m15[i];
+      const rng = Math.max(1e-9, b.h - b.l);
+      const uw = b.h - Math.max(b.o, b.c), lw = Math.min(b.o, b.c) - b.l;
+      if (lw / rng >= 0.55 && rng >= 0.5 * atr) {
+        const hitZ = zones.find(z => b.l <= z.hi && b.h >= z.lo);
+        if (hitZ) {
+          m10 = {
+            side: 'long', baseState: 'WAIT_CONFIRM', createdIdx: i,
+            zoneLo: b.l, zoneHi: Math.min(b.o, b.c), invPrice: b.l,
+            eventIds: [`REJ_UP_${b.t}_${hitZ.tag}`],
+            note: `Từ chối dưới tại ${hitZ.tag}`,
+            plan: _smc18MkPlan('long', b.c, b.l, atr, { tp2Hint: extHi, entryType: 'market-on-close', slBasis: 'rejection-wick' })
+          };
+          break;
+        }
+      }
+      if (uw / rng >= 0.55 && rng >= 0.5 * atr) {
+        const hitZ = zones.find(z => b.h >= z.lo && b.l <= z.hi);
+        if (hitZ) {
+          m10 = {
+            side: 'short', baseState: 'WAIT_CONFIRM', createdIdx: i,
+            zoneLo: Math.max(b.o, b.c), zoneHi: b.h, invPrice: b.h,
+            eventIds: [`REJ_DN_${b.t}_${hitZ.tag}`],
+            note: `Từ chối trên tại ${hitZ.tag}`,
+            plan: _smc18MkPlan('short', b.c, b.h, atr, { tp2Hint: extLo, entryType: 'market-on-close', slBasis: 'rejection-wick' })
+          };
+          break;
+        }
+      }
+    }
+    pushModel(10, 'B', 'Imbalance', 'Rejection Block', m10);
+
+    // ===== NHÓM C — MARKET STRUCTURE & FIBONACCI (11–14) =====
+    // 11. CHoCH -> BOS (strict order!)
+    let m11 = { baseState: 'IDLE', note: 'Chưa đủ chuỗi CHoCH → BOS', eventIds: [] };
+    if (recentEvs.length >= 2) {
+      const ePrev = recentEvs[recentEvs.length - 2];
+      const eCur = recentEvs[recentEvs.length - 1];
+      if (ePrev.tag === 'MSS' && eCur.tag === 'BOS' && ePrev.dir === eCur.dir && eCur.idx > ePrev.idx) {
+        const side = eCur.dir === 'BULL' ? 'long' : 'short';
+        m11 = {
+          side, baseState: 'WAIT_CONFIRM', createdIdx: eCur.idx,
+          zoneLo: side === 'long' ? extLo : eCur.refPrice, zoneHi: side === 'long' ? eCur.refPrice : extHi,
+          invPrice: side === 'long' ? extLo : extHi,
+          eventIds: [`MSS_${ePrev.t}`, `BOS_${eCur.t}`],
+          note: `CHoCH → BOS ${eCur.dir} đúng thứ tự`,
+          plan: _smc18MkPlan(side, px, side === 'long' ? extLo : extHi, atr, { tp2Hint: side === 'long' ? extHi : extLo, entryType: 'retest-confirmed', slBasis: 'structure-pivot' })
+        };
+      }
+    }
+    pushModel(11, 'C', 'Structure', 'CHoCH → BOS', m11);
+
+    // 12. OTE 0.618–0.786 (STRICTLY anchored to confirmed impulse leg A -> B — fixes T10!)
+    let m12 = { baseState: 'IDLE', note: 'Chưa có impulse leg A→B xác nhận', eventIds: [] };
+    if (impLeg && impLeg.leg > 0) {
+      const isLong = impLeg.side === 'long';
+      const f618 = isLong ? impLeg.B.price - 0.618 * impLeg.leg : impLeg.B.price + 0.618 * impLeg.leg;
+      const f705 = isLong ? impLeg.B.price - 0.705 * impLeg.leg : impLeg.B.price + 0.705 * impLeg.leg;
+      const f786 = isLong ? impLeg.B.price - 0.786 * impLeg.leg : impLeg.B.price + 0.786 * impLeg.leg;
+      const zLo = Math.min(f618, f786), zHi = Math.max(f618, f786);
+      const inZone = px >= zLo - 0.15 * atr && px <= zHi + 0.15 * atr;
+      if (inZone) {
+        m12 = {
+          side: impLeg.side, baseState: 'WAIT_CONFIRM', createdIdx: impLeg.B.confirmIdx,
+          zoneLo: zLo, zoneHi: zHi, invPrice: impLeg.A.price,
+          eventIds: [impLeg.id],
+          note: `Neo ${impLeg.sourceTF} A:${fmtP(impLeg.A.price, sym)}→B:${fmtP(impLeg.B.price, sym)} · 0.705=${fmtP(f705, sym)}`,
+          plan: _smc18MkPlan(impLeg.side, f705, impLeg.A.price, atr, { tp2Hint: impLeg.B.price, entryType: 'limit-at-zone', slBasis: 'impulse-A' })
+        };
+      } else {
+        m12 = { side: 'neutral', baseState: 'IDLE', note: `Neo A→B · vùng OTE [${fmtP(zLo, sym)}–${fmtP(zHi, sym)}]`, eventIds: [impLeg.id] };
+      }
+    }
+    pushModel(12, 'C', 'Location', 'OTE 0.618–0.786', m12);
+
+    // 13. Premium / Discount + EQ (location filter only, NEVER independent entry trigger!)
+    let m13 = { baseState: 'IDLE', note: `EQ ${fmtP(extEq, sym)} (${(extPos * 100).toFixed(0)}%)`, eventIds: [] };
+    if (extPos < 0.47 && stM15.state === 'BULL') {
+      m13 = { side: 'long', baseState: 'CANDIDATE', createdIdx: lastIdx, zoneLo: extLo, zoneHi: extEq, invPrice: extLo, eventIds: ['PD_DISC'], note: `DISCOUNT ${(extPos * 100).toFixed(0)}% (bộ lọc vị trí)` };
+    } else if (extPos > 0.53 && stM15.state === 'BEAR') {
+      m13 = { side: 'short', baseState: 'CANDIDATE', createdIdx: lastIdx, zoneLo: extEq, zoneHi: extHi, invPrice: extHi, eventIds: ['PD_PREM'], note: `PREMIUM ${(extPos * 100).toFixed(0)}% (bộ lọc vị trí)` };
+    }
+    pushModel(13, 'C', 'Location', 'Premium / Discount + EQ', m13);
 
     // 14. Protected High / Low
-    let m14Side = null, m14Note = 'Chưa có mốc bảo vệ rõ', m14Plan = null;
+    let m14 = { baseState: 'IDLE', note: 'Chưa có mốc bảo vệ rõ', eventIds: [] };
     if (stM15.state === 'BULL' && stM15.activeLows.length) {
-      const pl = stM15.activeLows[stM15.activeLows.length - 1].price;
-      if (px > pl) { m14Side = 'long'; m14Note = `Bảo vệ đáy ${fmtP(pl, sym)}`; m14Plan = _smc18MkPlan('long', px, pl, atr, drHi); }
+      const pl = stM15.activeLows[stM15.activeLows.length - 1];
+      m14 = {
+        side: 'long', baseState: 'CANDIDATE', createdIdx: pl.confirmIdx,
+        zoneLo: pl.price, zoneHi: pl.price + 0.3 * atr, invPrice: pl.price,
+        eventIds: [`PROT_L_${pl.t}`],
+        note: `Protected Low ${fmtP(pl.price, sym)}`,
+        plan: _smc18MkPlan('long', px, pl.price, atr, { tp2Hint: extHi, entryType: 'retest-confirmed', slBasis: 'protected-low' })
+      };
     } else if (stM15.state === 'BEAR' && stM15.activeHighs.length) {
-      const ph = stM15.activeHighs[stM15.activeHighs.length - 1].price;
-      if (px < ph) { m14Side = 'short'; m14Note = `Bảo vệ đỉnh ${fmtP(ph, sym)}`; m14Plan = _smc18MkPlan('short', px, ph, atr, drLo); }
+      const ph = stM15.activeHighs[stM15.activeHighs.length - 1];
+      m14 = {
+        side: 'short', baseState: 'CANDIDATE', createdIdx: ph.confirmIdx,
+        zoneLo: ph.price - 0.3 * atr, zoneHi: ph.price, invPrice: ph.price,
+        eventIds: [`PROT_H_${ph.t}`],
+        note: `Protected High ${fmtP(ph.price, sym)}`,
+        plan: _smc18MkPlan('short', px, ph.price, atr, { tp2Hint: extLo, entryType: 'retest-confirmed', slBasis: 'protected-high' })
+      };
     }
-    add(14, 'C', 'Protected High / Low', m14Side, m14Note, m14Plan, 'struct');
+    pushModel(14, 'C', 'Structure', 'Protected High / Low', m14);
 
-    // ===== NHÓM D — THỜI GIAN & ĐA KHUNG (15–18) =====
-    // 15. Session Liquidity Sweep
-    let m15Side = null, m15Note = (asiaHi && asiaLo) ? `Asia ${fmtP(asiaLo, sym)}–${fmtP(asiaHi, sym)}` : 'Đang chờ phiên Á', m15Plan = null;
-    if (asiaLo && m15.slice(-6).some(b => b.l < asiaLo) && px > asiaLo) {
-      m15Side = 'long'; m15Note = `Quét đáy Á ${fmtP(asiaLo, sym)}`;
-      m15Plan = _smc18MkPlan('long', px, recLo, atr, asiaHi);
-    } else if (asiaHi && m15.slice(-6).some(b => b.h > asiaHi) && px < asiaHi) {
-      m15Side = 'short'; m15Note = `Quét đỉnh Á ${fmtP(asiaHi, sym)}`;
-      m15Plan = _smc18MkPlan('short', px, recHi, atr, asiaLo);
+    // ===== NHÓM D — TIME & MTF (15–18) =====
+    // 15. Session Liquidity Sweep (ONLY completed Asia session!)
+    let m15m = { baseState: 'IDLE', note: asiaDone && asiaHi ? `Asia xong: ${fmtP(asiaLo, sym)}–${fmtP(asiaHi, sym)}` : 'Phiên Á chưa đóng (07–14h)', eventIds: [] };
+    if (asiaDone && asiaHi && asiaLo) {
+      for (let s = lastIdx; s >= Math.max(0, lastIdx - 8); s--) {
+        const bs = m15[s];
+        if (bs.l < asiaLo && bs.c > asiaLo) {
+          m15m = {
+            side: 'long', baseState: 'WAIT_CONFIRM', createdIdx: s,
+            zoneLo: bs.l, zoneHi: asiaLo, invPrice: bs.l,
+            eventIds: [`ASIA_SWP_LO_${bs.t}`],
+            note: `Quét đáy Á ${fmtP(asiaLo, sym)}`,
+            plan: _smc18MkPlan('long', bs.c, bs.l, atr, { tp2Hint: asiaHi, entryType: 'retest-confirmed', slBasis: 'asia-low' })
+          };
+          break;
+        }
+        if (bs.h > asiaHi && bs.c < asiaHi) {
+          m15m = {
+            side: 'short', baseState: 'WAIT_CONFIRM', createdIdx: s,
+            zoneLo: asiaHi, zoneHi: bs.h, invPrice: bs.h,
+            eventIds: [`ASIA_SWP_HI_${bs.t}`],
+            note: `Quét đỉnh Á ${fmtP(asiaHi, sym)}`,
+            plan: _smc18MkPlan('short', bs.c, bs.h, atr, { tp2Hint: asiaLo, entryType: 'retest-confirmed', slBasis: 'asia-high' })
+          };
+          break;
+        }
+      }
     }
-    add(15, 'D', 'Session Liquidity Sweep', m15Side, m15Note, m15Plan, 'session');
+    pushModel(15, 'D', 'Liquidity', 'Session Liquidity Sweep', m15m);
 
-    // 16. Silver Bullet
-    let m16Side = null, m16Note = inSilverBullet ? 'Đang trong giờ Silver Bullet' : `Ngoài khung SB (${inKillzone ? 'Killzone' : 'ngoài KZ'})`, m16Plan = null;
-    if (inSilverBullet && latestDisp && latestFvg && latestDisp.side === latestFvg.side) {
-      m16Side = latestFvg.side;
-      m16Note = `SB + FVG ${fmtP(latestFvg.mid, sym)}`;
-      m16Plan = _smc18MkPlan(m16Side, latestFvg.mid, m16Side === 'long' ? latestFvg.lo : latestFvg.hi, atr, m16Side === 'long' ? drHi : drLo);
+    // 16. Silver Bullet (STRICT: FVG creation timestamp MUST be inside SB window — fixes T11!)
+    const sbFvg = fvgLife.slice().reverse().find(f => f.state === 'active' && f.impulseId && _isSbTime(f.t));
+    let m16 = { baseState: 'IDLE', note: _isSbTime(last.t) ? 'Trong giờ SB — chưa có FVG' : 'Không có FVG tạo trong khung SB', eventIds: [] };
+    if (sbFvg) {
+      const side = sbFvg.side;
+      m16 = {
+        side, baseState: 'WAIT_CONFIRM', createdIdx: sbFvg.createdIdx,
+        zoneLo: sbFvg.lo, zoneHi: sbFvg.hi, invPrice: side === 'long' ? sbFvg.lo : sbFvg.hi,
+        eventIds: [`SB_${sbFvg.t}`, sbFvg.id],
+        note: `FVG tạo trong SB ${_smc18FmtTime(sbFvg.t)}`,
+        plan: _smc18MkPlan(side, sbFvg.mid, side === 'long' ? sbFvg.lo : sbFvg.hi, atr, { tp2Hint: side === 'long' ? extHi : extLo, entryType: 'limit-at-zone', slBasis: 'sb-fvg-edge' })
+      };
     }
-    add(16, 'D', 'Silver Bullet (ICT)', m16Side, m16Note, m16Plan, 'session');
+    pushModel(16, 'D', 'MTF_Time', 'Silver Bullet (ICT)', m16);
 
-    // 17. HTF Bias + LTF Structure
-    let m17Side = null, m17Note = `H4:${h4Bias.toUpperCase()} · H1:${h1Bias.toUpperCase()} · M15:${stM15.state}`, m17Plan = null;
+    // 17. HTF Bias + LTF Structure (strictly closed HTF bars — fixes T12!)
+    let m17 = { baseState: 'IDLE', note: `H4:${h4Bias.toUpperCase()} · H1:${h1Bias.toUpperCase()} · M15:${stM15.state}`, eventIds: [] };
     if (h4Bias === 'up' && h1Bias === 'up' && stM15.state === 'BULL') {
-      m17Side = 'long'; m17Note = 'Đồng thuận H4 + H1 + M15 TĂNG';
-      m17Plan = _smc18MkPlan('long', px, recLo, atr, priorHi);
+      m17 = { side: 'long', baseState: 'CANDIDATE', createdIdx: lastIdx, zoneLo: extLo, zoneHi: px, invPrice: extLo, eventIds: ['MTF_ALIGN_UP'], note: 'Đồng thuận nến đóng H4+H1+M15 TĂNG (cần trigger M15)' };
     } else if (h4Bias === 'dn' && h1Bias === 'dn' && stM15.state === 'BEAR') {
-      m17Side = 'short'; m17Note = 'Đồng thuận H4 + H1 + M15 GIẢM';
-      m17Plan = _smc18MkPlan('short', px, recHi, atr, priorLo);
+      m17 = { side: 'short', baseState: 'CANDIDATE', createdIdx: lastIdx, zoneLo: px, zoneHi: extHi, invPrice: extHi, eventIds: ['MTF_ALIGN_DN'], note: 'Đồng thuận nến đóng H4+H1+M15 GIẢM (cần trigger M15)' };
     }
-    add(17, 'D', 'HTF Bias + LTF Structure', m17Side, m17Note, m17Plan, 'mtf');
+    pushModel(17, 'D', 'MTF_Time', 'HTF Bias + LTF Structure', m17);
 
-    // 18. Draw on Liquidity (DOL)
-    const dolUp = priorHi > px ? (priorHi - px) : Infinity;
-    const dolDn = priorLo < px ? (px - priorLo) : Infinity;
-    let m18Side = null, m18Note = `BSL ${fmtP(priorHi, sym)} · SSL ${fmtP(priorLo, sym)}`, m18Plan = null;
-    if (dolUp < Infinity && h1Bias === 'up' && dolUp >= 1.2 * atr) {
-      m18Side = 'long'; m18Note = `Đích hút BSL ${fmtP(priorHi, sym)}`;
-      m18Plan = _smc18MkPlan('long', px, recLo, atr, priorHi);
-    } else if (dolDn < Infinity && h1Bias === 'dn' && dolDn >= 1.2 * atr) {
-      m18Side = 'short'; m18Note = `Đích hút SSL ${fmtP(priorLo, sym)}`;
-      m18Plan = _smc18MkPlan('short', px, recHi, atr, priorLo);
+    // 18. Draw on Liquidity (DOL — target helper only, never standalone entry!)
+    let m18 = { baseState: 'IDLE', note: `BSL ${fmtP(priorHi, sym)} · SSL ${fmtP(priorLo, sym)}`, eventIds: [] };
+    if (priorHi > px && h1Bias === 'up' && (priorHi - px) >= 1.2 * atr) {
+      m18 = { side: 'long', baseState: 'CANDIDATE', createdIdx: lastIdx, zoneLo: priorHi, zoneHi: priorHi, invPrice: extLo, eventIds: [`DOL_BSL_${priorHi.toFixed(2)}`], note: `Đích hút BSL ${fmtP(priorHi, sym)} (${((priorHi - px) / atr).toFixed(1)}×ATR)` };
+    } else if (priorLo < px && h1Bias === 'dn' && (px - priorLo) >= 1.2 * atr) {
+      m18 = { side: 'short', baseState: 'CANDIDATE', createdIdx: lastIdx, zoneLo: priorLo, zoneHi: priorLo, invPrice: extHi, eventIds: [`DOL_SSL_${priorLo.toFixed(2)}`], note: `Đích hút SSL ${fmtP(priorLo, sym)} (${((px - priorLo) / atr).toFixed(1)}×ATR)` };
     }
-    add(18, 'D', 'Draw on Liquidity (DOL)', m18Side, m18Note, m18Plan, 'mtf');
+    pushModel(18, 'D', 'MTF_Time', 'Draw on Liquidity (DOL)', m18);
 
-    // Aggregate independent groups (avoid double counting same pillar)
-    const active = models.filter(m => m.active);
-    const longGroups = new Set(active.filter(m => m.side === 'long').map(m => m.grp));
-    const shortGroups = new Set(active.filter(m => m.side === 'short').map(m => m.grp));
-    let dominant = 'neutral', independentGroups = 0;
-    if (longGroups.size > shortGroups.size) { dominant = 'long'; independentGroups = longGroups.size; }
-    else if (shortGroups.size > longGroups.size) { dominant = 'short'; independentGroups = shortGroups.size; }
-    else if (longGroups.size > 0) { dominant = 'conflict'; independentGroups = longGroups.size; }
+    // ===== AGGREGATION BY EVIDENCE FAMILY (Fixes P0 #4 T13 & T14) =====
+    const active = models.filter(m => m.active && (m.side === 'long' || m.side === 'short'));
+    const longFams = new Set(active.filter(m => m.side === 'long').map(m => m.family));
+    const shortFams = new Set(active.filter(m => m.side === 'short').map(m => m.family));
+    const longConf = models.filter(m => m.confirmed && m.side === 'long');
+    const shortConf = models.filter(m => m.confirmed && m.side === 'short');
 
-    const bestRev = dominant === 'long' ? getRev('long') : (dominant === 'short' ? getRev('short') : getRev(null));
-    const confirmedList = models.filter(m => m.confirmed && m.side === dominant && m.plan);
-    const topModel = confirmedList[0] || active.find(m => m.side === dominant && m.plan) || active.find(m => m.plan) || null;
-    const isConfirmed = (dominant === 'long' || dominant === 'short') && independentGroups >= 2 && !!(bestRev && bestRev.side === dominant);
+    const conflict = (longConf.length > 0 && shortConf.length > 0) || (longFams.size >= 2 && shortFams.size >= 2);
+    let dominant = 'neutral';
+    let independentFamilies = [];
+    if (conflict) {
+      dominant = 'conflict';
+    } else if (longConf.length > shortConf.length || (longConf.length === shortConf.length && longFams.size > shortFams.size)) {
+      dominant = 'long';
+      independentFamilies = Array.from(longFams);
+    } else if (shortConf.length > longConf.length || (shortConf.length === longConf.length && shortFams.size > longFams.size)) {
+      dominant = 'short';
+      independentFamilies = Array.from(shortFams);
+    }
+
+    // Transparent ranking by score (never just first in array!)
+    const ranked = models
+      .filter(m => m.plan && (dominant === 'neutral' || dominant === 'conflict' || m.side === dominant))
+      .slice()
+      .sort((a, b) => {
+        if (a.confirmed !== b.confirmed) return a.confirmed ? -1 : 1;
+        return b.score - a.score;
+      });
+    const topModel = ranked[0] || null;
+    const isConfirmed = !conflict && (dominant === 'long' || dominant === 'short') && !!(topModel && topModel.confirmed) && independentFamilies.length >= 2;
+    const bestRev = topModel && topModel.rev ? topModel.rev : null;
 
     return {
       ok: true,
+      status: conflict ? 'CONFLICT' : (isConfirmed ? 'CONFIRMED' : (active.length ? 'WAIT_CONFIRM' : 'IDLE')),
       models,
       matchedCount: active.length,
       confirmedCount: models.filter(m => m.confirmed).length,
-      independentGroups,
+      independentFamilies,
+      conflict,
       dominant,
       isConfirmed,
       bestRev,
       topModel,
       topPlan: topModel ? topModel.plan : null,
-      atr
+      atr,
+      decisionCloseTime
     };
   }
 
-  // ---- Journal & Backtest engine for 18 SMC + Reversal Candle ----
-  const SMC18_JOURNAL_KEY = 't49_smc18_journal_v1';
-  if (!state.smc18Tab) state.smc18Tab = 'models'; // 'models' | 'journal' | 'bt'
+  function _smc18EvalModels(sym = state.sym) {
+    const nowRef = Date.now();
+    const m15 = getClosedCandles(state.candles[keyOf(sym, '15m')] || [], '15m', nowRef);
+    const h1 = getClosedCandles(state.candles[keyOf(sym, '1h')] || [], '1h', nowRef);
+    const h4 = getClosedCandles(state.candles[keyOf(sym, '4h')] || [], '4h', nowRef);
+    return _smc18EvalModelsAt(sym, m15, h1, h4);
+  }
 
+  // ---- Journal storage & source separation (keeps key t49_smc18_journal_v1!) ----
   function _smc18LoadJournal() {
     try {
       const raw = JSON.parse(localStorage.getItem(SMC18_JOURNAL_KEY) || '[]');
@@ -8631,15 +9219,7 @@
   }
 
   function _smc18SaveJournal(arr) {
-    try { localStorage.setItem(SMC18_JOURNAL_KEY, JSON.stringify(arr.slice(-120))); } catch (_) {}
-  }
-
-  function _smc18FmtTime(ts) {
-    if (!Number.isFinite(ts) || ts <= 0) return '—';
-    try {
-      const d = new Date(ts + 7 * 3600 * 1000);
-      return `${String(d.getUTCDate()).padStart(2, '0')}/${String(d.getUTCMonth() + 1).padStart(2, '0')} ${String(d.getUTCHours()).padStart(2, '0')}:${String(d.getUTCMinutes()).padStart(2, '0')}`;
-    } catch (_) { return '—'; }
+    try { localStorage.setItem(SMC18_JOURNAL_KEY, JSON.stringify(arr.slice(-150))); } catch (_) {}
   }
 
   function _smc18CalcStats(trades) {
@@ -8655,116 +9235,95 @@
     for (const t of closed) {
       eq += (Number(t.pnlR) || 0);
       if (eq > peak) peak = eq;
-      const dd = peak - eq;
-      if (dd > maxDd) maxDd = dd;
+      maxDd = Math.max(maxDd, peak - eq);
     }
     const avgR = closed.length ? netR / closed.length : 0;
     return { total: closed.length, open: trades.length - closed.length, wins, losses, wr, netR, pf, maxDd, avgR };
   }
 
-  // Update open journal trades against subsequent closed M15 bars (pessimistic SL-first)
   function _smc18SyncJournal(sym, res) {
     const list = _smc18LoadJournal();
     let changed = false;
-    const nowRef = Date.now();
-    const m15 = getClosedCandles(state.candles[keyOf(sym, '15m')] || [], '15m', nowRef);
+    const m15 = getClosedCandles(state.candles[keyOf(sym, '15m')] || [], '15m', Date.now());
 
-    // 1) Update existing open trades for this symbol
+    // Update open trades against subsequent closed M15 candles (SL-first pessimistic)
     for (const tr of list) {
       if (tr.sym !== sym || tr.status !== 'OPEN') continue;
       const isLong = tr.side === 'long';
-      const afterBars = m15.filter(b => b.t > tr.entryT);
-      for (const b of afterBars) {
+      for (const b of m15) {
+        if (b.t <= tr.entryT) continue;
         const hitSl = isLong ? (b.l <= tr.sl) : (b.h >= tr.sl);
         const hitTp1 = isLong ? (b.h >= tr.tp1) : (b.l <= tr.tp1);
         const hitTp2 = isLong ? (b.h >= tr.tp2) : (b.l <= tr.tp2);
         if (hitSl) {
           tr.status = tr.tp1Hit ? 'WIN_TP1' : 'LOSS_SL';
-          tr.exitP = tr.sl;
-          tr.exitT = b.t;
+          tr.exitP = tr.sl; tr.exitT = b.t;
           tr.pnlR = tr.tp1Hit ? +(0.5 * tr.rr1 - 0.5).toFixed(2) : -1.0;
-          changed = true;
-          break;
+          changed = true; break;
         }
         if (hitTp2) {
-          tr.tp1Hit = true;
-          tr.status = 'WIN_TP2';
-          tr.exitP = tr.tp2;
-          tr.exitT = b.t;
+          tr.tp1Hit = true; tr.status = 'WIN_TP2';
+          tr.exitP = tr.tp2; tr.exitT = b.t;
           tr.pnlR = +(0.5 * tr.rr1 + 0.5 * tr.rr2).toFixed(2);
-          changed = true;
-          break;
+          changed = true; break;
         }
-        if (hitTp1 && !tr.tp1Hit) {
-          tr.tp1Hit = true;
-          changed = true;
-        }
+        if (hitTp1 && !tr.tp1Hit) { tr.tp1Hit = true; changed = true; }
       }
     }
 
-    // 2) Auto-log newly confirmed setup (once per unique key)
+    // Auto-log ONLY truly CONFIRMED setups
     if (res && res.ok && res.isConfirmed && res.topModel && res.topPlan && res.bestRev) {
-      const m = res.topModel;
-      const p = res.topPlan;
-      const lastBarT = m15.length ? m15[m15.length - 1].t : Date.now();
-      const key = `${sym}|${m.num}|${p.side}|${lastBarT}`;
-      const exists = list.some(x => x.key === key || (x.sym === sym && x.status === 'OPEN' && x.side === p.side));
-      if (!exists) {
+      const m = res.topModel, p = res.topPlan;
+      const key = `${sym}|${m.num}|${p.side}|${res.bestRev.t}`;
+      if (!list.some(x => x.key === key || (x.sym === sym && x.status === 'OPEN' && x.source === 'AUTO-CONFIRMED'))) {
         list.push({
           key,
           id: `${Date.now()}_${Math.floor(Math.random() * 999)}`,
           sym,
+          source: 'AUTO-CONFIRMED',
           modelNum: m.num,
           modelName: m.name,
           grp: m.grp,
+          eventIds: m.eventIds,
           side: p.side,
-          entry: p.entry,
-          sl: p.sl,
-          tp1: p.tp1,
-          tp2: p.tp2,
-          rr1: +p.rr1.toFixed(2),
-          rr2: +p.rr2.toFixed(2),
+          entry: p.entry, sl: p.sl, tp1: p.tp1, tp2: p.tp2,
+          rr1: +p.rr1.toFixed(2), rr2: +p.rr2.toFixed(2),
           revName: `${res.bestRev.name} (${res.bestRev.tf} ${res.bestRev.grade})`,
-          entryT: lastBarT,
-          exitT: 0,
-          exitP: null,
-          tp1Hit: false,
-          status: 'OPEN',
-          pnlR: 0
+          entryT: res.bestRev.t, exitT: 0, exitP: null,
+          tp1Hit: false, status: 'OPEN', pnlR: 0
         });
         changed = true;
       }
     }
-
     if (changed) _smc18SaveJournal(list);
     return list;
   }
 
-  // Real walk-forward backtest on closed M15 candles (no look-ahead, SL-first)
+  // True V15 Parity Backtest: calls _smc18EvalModelsAt() bar-by-bar (fixes P0 #3 T15 & T16!)
   function _smc18RunBacktest(sym = state.sym) {
     const nowRef = Date.now();
     const m15 = getClosedCandles(state.candles[keyOf(sym, '15m')] || [], '15m', nowRef);
     const h1 = getClosedCandles(state.candles[keyOf(sym, '1h')] || [], '1h', nowRef);
-    if (m15.length < 70 || h1.length < 25) {
-      return { ok: false, trades: [], stats: _smc18CalcStats([]), grpStats: {} };
+    const h4 = getClosedCandles(state.candles[keyOf(sym, '4h')] || [], '4h', nowRef);
+    if (m15.length < 80 || h1.length < 25) {
+      return { ok: false, trades: [], stats: _smc18CalcStats([]), grpStats: {}, modelStats: {}, barsTested: 0 };
     }
 
-    const atrArr = calcATR(m15, 14);
-    const revs = detectReversalCandles(m15) || [];
-    const revMap = new Map();
-    for (const r of revs) revMap.set(r.idx, r);
-
-    const startIdx = Math.max(52, m15.length - 320);
+    const startIdx = Math.max(55, m15.length - 160);
     const trades = [];
     let open = null;
 
     for (let i = startIdx; i < m15.length; i++) {
       const b = m15[i];
-      const atr = atrArr[i];
-      if (!Number.isFinite(atr) || atr <= 0) continue;
 
-      // 1) Manage open position first (SL-first pessimistic)
+      // 1) Manage open trade (SL-first pessimistic!)
       if (open) {
+        if (!open.filled) {
+          const hitFill = open.entryType === 'market-on-close' || (b.l <= open.entry && b.h >= open.entry);
+          if (hitFill) open.filled = true;
+          else if ((i - open.signalIdx) > 6) { open = null; }
+          continue;
+        }
         const isLong = open.side === 'long';
         const hitSl = isLong ? (b.l <= open.sl) : (b.h >= open.sl);
         const hitTp1 = isLong ? (b.h >= open.tp1) : (b.l <= open.tp1);
@@ -8773,121 +9332,73 @@
 
         if (hitSl) {
           open.status = open.tp1Hit ? 'WIN_TP1' : 'LOSS_SL';
-          open.exitT = b.t;
-          open.exitP = open.sl;
+          open.exitT = b.t; open.exitP = open.sl;
           open.pnlR = open.tp1Hit ? +(0.5 * open.rr1 - 0.5).toFixed(2) : -1.0;
-          trades.push(open);
-          open = null;
-          continue;
+          trades.push(open); open = null; continue;
         }
         if (hitTp2) {
-          open.tp1Hit = true;
-          open.status = 'WIN_TP2';
-          open.exitT = b.t;
-          open.exitP = open.tp2;
+          open.tp1Hit = true; open.status = 'WIN_TP2';
+          open.exitT = b.t; open.exitP = open.tp2;
           open.pnlR = +(0.5 * open.rr1 + 0.5 * open.rr2).toFixed(2);
-          trades.push(open);
-          open = null;
-          continue;
+          trades.push(open); open = null; continue;
         }
         if (hitTp1) open.tp1Hit = true;
         if (aged) {
           const pnl = isLong ? (b.c - open.entry) / open.slDist : (open.entry - b.c) / open.slDist;
           open.status = pnl >= 0 ? 'WIN_TP1' : 'LOSS_SL';
-          open.exitT = b.t;
-          open.exitP = b.c;
+          open.exitT = b.t; open.exitP = b.c;
           open.pnlR = +(open.tp1Hit ? (0.5 * open.rr1 + 0.5 * pnl) : pnl).toFixed(2);
-          trades.push(open);
-          open = null;
-          continue;
+          trades.push(open); open = null; continue;
         }
         continue;
       }
 
-      // 2) Only evaluate entry when current closed bar has a reversal candle
-      const rev = revMap.get(i);
-      if (!rev) continue;
-      const side = rev.dir === 'bull' ? 'long' : 'short';
-      const isLong = side === 'long';
-
-      // No look-ahead: only inspect bars <= i
-      const dr = m15.slice(i - 47, i + 1);
-      const drHi = Math.max(...dr.map(x => x.h));
-      const drLo = Math.min(...dr.map(x => x.l));
-      const drRng = Math.max(atr, drHi - drLo);
-      const drPos = (b.c - drLo) / drRng;
-
-      const prev20 = m15.slice(i - 22, i - 2);
-      const pHi20 = Math.max(...prev20.map(x => x.h));
-      const pLo20 = Math.min(...prev20.map(x => x.l));
-      const rec6 = m15.slice(i - 5, i + 1);
-
-      const grps = new Set();
-      let modelTag = '';
-
-      // Group A: Liquidity Sweep / Turtle Soup
-      if ((isLong && rec6.some(x => x.l < pLo20) && b.c > pLo20) || (!isLong && rec6.some(x => x.h > pHi20) && b.c < pHi20)) {
-        grps.add('A'); modelTag = 'Sweep/Turtle';
-      }
-
-      // Group B: FVG / Rejection Block
-      const rng = Math.max(1e-9, b.h - b.l);
-      const lowerW = Math.min(b.o, b.c) - b.l;
-      const upperW = b.h - Math.max(b.o, b.c);
-      const hasRej = isLong ? (lowerW / rng >= 0.45) : (upperW / rng >= 0.45);
-      const hasFvg = m15.slice(Math.max(2, i - 6), i + 1).some((x, idx, arr) => {
-        if (idx < 2) return false;
-        const b0 = arr[idx - 2];
-        return isLong ? (x.l > b0.h && (x.l - b0.h) >= 0.08 * atr) : (x.h < b0.l && (b0.l - x.h) >= 0.08 * atr);
-      });
-      if (hasRej || hasFvg) { grps.add('B'); if (!modelTag) modelTag = hasFvg ? 'Disp+FVG' : 'Rejection'; }
-
-      // Group C: OTE / Premium-Discount
-      const pdOk = isLong ? (drPos <= 0.48) : (drPos >= 0.52);
-      if (pdOk) { grps.add('C'); if (!modelTag) modelTag = 'OTE/PD'; }
-
-      // Group D: HTF H1 alignment (latest closed H1 before bar i)
-      const h1Slice = h1.filter(x => x.t <= b.t);
-      if (h1Slice.length >= 20) {
-        const h1Bias = getBias(h1Slice.slice(-40));
-        if ((isLong && h1Bias === 'up') || (!isLong && h1Bias === 'dn')) {
-          grps.add('D');
-        }
-      }
-
-      if (grps.size >= 2) {
-        const recLo = Math.min(...rec6.map(x => x.l));
-        const recHi = Math.max(...rec6.map(x => x.h));
-        const plan = _smc18MkPlan(side, b.c, isLong ? recLo : recHi, atr);
-        if (plan && plan.slDist >= 0.4 * atr && plan.slDist <= 3.0 * atr) {
-          open = {
-            side,
-            entryIdx: i,
-            entryT: b.t,
-            entry: plan.entry,
-            sl: plan.sl,
-            tp1: plan.tp1,
-            tp2: plan.tp2,
-            slDist: plan.slDist,
-            rr1: 1.5,
-            rr2: 2.5,
-            tp1Hit: false,
-            groups: Array.from(grps),
-            modelTag: `${modelTag || 'SMC'} (${grps.size}/4)`,
-            revName: rev.name || rev.tag || 'REV',
-            status: 'OPEN',
-            pnlR: 0
-          };
-        }
+      // 2) Call EXACT SAME live evaluator on historical slice <= i (T15 parity!)
+      const m15Slice = m15.slice(Math.max(0, i - 130), i + 1);
+      const ev = _smc18EvalModelsAt(sym, m15Slice, h1, h4);
+      if (ev.ok && ev.isConfirmed && ev.topModel && ev.topPlan) {
+        const m = ev.topModel, p = ev.topPlan;
+        open = {
+          modelNum: m.num,
+          modelName: m.name,
+          grp: m.grp,
+          family: m.family,
+          side: p.side,
+          entryType: p.entryType,
+          filled: p.entryType === 'market-on-close',
+          signalIdx: i,
+          entryIdx: i + 1,
+          entryT: b.t,
+          entry: p.entry,
+          sl: p.sl,
+          tp1: p.tp1,
+          tp2: p.tp2,
+          slDist: p.slDist,
+          rr1: p.rr1,
+          rr2: p.rr2,
+          tp1Hit: false,
+          revName: ev.bestRev ? `${ev.bestRev.name} (${ev.bestRev.tf})` : '—',
+          status: 'OPEN',
+          pnlR: 0
+        };
       }
     }
 
     const stats = _smc18CalcStats(trades);
     const grpStats = {};
-    for (const g of ['A', 'B', 'C', 'D']) {
-      grpStats[g] = _smc18CalcStats(trades.filter(t => t.groups.includes(g)));
+    for (const g of ['A', 'B', 'C', 'D']) grpStats[g] = _smc18CalcStats(trades.filter(t => t.grp === g));
+    const modelStats = {};
+    for (const t of trades) {
+      if (!modelStats[t.modelNum]) modelStats[t.modelNum] = [];
+      modelStats[t.modelNum].push(t);
     }
-    return { ok: true, trades, stats, grpStats, barsTested: m15.length - startIdx };
+    const modelSummary = Object.entries(modelStats).map(([num, arr]) => ({
+      num: Number(num),
+      name: arr[0].modelName,
+      stats: _smc18CalcStats(arr)
+    })).sort((a, b) => b.stats.total - a.stats.total);
+
+    return { ok: true, trades, stats, grpStats, modelSummary, barsTested: m15.length - startIdx };
   }
 
   function renderSmc18Card() {
@@ -8899,31 +9410,29 @@
     const res = _smc18EvalModels(sym);
     const journalAll = _smc18SyncJournal(sym, res);
     const journal = journalAll.filter(t => t.sym === sym).slice().reverse();
-    const jStats = _smc18CalcStats(journal);
+    const confirmedJournal = journal.filter(t => t.source === 'AUTO-CONFIRMED' || t.source === 'MANUAL-CONFIRMED');
+    const jStats = _smc18CalcStats(confirmedJournal);
     const bt = _smc18RunBacktest(sym);
 
     if (!res.ok) {
       badge.className = 'acc-pill low';
-      badge.textContent = 'THIẾU NẾN';
-      host.innerHTML = `<div class="ote-verdict ote-warn">Chưa đủ nến đóng M15/H1 để đánh giá 18 mô hình SMC.</div>`;
+      badge.textContent = 'DATA_INSUFFICIENT';
+      host.innerHTML = `<div class="ote-verdict ote-stop"><b>DATA_INSUFFICIENT:</b> Thiếu dữ liệu nến đóng M15/H1 hoặc ATR(14).</div>`;
       return;
     }
 
-    let bCls = 'mid', bTxt = `QUAN SÁT (${res.independentGroups}/4)`;
+    let bCls = 'mid', bTxt = res.status;
     let vCls = 'ote-warn';
-    let vTxt = `Khớp <b>${res.matchedCount}/18</b> mô hình (${res.independentGroups}/4 nhóm). `;
-    if (res.isConfirmed) {
-      bCls = 'high';
-      bTxt = `XÁC NHẬN ${res.dominant === 'long' ? 'BUY' : 'SELL'}`;
-      vCls = 'ote-ok';
-      vTxt += `Nến xác nhận <b>${res.bestRev.name} (${res.bestRev.tf} · ${res.bestRev.grade} ${res.bestRev.pct}%)</b>!`;
-    } else if (res.dominant === 'conflict') {
-      vTxt += 'Xung đột BUY/SELL giữa các nhóm.';
-    } else if ((res.dominant === 'long' || res.dominant === 'short') && res.independentGroups >= 2) {
-      bTxt = `CHỜ NẾN (${res.dominant === 'long' ? 'BUY' : 'SELL'})`;
-      vTxt += `Chờ nến đảo chiều ${res.dominant === 'long' ? 'TĂNG' : 'GIẢM'} đóng cửa xác nhận.`;
-    } else {
-      vTxt += 'Cần ≥ 2/4 nhóm độc lập + nến đảo chiều.';
+    let vTxt = `Khớp <b>${res.matchedCount}/18</b> (${res.independentFamilies.length} family: ${res.independentFamilies.join(', ') || '—'}). `;
+    if (res.conflict) {
+      bCls = 'low'; bTxt = 'CONFLICT / NO TRADE'; vCls = 'ote-stop';
+      vTxt += 'Bằng chứng LONG/SHORT mâu thuẫn — đứng ngoài!';
+    } else if (res.isConfirmed) {
+      bCls = 'high'; bTxt = `CONFIRMED ${res.dominant === 'long' ? 'BUY' : 'SELL'}`; vCls = 'ote-ok';
+      vTxt += `Trigger <b>${res.bestRev.name} (${res.bestRev.tf} · ${res.bestRev.grade})</b> sau vùng setup!`;
+    } else if (res.topPlan) {
+      bTxt = 'WAIT_CONFIRM';
+      vTxt += `<b>KẾ HOẠCH THAM KHẢO – CHƯA XÁC NHẬN.</b>`;
     }
 
     badge.className = `acc-pill ${bCls}`;
@@ -8933,12 +9442,11 @@
     const tab = state.smc18Tab || 'models';
     const tabBar = `<div class="s18-tabs">
       <button type="button" class="s18-tab ${tab === 'models' ? 'active' : ''}" data-s18tab="models">18 Mô hình (${res.matchedCount})</button>
-      <button type="button" class="s18-tab ${tab === 'journal' ? 'active' : ''}" data-s18tab="journal">Nhật ký (${jStats.total + jStats.open})</button>
+      <button type="button" class="s18-tab ${tab === 'journal' ? 'active' : ''}" data-s18tab="journal">Nhật ký (${journal.length})</button>
       <button type="button" class="s18-tab ${tab === 'bt' ? 'active' : ''}" data-s18tab="bt">Backtest (${bt.stats.total})</button>
     </div>`;
 
     let bodyHtml = '';
-
     if (tab === 'models') {
       const topP = res.topPlan;
       const flt = state.smc18Filter || 'all';
@@ -8949,21 +9457,20 @@
         return m.grp === flt;
       });
       const rowsHtml = shown.map(m => {
-        const sTag = !m.active
-          ? '<span class="s18-pill idle">—</span>'
-          : (m.confirmed
-            ? `<span class="s18-pill ${m.side === 'long' ? 'buy' : 'sell'}">✓ ${m.side === 'long' ? 'BUY' : 'SELL'}</span>`
-            : `<span class="s18-pill wait">${m.side === 'long' ? '▲' : '▼'} Chờ nến</span>`);
+        const stCls = m.state === 'CONFIRMED' ? (m.side === 'long' ? 'buy' : 'sell') : (m.state === 'WAIT_CONFIRM' || m.state === 'CANDIDATE' ? 'wait' : 'idle');
+        const pill = `<span class="s18-pill ${stCls}">${m.state}</span>`;
+        const zStr = Number.isFinite(m.zoneLow) ? `Vùng [${fmtP(m.zoneLow, sym)}–${fmtP(m.zoneHigh, sym)}]` : '';
+        const invStr = Number.isFinite(m.invalidationPrice) ? ` · Inv ${fmtP(m.invalidationPrice, sym)}` : '';
+        const revStr = m.rev ? `<span class="s18-rev">🕯 ${m.rev.name} (${m.rev.tf}·${m.rev.grade})</span>` : '';
         const planLine = m.plan
-          ? `<div class="s18-plan mono">E:${fmtP(m.plan.entry, sym)} · SL:<span class="down">${fmtP(m.plan.sl, sym)}</span> · TP1:<span class="up">${fmtP(m.plan.tp1, sym)}</span> (${m.plan.rr1.toFixed(1)}R) · TP2:<span class="up">${fmtP(m.plan.tp2, sym)}</span> (${m.plan.rr2.toFixed(1)}R)</div>`
+          ? `<div class="s18-plan mono">${m.plan.entryType} · E:${fmtP(m.plan.entry, sym)} · SL:<span class="down">${fmtP(m.plan.sl, sym)}</span> · TP1:<span class="up">${fmtP(m.plan.tp1, sym)}</span> (${m.plan.rr1.toFixed(1)}R) · TP2:<span class="up">${fmtP(m.plan.tp2, sym)}</span> (${m.plan.rr2.toFixed(1)}R)</div>`
           : '';
-        const revLine = m.rev ? `<span class="s18-rev">🕯 ${m.rev.name} (${m.rev.tf}·${m.rev.grade})</span>` : '';
         return `<div class="s18-row ${m.confirmed ? 'is-conf' : (m.active ? 'is-act' : '')}">
           <div class="s18-top">
-            <span class="s18-name"><b>${m.num}.</b> <em class="s18-grp">${m.grp}</em> ${m.name}</span>
-            ${sTag}
+            <span class="s18-name"><b>${m.num}.</b> <em class="s18-grp">${m.grp}·${m.family}</em> ${m.name}</span>
+            ${pill}
           </div>
-          <div class="s18-note">${m.note} ${revLine}</div>
+          <div class="s18-note">${m.note} ${zStr}${invStr} ${revStr} ${m.score ? `· <b>${m.score}đ</b>` : ''}</div>
           ${planLine}
         </div>`;
       }).join('');
@@ -8972,15 +9479,15 @@
         <div class="ote-verdict ${vCls}">${vTxt}</div>
         ${topP ? `
         <div class="ote-grid">
-          <div class="ote-cell"><div class="ote-lbl">Setup ưu tiên (#${res.topModel.num})</div><div class="ote-val ${topP.side === 'long' ? 'up' : 'down'}">${topP.side === 'long' ? 'BUY' : 'SELL'} · Nhóm ${res.topModel.grp}</div></div>
-          <div class="ote-cell"><div class="ote-lbl">Entry</div><div class="ote-val mono">${fmtP(topP.entry, sym)}</div></div>
-          <div class="ote-cell"><div class="ote-lbl">SL (±0.10 ATR)</div><div class="ote-val mono down">${fmtP(topP.sl, sym)}</div></div>
-          <div class="ote-cell"><div class="ote-lbl">TP1 (${topP.rr1.toFixed(1)}R)</div><div class="ote-val mono up">${fmtP(topP.tp1, sym)}</div></div>
-          <div class="ote-cell"><div class="ote-lbl">TP2 (${topP.rr2.toFixed(1)}R)</div><div class="ote-val mono up">${fmtP(topP.tp2, sym)}</div></div>
-          <div class="ote-cell"><div class="ote-lbl">Winrate BT / NK</div><div class="ote-val mono">${bt.stats.total ? bt.stats.wr.toFixed(0) + '%' : '—'} / ${jStats.total ? jStats.wr.toFixed(0) + '%' : '—'}</div></div>
+          <div class="ote-cell"><div class="ote-lbl">Setup #${res.topModel.num} (${res.topModel.score}đ)</div><div class="ote-val ${topP.side === 'long' ? 'up' : 'down'}">${topP.side.toUpperCase()} · ${res.topModel.state}</div></div>
+          <div class="ote-cell"><div class="ote-lbl">Entry (${topP.entryType})</div><div class="ote-val mono">${fmtP(topP.entry, sym)}</div></div>
+          <div class="ote-cell"><div class="ote-lbl">SL (${topP.slBasis})</div><div class="ote-val mono down">${fmtP(topP.sl, sym)}</div></div>
+          <div class="ote-cell"><div class="ote-lbl">TP1 (${topP.tp1Src})</div><div class="ote-val mono up">${fmtP(topP.tp1, sym)}</div></div>
+          <div class="ote-cell"><div class="ote-lbl">TP2 (${topP.tp2Src})</div><div class="ote-val mono up">${fmtP(topP.tp2, sym)}</div></div>
+          <div class="ote-cell"><div class="ote-lbl">WR Backtest / NK</div><div class="ote-val mono">${bt.stats.total ? bt.stats.wr.toFixed(0) + '%' : '—'} / ${jStats.total ? jStats.wr.toFixed(0) + '%' : '—'}</div></div>
         </div>
         <div style="display:flex;gap:5px;margin-bottom:6px">
-          <button type="button" class="btn-sec ote-act-btn" id="s18BtnLogTop">📌 Ghi lệnh vào nhật ký</button>
+          <button type="button" class="btn-sec ote-act-btn" id="s18BtnLogTop">${res.isConfirmed ? '📌 Ghi lệnh CONFIRMED' : '📝 Ghi MANUAL-PENDING'}</button>
         </div>` : ''}
         <div class="s18-flt-row">
           ${[['all', 'Tất cả'], ['conf', `XN (${res.confirmedCount})`], ['active', `Khớp (${res.matchedCount})`], ['A', 'A'], ['B', 'B'], ['C', 'C'], ['D', 'D']].map(([k, l]) =>
@@ -8991,6 +9498,7 @@
       `;
     } else if (tab === 'journal') {
       const jRows = journal.map(t => {
+        const srcTag = `<em class="s18-grp">${t.source || 'AUTO-CONFIRMED'}</em>`;
         const stLbl = t.status === 'OPEN'
           ? (t.tp1Hit ? '<span class="s18-pill buy">OPEN · TP1✓</span>' : '<span class="s18-pill wait">OPEN</span>')
           : (t.pnlR >= 0 ? `<span class="s18-pill buy">${t.status.replace('WIN_', '')} +${t.pnlR}R</span>` : `<span class="s18-pill sell">SL ${t.pnlR}R</span>`);
@@ -9004,7 +9512,7 @@
           : `<div class="s18-j-acts"><button type="button" class="btn-sec ote-act-btn" data-s18j="del|${t.id}">Xóa</button></div>`;
         return `<div class="s18-row ${t.status === 'OPEN' ? 'is-act' : (t.pnlR > 0 ? 'is-conf' : '')}">
           <div class="s18-top">
-            <span class="s18-name"><b>${t.side === 'long' ? '▲ BUY' : '▼ SELL'}</b> #${t.modelNum} ${t.modelName}</span>
+            <span class="s18-name"><b>${t.side === 'long' ? '▲ BUY' : '▼ SELL'}</b> #${t.modelNum} ${srcTag}</span>
             ${stLbl}
           </div>
           <div class="s18-note">${_smc18FmtTime(t.entryT)} · 🕯 ${t.revName || '—'}</div>
@@ -9015,16 +9523,16 @@
 
       bodyHtml = `
         <div class="ote-grid">
-          <div class="ote-cell"><div class="ote-lbl">Winrate Nhật ký</div><div class="ote-val mono ${jStats.wr >= 50 ? 'up' : 'down'}">${jStats.total ? jStats.wr.toFixed(1) + '%' : '—'}</div></div>
-          <div class="ote-cell"><div class="ote-lbl">Thắng / Thua / Mở</div><div class="ote-val mono">${jStats.wins}W / ${jStats.losses}L / ${jStats.open}O</div></div>
-          <div class="ote-cell"><div class="ote-lbl">Tổng Net R</div><div class="ote-val mono ${jStats.netR >= 0 ? 'up' : 'down'}">${jStats.netR >= 0 ? '+' : ''}${jStats.netR.toFixed(2)}R</div></div>
-          <div class="ote-cell"><div class="ote-lbl">Profit Factor / DD</div><div class="ote-val mono">${jStats.pf.toFixed(2)} / -${jStats.maxDd.toFixed(1)}R</div></div>
+          <div class="ote-cell"><div class="ote-lbl">WR (Chỉ CONFIRMED)</div><div class="ote-val mono ${jStats.wr >= 50 ? 'up' : 'down'}">${jStats.total ? jStats.wr.toFixed(1) + '%' : '—'}</div></div>
+          <div class="ote-cell"><div class="ote-lbl">W / L / Open</div><div class="ote-val mono">${jStats.wins}W / ${jStats.losses}L / ${jStats.open}O</div></div>
+          <div class="ote-cell"><div class="ote-lbl">Net R</div><div class="ote-val mono ${jStats.netR >= 0 ? 'up' : 'down'}">${jStats.netR >= 0 ? '+' : ''}${jStats.netR.toFixed(2)}R</div></div>
+          <div class="ote-cell"><div class="ote-lbl">PF / Max DD</div><div class="ote-val mono">${jStats.pf.toFixed(2)} / -${jStats.maxDd.toFixed(1)}R</div></div>
         </div>
         <div style="display:flex;gap:5px;margin-bottom:6px">
-          ${res.topPlan ? `<button type="button" class="btn-sec ote-act-btn" id="s18BtnLogTop">+ Ghi kèo hiện tại</button>` : ''}
+          ${res.topPlan ? `<button type="button" class="btn-sec ote-act-btn" id="s18BtnLogTop">${res.isConfirmed ? '+ Ghi CONFIRMED' : '+ Ghi PENDING'}</button>` : ''}
           <button type="button" class="btn-sec ote-act-btn" id="s18BtnClearJ">Xóa nhật ký mã này</button>
         </div>
-        <div class="s18-list">${jRows || '<div class="s18-empty">Chưa có lệnh nào trong nhật ký. Hệ thống tự ghi khi ≥2 nhóm SMC + nến đảo chiều xác nhận.</div>'}</div>
+        <div class="s18-list">${jRows || '<div class="s18-empty">Chưa có lệnh. Hệ thống tách riêng AUTO-CONFIRMED và MANUAL-PENDING.</div>'}</div>
       `;
     } else {
       const s = bt.stats;
@@ -9032,31 +9540,35 @@
         const gs = bt.grpStats[g] || { total: 0, wins: 0, wr: 0, netR: 0 };
         return `<div class="s18-bt-g"><b>Nhóm ${g}</b><span class="mono">${gs.total ? `${gs.wr.toFixed(0)}% (${gs.wins}/${gs.total}) · ${gs.netR >= 0 ? '+' : ''}${gs.netR.toFixed(1)}R` : '—'}</span></div>`;
       }).join('');
+      const mHtml = (bt.modelSummary || []).slice(0, 6).map(x =>
+        `<div class="s18-bt-g"><b>#${x.num} ${x.name.slice(0, 14)}</b><span class="mono">${x.stats.wr.toFixed(0)}% (${x.stats.wins}/${x.stats.total})</span></div>`
+      ).join('');
       const btRows = bt.trades.slice(-15).reverse().map(t =>
         `<div class="s18-row ${t.pnlR > 0 ? 'is-conf' : ''}">
           <div class="s18-top">
-            <span class="s18-name"><b>${t.side === 'long' ? '▲ BUY' : '▼ SELL'}</b> ${t.modelTag}</span>
+            <span class="s18-name"><b>${t.side === 'long' ? '▲ BUY' : '▼ SELL'}</b> #${t.modelNum} ${t.modelName}</span>
             <span class="s18-pill ${t.pnlR > 0 ? 'buy' : 'sell'}">${t.pnlR > 0 ? '+' : ''}${t.pnlR.toFixed(2)}R</span>
           </div>
-          <div class="s18-note">${_smc18FmtTime(t.entryT)} → ${_smc18FmtTime(t.exitT)} · 🕯 ${t.revName}</div>
+          <div class="s18-note">${_smc18FmtTime(t.entryT)} → ${_smc18FmtTime(t.exitT)} · ${t.entryType} · 🕯 ${t.revName}</div>
           <div class="s18-plan mono">E:${fmtP(t.entry, sym)} · SL:${fmtP(t.sl, sym)} · TP1:${fmtP(t.tp1, sym)} · TP2:${fmtP(t.tp2, sym)}</div>
         </div>`
       ).join('');
 
       bodyHtml = `
         <div class="ote-grid">
-          <div class="ote-cell"><div class="ote-lbl">Winrate Backtest</div><div class="ote-val mono ${s.wr >= 50 ? 'up' : 'down'}">${s.total ? s.wr.toFixed(1) + '%' : '—'}</div></div>
-          <div class="ote-cell"><div class="ote-lbl">Lệnh (Thắng/Thua)</div><div class="ote-val mono">${s.total} (${s.wins}W/${s.losses}L)</div></div>
+          <div class="ote-cell"><div class="ote-lbl">Winrate Parity V15</div><div class="ote-val mono ${s.wr >= 50 ? 'up' : 'down'}">${s.total ? s.wr.toFixed(1) + '%' : '—'}</div></div>
+          <div class="ote-cell"><div class="ote-lbl">Lệnh (W/L)</div><div class="ote-val mono">${s.total} (${s.wins}W/${s.losses}L)</div></div>
           <div class="ote-cell"><div class="ote-lbl">Net R / Avg R</div><div class="ote-val mono ${s.netR >= 0 ? 'up' : 'down'}">${s.netR >= 0 ? '+' : ''}${s.netR.toFixed(2)}R / ${s.avgR.toFixed(2)}R</div></div>
           <div class="ote-cell"><div class="ote-lbl">PF / Max DD</div><div class="ote-val mono">${s.pf.toFixed(2)} / -${s.maxDd.toFixed(1)}R</div></div>
         </div>
         <div class="s18-bt-grps">${gHtml}</div>
-        <div class="s18-foot" style="margin-bottom:5px">Replay ${bt.barsTested || 0} nến M15 đã đóng (no look-ahead, khớp SL trước nếu cùng chạm TP/SL, 50% TP1 1.5R / 50% TP2 2.5R).</div>
-        <div class="s18-list">${btRows || '<div class="s18-empty">Chưa đủ mẫu lệnh trong lịch sử nến hiện tải.</div>'}</div>
+        ${mHtml ? `<div class="s18-foot" style="margin:3px 0 2px;font-weight:700">Thống kê theo mô hình:</div><div class="s18-bt-grps">${mHtml}</div>` : ''}
+        <div class="s18-foot" style="margin-bottom:5px">Replay ${bt.barsTested || 0} nến M15 gọi trực tiếp evaluator 18 mô hình live (T15 parity · SL trước nếu cùng chạm TP/SL).</div>
+        <div class="s18-list">${btRows || '<div class="s18-empty">Chưa đủ mẫu lệnh CONFIRMED trong lịch sử nến hiện tải.</div>'}</div>
       `;
     }
 
-    host.innerHTML = `${tabBar}${bodyHtml}<div class="s18-foot">Nguyên tắc chống đếm trùng: 18 mô hình quy chiếu 4 nhóm độc lập (A/B/C/D), chỉ tính nến đóng và yêu cầu nến đảo chiều xác nhận.</div>`;
+    host.innerHTML = `${tabBar}${bodyHtml}<div class="s18-foot">V15.0: OB/FVG/IFVG lifecycle thật · Xác nhận nến đúng thứ tự &amp; vùng · Chống đếm trùng theo Evidence Family · Parity Live/Backtest.</div>`;
 
     host.querySelectorAll('[data-s18tab]').forEach(btn => {
       btn.addEventListener('click', () => { state.smc18Tab = btn.dataset.s18tab; renderSmc18Card(); });
@@ -9074,23 +9586,17 @@
           key: `${sym}|manual|${Date.now()}`,
           id: `${Date.now()}_${Math.floor(Math.random() * 999)}`,
           sym,
+          source: res.isConfirmed ? 'MANUAL-CONFIRMED' : 'MANUAL-PENDING',
           modelNum: m.num,
           modelName: m.name,
           grp: m.grp,
+          eventIds: m.eventIds,
           side: p.side,
-          entry: p.entry,
-          sl: p.sl,
-          tp1: p.tp1,
-          tp2: p.tp2,
-          rr1: +p.rr1.toFixed(2),
-          rr2: +p.rr2.toFixed(2),
-          revName: res.bestRev ? `${res.bestRev.name} (${res.bestRev.tf} ${res.bestRev.grade})` : 'Thủ công',
+          entry: p.entry, sl: p.sl, tp1: p.tp1, tp2: p.tp2,
+          rr1: +p.rr1.toFixed(2), rr2: +p.rr2.toFixed(2),
+          revName: res.bestRev ? `${res.bestRev.name} (${res.bestRev.tf} ${res.bestRev.grade})` : 'Chưa xác nhận',
           entryT: m15.length ? m15[m15.length - 1].t : Date.now(),
-          exitT: 0,
-          exitP: null,
-          tp1Hit: false,
-          status: 'OPEN',
-          pnlR: 0
+          exitT: 0, exitP: null, tp1Hit: false, status: 'OPEN', pnlR: 0
         });
         _smc18SaveJournal(list);
         state.smc18Tab = 'journal';
@@ -9100,8 +9606,7 @@
     const clrBtn = $('#s18BtnClearJ');
     if (clrBtn) {
       clrBtn.addEventListener('click', () => {
-        const list = _smc18LoadJournal().filter(x => x.sym !== sym);
-        _smc18SaveJournal(list);
+        _smc18SaveJournal(_smc18LoadJournal().filter(x => x.sym !== sym));
         renderSmc18Card();
       });
     }
