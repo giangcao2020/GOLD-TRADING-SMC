@@ -2,6 +2,7 @@
 
 require('dotenv').config();
 const http = require('http');
+const https = require('https');
 const crypto = require('crypto');
 const WebSocket = require('ws');
 
@@ -24,7 +25,7 @@ let lastPrice = null;
 let lastBid = null;
 let lastAsk = null;
 let lastTickTime = null;
-const SERVER_VERSION = '1.4-diag';
+const SERVER_VERSION = '1.5-auto-subproto';
 const diag = {
   lastWsUrl: '',
   lastOpenAt: null,
@@ -36,6 +37,7 @@ const diag = {
   closeCount: 0,
   lastErrorEvent: '',
   httpProbe: null,
+  serverSubprotocol: '',
 };
 
 function hasEnvCreds() {
@@ -277,6 +279,51 @@ function scheduleReconnect() {
   }, wait);
 }
 
+function detectWsSubprotocol(accessPoint, wsPath, { apiKey, secretKey }) {
+  return new Promise((resolve) => {
+    const signed = signExnessRequest({
+      method: 'GET',
+      path: wsPath,
+      query: '',
+      body: '',
+      apiKey,
+      privateKey: secretKey,
+      idempotencyKey: '',
+    });
+    const req = https.request({
+      hostname: accessPoint.split(':')[0],
+      port: Number(accessPoint.split(':')[1] || 443),
+      path: wsPath,
+      method: 'GET',
+      headers: {
+        ...signed,
+        Connection: 'Upgrade',
+        Upgrade: 'websocket',
+        'Sec-WebSocket-Version': '13',
+        'Sec-WebSocket-Key': crypto.randomBytes(16).toString('base64'),
+      },
+      timeout: 8000,
+    });
+    const done = (proto) => {
+      try { req.destroy(); } catch (e) {}
+      resolve(proto || '');
+    };
+    req.on('upgrade', (res, socket) => {
+      const proto = String(res.headers['sec-websocket-protocol'] || '').split(',')[0].trim();
+      try { socket.destroy(); } catch (e) {}
+      resolve(proto);
+    });
+    req.on('response', (res) => {
+      const proto = String(res.headers['sec-websocket-protocol'] || '').split(',')[0].trim();
+      res.resume();
+      done(proto);
+    });
+    req.on('error', () => done(''));
+    req.on('timeout', () => done(''));
+    req.end();
+  });
+}
+
 async function connectExnessStream() {
   const { accountId, apiKey, secretKey, instrument } = currentCreds;
   if (!accountId || !apiKey || !secretKey) {
@@ -301,8 +348,32 @@ async function connectExnessStream() {
   diag.lastWsUrl = wsUrl;
   console.log(`[Exness] Connecting ${wsUrl} ...`);
 
-  const ws = new WebSocket(wsUrl, { headers, perMessageDeflate: false, handshakeTimeout: 10000 });
+  let subproto = diag.serverSubprotocol || '';
+  if (!subproto) {
+    subproto = await detectWsSubprotocol(accessPoint, wsPath, { apiKey, secretKey });
+    if (subproto) {
+      diag.serverSubprotocol = subproto;
+      console.log(`[Exness] Auto-detected Sec-WebSocket-Protocol: ${subproto}`);
+    }
+  }
+  const freshHeaders = signExnessRequest({
+    method: 'GET',
+    path: wsPath,
+    query: '',
+    body: '',
+    apiKey,
+    privateKey: secretKey,
+    idempotencyKey: '',
+  });
+  const ws = subproto
+    ? new WebSocket(wsUrl, [subproto], { headers: freshHeaders, perMessageDeflate: false, handshakeTimeout: 10000 })
+    : new WebSocket(wsUrl, { headers: freshHeaders, perMessageDeflate: false, handshakeTimeout: 10000 });
   exnessWs = ws;
+
+  ws.on('upgrade', (res) => {
+    const sp = res.headers && res.headers['sec-websocket-protocol'];
+    if (sp) diag.serverSubprotocol = String(sp);
+  });
 
   ws.on('open', () => {
     if (ws !== exnessWs) return;
