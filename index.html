@@ -4,7 +4,7 @@
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
 <title>XAUUSD / BTCUSDT SMC PRO V14.9 AI — Vĩ mô · DXY · Lạm phát · Chỉ báo · Fibo · Pivot</title>
-<link rel="stylesheet" href="style.css?v=103" />
+<link rel="stylesheet" href="style.css?v=105" />
 
 
 
@@ -524,8 +524,6 @@
           <div id="indicatorConfluenceBody"></div>
         </div>
         <div class="card" id="fibExtLiveCard" style="margin-bottom:8px"></div>
-        <div class="card" id="swingFibListCard" style="margin-bottom:8px;padding:10px 10px 9px"></div>
-
                 <div class="card" id="aeKeyLevelsCard">
           <div class="card-hd">
             <span>🧭 Phụ trợ SMC: Vùng Phản Ứng (Key Levels)</span>
@@ -553,9 +551,8 @@
             <span id="smcFilterTitle">Báo cáo SMC</span>
             <span id="smcAccBadge" class="acc-pill">--%</span>
           </div>
-          <div class="setup-report-tabs cols-2" style="display:grid;grid-template-columns:1fr 1fr;gap:6px">
-            <button class="setup-rep-btn active" data-srep="h4">Swing H4/M15</button>
-            <button class="setup-rep-btn" data-srep="intraday">Intraday H1/M15</button>
+          <div class="setup-report-tabs cols-1" style="display:grid;grid-template-columns:1fr;gap:6px">
+            <button class="setup-rep-btn active" data-srep="intraday">Intraday H1/M15</button>
           </div>
           <div id="smcFilterSummary"></div>
           <div class="flt-side-tabs">
@@ -610,6 +607,22 @@
             <span id="mtfStatus" style="color:var(--gold)">--</span>
           </div>
           <div class="mtf-grid" id="mtfGrid"></div>
+        </div>
+
+        <div class="card" id="oteMethodCard">
+          <div class="card-hd">
+            <span>🎯 Chiến lược OTE 0.705 (H4 · H1 → M15)</span>
+            <span id="oteMethodBadge" class="acc-pill mid" style="font-size:9px">Đang tính…</span>
+          </div>
+          <div id="oteMethodBody"></div>
+        </div>
+
+        <div class="card" id="smcSpecCard">
+          <div class="card-hd">
+            <span>⚙️ Chiến lược SMC v1.0 (Đặc tả máy kiểm tra)</span>
+            <span id="smcSpecBadge" class="acc-pill mid" style="font-size:9px">Đang tính…</span>
+          </div>
+          <div id="smcSpecBody"></div>
         </div>
 
         <div class="card">
@@ -937,7 +950,7 @@
 
 <div id="toast"></div>
 
-<script src="app.js?v=234"></script>
+<script src="app.js?v=236"></script>
 <script src="macro_dxy.js?v=1"></script>
 <script src="ai_analyzer.js?v=8"></script>
 </body>

@@ -168,7 +168,7 @@
     customBots: storage.get('t49_custom_bots_v30', []),
     sigFilter: 'all',
     entryFilterSide: 'auto',
-    activeSetupReport: 'h4', // 'h1' | 'h4'
+    activeSetupReport: 'intraday', // only Intraday H1/M15 (removed Swing H4/M15)
     shSetup: 'smc',
     repMode: 'week', // 'intraday' | 'h1' | 'h4'
     allSignals: [],
@@ -7290,6 +7290,8 @@
     syncTfButtonsUI();
     try { renderChart(); } catch (e) { console.error('renderChart error:', e); }
     try { renderWatchlist(); } catch (e) { console.error('renderWatchlist error:', e); }
+    try { renderOteMethodCard(); } catch (e) { console.error('renderOteMethodCard error:', e); }
+    try { renderSmcSpecCard(); } catch (e) { console.error('renderSmcSpecCard error:', e); }
     try { renderSignalsPanel(); } catch (e) { console.error('renderSignalsPanel error:', e); }
     try { renderFibExtLiveCard(); } catch (e) { console.error('renderFibExtLiveCard error:', e); }
     try { runAutoBots(); } catch (e) { console.error('runAutoBots error:', e); }
@@ -7318,6 +7320,883 @@
     if ($('#xauFeedStatus')) {
       if (_isBtc) $('#xauFeedStatus').textContent = 'Binance · BTCUSDT';
       else if (typeof updateXauFeedStatus === 'function') updateXauFeedStatus();
+    }
+  }
+
+
+  // ==================== PHƯƠNG PHÁP GIAO DỊCH OTE 0.705 (TAB DANH SÁCH) ====================
+  const OTE_METHOD_STORAGE_KEY = 't49_ote_method_v1';
+
+  function _oteTodayKeyVn() {
+    try {
+      const d = new Date(Date.now() + 7 * 3600 * 1000);
+      return d.toISOString().slice(0, 10);
+    } catch (_) {
+      return new Date().toISOString().slice(0, 10);
+    }
+  }
+
+  function _oteLoadState() {
+    const today = _oteTodayKeyVn();
+    const def = { capital: 10000, date: today, dailyPnlPct: 0, tradesToday: 0, usedWaves: {} };
+    try {
+      const raw = JSON.parse(localStorage.getItem(OTE_METHOD_STORAGE_KEY) || 'null');
+      if (!raw || typeof raw !== 'object') return def;
+      if (raw.date !== today) {
+        return {
+          capital: (Number(raw.capital) > 0) ? Number(raw.capital) : 10000,
+          date: today,
+          dailyPnlPct: 0,
+          tradesToday: 0,
+          usedWaves: {}
+        };
+      }
+      return {
+        capital: (Number(raw.capital) > 0) ? Number(raw.capital) : 10000,
+        date: today,
+        dailyPnlPct: Number.isFinite(Number(raw.dailyPnlPct)) ? Number(raw.dailyPnlPct) : 0,
+        tradesToday: Math.max(0, Math.floor(Number(raw.tradesToday) || 0)),
+        usedWaves: (raw.usedWaves && typeof raw.usedWaves === 'object') ? raw.usedWaves : {}
+      };
+    } catch (_) {
+      return def;
+    }
+  }
+
+  function _oteSaveState(st) {
+    try { localStorage.setItem(OTE_METHOD_STORAGE_KEY, JSON.stringify(st)); } catch (_) {}
+  }
+
+  function _oteFindM15Wave(sym, targetSide, m15Closed, livePrice) {
+    // 1) Try existing locked Fib Ext wave on M15 first
+    try {
+      const ev = _fibExtEvalFrame({ tf: '15m', label: 'M15', indKey: 'fibext_m15' }, livePrice);
+      const ext = ev && ev.ext;
+      if (ext && ext.A && ext.B && ext.side === targetSide) {
+        const aP = Number(ext.A.price);
+        const bP = Number(ext.B.price);
+        const leg = Math.abs(bP - aP);
+        if (leg > 0) {
+          const cP = (ext.C && Number.isFinite(Number(ext.C.price))) ? Number(ext.C.price) : (Number.isFinite(Number(ext.anchorC)) ? Number(ext.anchorC) : NaN);
+          const ext085P = Number.isFinite(Number(ext.ext085)) ? Number(ext.ext085) : NaN;
+          const wKey = `${sym}|${targetSide}|${ext.A.t || 0}|${ext.B.t || 0}|${ext.C?.t || 0}`;
+          return {
+            source: 'Fib Ext M15',
+            side: targetSide,
+            aPrice: aP,
+            bPrice: bP,
+            cPrice: cP,
+            ext085: ext085P,
+            aTime: ext.A.t || 0,
+            bTime: ext.B.t || 0,
+            cTime: ext.C?.t || 0,
+            leg,
+            waveKey: wKey
+          };
+        }
+      }
+    } catch (_) {}
+
+    // 2) Fallback: latest closed M15 impulse leg (last 60 closed bars) matching direction
+    if (!m15Closed || m15Closed.length < 20) return null;
+    const win = m15Closed.slice(-60);
+    let hiIdx = 0, loIdx = 0;
+    for (let i = 1; i < win.length; i++) {
+      if (win[i].h > win[hiIdx].h) hiIdx = i;
+      if (win[i].l < win[loIdx].l) loIdx = i;
+    }
+    if (targetSide === 'long' && loIdx < hiIdx) {
+      const aP = win[loIdx].l;
+      const bP = win[hiIdx].h;
+      const leg = bP - aP;
+      if (leg > 0) {
+        let cLow = win[hiIdx].l, cT = win[hiIdx].t || 0;
+        for (let k = hiIdx + 1; k < win.length; k++) {
+          if (win[k].l < cLow) { cLow = win[k].l; cT = win[k].t || 0; }
+        }
+        if (hiIdx === win.length - 1) cLow = bP - 0.705 * leg;
+        return {
+          source: 'Swing M15 (60 nến)',
+          side: 'long',
+          aPrice: aP,
+          bPrice: bP,
+          cPrice: cLow,
+          ext085: cLow + 0.85 * leg,
+          aTime: win[loIdx].t || 0,
+          bTime: win[hiIdx].t || 0,
+          cTime: cT,
+          leg,
+          waveKey: `${sym}|long|${win[loIdx].t || 0}|${win[hiIdx].t || 0}`
+        };
+      }
+    }
+    if (targetSide === 'short' && hiIdx < loIdx) {
+      const aP = win[hiIdx].h;
+      const bP = win[loIdx].l;
+      const leg = aP - bP;
+      if (leg > 0) {
+        let cHigh = win[loIdx].h, cT = win[loIdx].t || 0;
+        for (let k = loIdx + 1; k < win.length; k++) {
+          if (win[k].h > cHigh) { cHigh = win[k].h; cT = win[k].t || 0; }
+        }
+        if (loIdx === win.length - 1) cHigh = bP + 0.705 * leg;
+        return {
+          source: 'Swing M15 (60 nến)',
+          side: 'short',
+          aPrice: aP,
+          bPrice: bP,
+          cPrice: cHigh,
+          ext085: cHigh - 0.85 * leg,
+          aTime: win[hiIdx].t || 0,
+          bTime: win[loIdx].t || 0,
+          cTime: cT,
+          leg,
+          waveKey: `${sym}|short|${win[hiIdx].t || 0}|${win[loIdx].t || 0}`
+        };
+      }
+    }
+    return null;
+  }
+
+  function renderOteMethodCard() {
+    const host = $('#oteMethodBody');
+    const badge = $('#oteMethodBadge');
+    if (!host || !badge) return;
+
+    const sym = state.sym;
+    const lbl = symMeta(sym).label;
+    const nowRef = Date.now();
+    const h4Closed = getClosedCandles(state.candles[keyOf(sym, '4h')] || [], '4h', nowRef);
+    const h1Closed = getClosedCandles(state.candles[keyOf(sym, '1h')] || [], '1h', nowRef);
+    const m15Closed = getClosedCandles(state.candles[keyOf(sym, '15m')] || [], '15m', nowRef);
+    const livePrice = state.ticker[sym]?.price || (m15Closed.length ? m15Closed[m15Closed.length - 1].c : NaN);
+
+    const h4Bias = h4Closed.length >= 20 ? getBias(h4Closed) : 'flat';
+    const h1Bias = h1Closed.length >= 20 ? getBias(h1Closed) : 'flat';
+    const dirTxt = (b) => b === 'up' ? '▲ TĂNG' : (b === 'dn' ? '▼ GIẢM' : '→ NGANG');
+    const dirCls = (b) => b === 'up' ? 'up' : (b === 'dn' ? 'down' : '');
+
+    const sameDir = (h4Bias === 'up' && h1Bias === 'up') || (h4Bias === 'dn' && h1Bias === 'dn');
+    const targetSide = sameDir ? (h4Bias === 'up' ? 'long' : 'short') : null;
+
+    const atrArr = calcATR(m15Closed, 14);
+    const atrM15 = atrArr.length ? Number(atrArr[atrArr.length - 1]) : NaN;
+    const minSlReq = Number.isFinite(atrM15) && atrM15 > 0 ? atrM15 * 0.8 : NaN;
+
+    const st = _oteLoadState();
+    const riskPct = 0.25;
+    const maxDailyLossPct = 1.0;
+    const riskUsd = st.capital * (riskPct / 100);
+    const dailyLocked = st.dailyPnlPct <= -maxDailyLossPct + 1e-9;
+
+    const wave = targetSide ? _oteFindM15Wave(sym, targetSide, m15Closed, livePrice) : null;
+    const waveUsed = !!(wave && st.usedWaves[wave.waveKey]);
+
+    let entry = NaN, sl = NaN, tp = NaN, cAnchor = NaN, slDist = NaN, tpDist = NaN, rr = NaN, slAtrRatio = NaN, slOk = false, lotEst = NaN;
+    if (wave) {
+      if (wave.side === 'long') {
+        entry = wave.bPrice - 0.705 * wave.leg;
+        sl = wave.bPrice - 0.79 * wave.leg;
+        cAnchor = Number.isFinite(wave.cPrice) ? wave.cPrice : entry;
+        tp = Number.isFinite(wave.ext085) ? wave.ext085 : (cAnchor + 0.85 * wave.leg);
+      } else {
+        entry = wave.bPrice + 0.705 * wave.leg;
+        sl = wave.bPrice + 0.79 * wave.leg;
+        cAnchor = Number.isFinite(wave.cPrice) ? wave.cPrice : entry;
+        tp = Number.isFinite(wave.ext085) ? wave.ext085 : (cAnchor - 0.85 * wave.leg);
+      }
+      slDist = Math.abs(entry - sl);
+      tpDist = Math.abs(tp - entry);
+      rr = slDist > 0 ? tpDist / slDist : NaN;
+      slAtrRatio = (Number.isFinite(atrM15) && atrM15 > 0) ? (slDist / atrM15) : NaN;
+      slOk = Number.isFinite(minSlReq) ? (slDist >= minSlReq) : false;
+      if (slDist > 0) {
+        lotEst = sym === 'PAXGUSDT' ? (riskUsd / (slDist * 100)) : (riskUsd / slDist);
+      }
+    }
+
+    // Overall status badge
+    let statusCls = 'low', statusTxt = 'NGHỈ (NGƯỢC PHA)', verdictCls = 'ote-warn', verdictMsg = 'H4 và H1 chưa cùng chiều — đứng ngoài chờ đồng thuận.';
+    if (dailyLocked) {
+      statusCls = 'low';
+      statusTxt = 'NGHỈ HÔM NAY (-1%)';
+      verdictCls = 'ote-stop';
+      verdictMsg = `Đã chạm giới hạn lỗ ${st.dailyPnlPct.toFixed(2)}% trong ngày — ngừng giao dịch đến ngày mai.`;
+    } else if (!sameDir) {
+      statusCls = 'mid';
+      statusTxt = 'NGHỈ (NGƯỢC PHA)';
+      verdictCls = 'ote-warn';
+      verdictMsg = 'H4 và H1 không cùng chiều (hoặc đi ngang) — nghỉ theo nguyên tắc.';
+    } else if (!wave) {
+      statusCls = 'mid';
+      statusTxt = `${targetSide === 'long' ? 'BUY' : 'SELL'} · CHỜ SÓNG`;
+      verdictCls = 'ote-warn';
+      verdictMsg = `H4 & H1 đồng thuận ${targetSide === 'long' ? 'TĂNG' : 'GIẢM'} — chưa có sóng M15 rõ ràng cùng chiều.`;
+    } else if (waveUsed) {
+      statusCls = 'mid';
+      statusTxt = 'ĐÃ VÀO SÓNG NÀY';
+      verdictCls = 'ote-warn';
+      verdictMsg = 'Giới hạn mỗi sóng 1 lệnh — đã đánh dấu dùng sóng M15 hiện tại.';
+    } else if (!slOk) {
+      statusCls = 'low';
+      statusTxt = 'BỎ LỆNH (SL NGẮN)';
+      verdictCls = 'ote-stop';
+      verdictMsg = `Khoảng SL (${fmtP(slDist, sym)}) nhỏ hơn 0,8 × ATR M15 (${fmtP(minSlReq, sym)}) — bỏ lệnh.`;
+    } else {
+      statusCls = 'high';
+      statusTxt = `HỢP LỆ · ${targetSide === 'long' ? 'BUY LIMIT' : 'SELL LIMIT'}`;
+      verdictCls = 'ote-ok';
+      verdictMsg = `Đặt ${targetSide === 'long' ? 'BUY LIMIT' : 'SELL LIMIT'} tại Fib 0.705 (${fmtP(entry, sym)}), SL ${fmtP(sl, sym)}, TP ${fmtP(tp, sym)}.`;
+    }
+
+    badge.className = `acc-pill ${statusCls}`;
+    badge.style.fontSize = '9px';
+    badge.textContent = statusTxt;
+
+    const pnlCol = st.dailyPnlPct > 0 ? 'var(--up)' : (st.dailyPnlPct < 0 ? 'var(--down)' : 'var(--text-2)');
+    const lotLabel = sym === 'PAXGUSDT'
+      ? (Number.isFinite(lotEst) ? `${lotEst.toFixed(2)} lot` : '—')
+      : (Number.isFinite(lotEst) ? `${lotEst.toFixed(4)} BTC` : '—');
+    const tpPnlPct = (Number.isFinite(rr) && rr > 0) ? +(riskPct * rr).toFixed(2) : 0.25;
+
+    host.innerHTML = `
+      <div class="ote-verdict ${verdictCls}">${verdictMsg}</div>
+      <div class="ote-grid">
+        <div class="ote-cell">
+          <div class="ote-lbl">H4 (nến đóng)</div>
+          <div class="ote-val ${dirCls(h4Bias)}">${dirTxt(h4Bias)}</div>
+        </div>
+        <div class="ote-cell">
+          <div class="ote-lbl">H1 (nến đóng)</div>
+          <div class="ote-val ${dirCls(h1Bias)}">${dirTxt(h1Bias)}</div>
+        </div>
+        <div class="ote-cell">
+          <div class="ote-lbl">Entry Limit (0.705)</div>
+          <div class="ote-val mono">${Number.isFinite(entry) ? fmtP(entry, sym) : '—'}</div>
+        </div>
+        <div class="ote-cell">
+          <div class="ote-lbl">SL (Fib 0.79)</div>
+          <div class="ote-val mono down">${Number.isFinite(sl) ? fmtP(sl, sym) : '—'}</div>
+        </div>
+        <div class="ote-cell">
+          <div class="ote-lbl">TP (0.85 từ C)</div>
+          <div class="ote-val mono up">${Number.isFinite(tp) ? fmtP(tp, sym) : '—'}</div>
+        </div>
+        <div class="ote-cell">
+          <div class="ote-lbl">SL / ATR M15</div>
+          <div class="ote-val mono ${slOk ? 'up' : 'down'}">${Number.isFinite(slAtrRatio) ? `${slAtrRatio.toFixed(2)}× (${slOk ? 'ĐẠT' : '<0.8'})` : '—'}</div>
+        </div>
+      </div>
+
+      <div class="ote-meta">
+        <span><b>${lbl}</b> · ATR(14) M15: <b class="mono">${Number.isFinite(atrM15) ? fmtP(atrM15, sym) : '—'}</b> · Ngưỡng 0,8×ATR: <b class="mono">${Number.isFinite(minSlReq) ? fmtP(minSlReq, sym) : '—'}</b></span>
+        ${wave ? `<span>Sóng: <b>${wave.source}</b> (${fmtP(wave.aPrice, sym)} → ${fmtP(wave.bPrice, sym)} → C:${fmtP(cAnchor, sym)}) · R:R <b class="mono">${Number.isFinite(rr) ? rr.toFixed(1) + 'R' : '—'}</b></span>` : ''}
+      </div>
+
+      <div class="ote-risk-box">
+        <div class="ote-risk-row">
+          <label for="oteCapInput">Vốn ($)</label>
+          <input id="oteCapInput" type="number" min="100" step="100" value="${st.capital}" class="ote-cap-input" />
+          <span class="ote-risk-stat">0,25% = <b class="mono">$${riskUsd.toFixed(2)}</b> · Ước tính: <b class="mono">${lotLabel}</b></span>
+        </div>
+        <div class="ote-risk-row" style="margin-top:6px;justify-content:space-between">
+          <span>Hôm nay (${st.date}): <b class="mono" style="color:${pnlCol}">${st.dailyPnlPct >= 0 ? '+' : ''}${st.dailyPnlPct.toFixed(2)}%</b> / -1,00% (${st.tradesToday} lệnh)</span>
+        </div>
+        <div class="ote-btn-row">
+          ${wave ? `<button type="button" class="btn-sec ote-act-btn" id="oteBtnMarkWave" ${waveUsed || dailyLocked ? 'disabled' : ''}>${waveUsed ? '✓ Đã dùng sóng' : '📌 Đánh dấu vào sóng'}</button>` : ''}
+          <button type="button" class="btn-sec ote-act-btn" id="oteBtnWin" ${dailyLocked ? 'disabled' : ''}>+TP (${tpPnlPct}%)</button>
+          <button type="button" class="btn-sec ote-act-btn" id="oteBtnLoss" ${dailyLocked ? 'disabled' : ''}>-SL (0,25%)</button>
+          <button type="button" class="btn-sec ote-act-btn" id="oteBtnReset">Reset ngày</button>
+        </div>
+      </div>
+
+      <ul class="ote-rules">
+        <li><b>Hướng:</b> H4 và H1 cùng chiều, ngược nhau thì nghỉ.</li>
+        <li><b>Entry:</b> Đặt limit tại 0.705 trên M15, đúng hướng đó.</li>
+        <li><b>SL:</b> Fib 0.79, bỏ lệnh nếu SL dưới 0,8 ATR M15.</li>
+        <li><b>TP:</b> Chốt ở 0.85 mở rộng từ điểm C.</li>
+        <li><b>Giới hạn:</b> Mỗi sóng 1 lệnh, rủi ro 0,25% vốn, lỗ 1% nghỉ trong ngày.</li>
+      </ul>
+    `;
+
+    const capEl = $('#oteCapInput');
+    if (capEl) {
+      capEl.addEventListener('change', () => {
+        const v = Number(capEl.value);
+        if (Number.isFinite(v) && v >= 100) {
+          const cur = _oteLoadState();
+          cur.capital = v;
+          _oteSaveState(cur);
+          renderOteMethodCard();
+        }
+      });
+    }
+    const markBtn = $('#oteBtnMarkWave');
+    if (markBtn && wave) {
+      markBtn.addEventListener('click', () => {
+        const cur = _oteLoadState();
+        cur.usedWaves[wave.waveKey] = Date.now();
+        _oteSaveState(cur);
+        renderOteMethodCard();
+      });
+    }
+    const winBtn = $('#oteBtnWin');
+    if (winBtn) {
+      winBtn.addEventListener('click', () => {
+        const cur = _oteLoadState();
+        cur.dailyPnlPct = +(cur.dailyPnlPct + tpPnlPct).toFixed(2);
+        cur.tradesToday += 1;
+        if (wave) cur.usedWaves[wave.waveKey] = Date.now();
+        _oteSaveState(cur);
+        renderOteMethodCard();
+      });
+    }
+    const lossBtn = $('#oteBtnLoss');
+    if (lossBtn) {
+      lossBtn.addEventListener('click', () => {
+        const cur = _oteLoadState();
+        cur.dailyPnlPct = +(cur.dailyPnlPct - riskPct).toFixed(2);
+        cur.tradesToday += 1;
+        if (wave) cur.usedWaves[wave.waveKey] = Date.now();
+        _oteSaveState(cur);
+        renderOteMethodCard();
+      });
+    }
+    const resetBtn = $('#oteBtnReset');
+    if (resetBtn) {
+      resetBtn.addEventListener('click', () => {
+        const cur = _oteLoadState();
+        cur.dailyPnlPct = 0;
+        cur.tradesToday = 0;
+        cur.usedWaves = {};
+        _oteSaveState(cur);
+        renderOteMethodCard();
+      });
+    }
+  }
+
+
+  // ==================== CHIẾN LƯỢC SMC SPEC v1.0 (MÁY KIỂM TRA — XAUUSD) ====================
+  const SMC_SPEC_STORAGE_KEY = 't49_smc_spec_v1';
+
+  function _smcSpecTodayKeyUtc() {
+    try { return new Date().toISOString().slice(0, 10); } catch (_) { return '1970-01-01'; }
+  }
+
+  function _smcSpecLoadCfg() {
+    const today = _smcSpecTodayKeyUtc();
+    const def = {
+      equity: 10000,
+      dayStartEquity: 10000,
+      date: today,
+      realizedLossPct: 0,
+      unrealizedLossPct: 0,
+      openRiskPct: 0,
+      lotStep: 0.01,
+      minLot: 0.01,
+      valuePerUnitPerLot: 100, // XAUUSD standard CFD: 1 lot = 100 oz
+      estCostPerLot: 7,
+      tickSize: 0.01
+    };
+    try {
+      const raw = JSON.parse(localStorage.getItem(SMC_SPEC_STORAGE_KEY) || 'null');
+      if (!raw || typeof raw !== 'object') return def;
+      const merged = { ...def, ...raw };
+      if (merged.date !== today) {
+        merged.date = today;
+        merged.dayStartEquity = merged.equity;
+        merged.realizedLossPct = 0;
+        merged.unrealizedLossPct = 0;
+      }
+      return merged;
+    } catch (_) {
+      return def;
+    }
+  }
+
+  function _smcSpecSaveCfg(cfg) {
+    try { localStorage.setItem(SMC_SPEC_STORAGE_KEY, JSON.stringify(cfg)); } catch (_) {}
+  }
+
+  function _smcSpecValidateBars(bars) {
+    if (!Array.isArray(bars) || bars.length < 16) return { ok: false, reason: 'NO_DATA', detail: 'Thiếu dữ liệu nến đóng (<16 nến).' };
+    let prevT = -Infinity;
+    for (let i = 0; i < bars.length; i++) {
+      const b = bars[i];
+      if (!b || !Number.isFinite(b.t) || !Number.isFinite(b.o) || !Number.isFinite(b.h) || !Number.isFinite(b.l) || !Number.isFinite(b.c)) {
+        return { ok: false, reason: 'NO_DATA', detail: `OHLC bất hợp lệ tại nến ${i}.` };
+      }
+      if (b.t <= prevT) return { ok: false, reason: 'NO_DATA', detail: 'Timestamp trùng hoặc không tăng dần.' };
+      if (b.h < Math.max(b.o, b.c) || b.l > Math.min(b.o, b.c) || b.h < b.l) {
+        return { ok: false, reason: 'NO_DATA', detail: `Giá High/Low bất hợp lệ tại nến ${i}.` };
+      }
+      prevT = b.t;
+    }
+    return { ok: true };
+  }
+
+  function _smcSpecEma(values, period) {
+    const out = new Array(values.length).fill(null);
+    if (values.length < period) return out;
+    let sum = 0;
+    for (let i = 0; i < period; i++) sum += values[i];
+    out[period - 1] = sum / period;
+    const k = 2 / (period + 1);
+    for (let i = period; i < values.length; i++) {
+      out[i] = values[i] * k + out[i - 1] * (1 - k);
+    }
+    return out;
+  }
+
+  // Confirmed symmetric pivots L=2, R=2 (strict inequality, known at bar i+2 close)
+  function _smcSpecPivots(bars) {
+    const highs = [];
+    const lows = [];
+    for (let i = 2; i < bars.length - 2; i++) {
+      const h = bars[i].h;
+      const l = bars[i].l;
+      if (h > bars[i - 1].h && h > bars[i - 2].h && h > bars[i + 1].h && h > bars[i + 2].h) {
+        highs.push({ idx: i, confirmIdx: i + 2, t: bars[i].t, confirmT: bars[i + 2].t, price: h, broken: false });
+      }
+      if (l < bars[i - 1].l && l < bars[i - 2].l && l < bars[i + 1].l && l < bars[i + 2].l) {
+        lows.push({ idx: i, confirmIdx: i + 2, t: bars[i].t, confirmT: bars[i + 2].t, price: l, broken: false });
+      }
+    }
+    return { highs, lows };
+  }
+
+  // Section 2.2: Structure BOS / CHoCH / MSS (close >= 0.05 * ATR(14) beyond confirmed unbroken pivot)
+  function _smcSpecStructure(bars, atrArr) {
+    const piv = _smcSpecPivots(bars);
+    let lastHigh = null;
+    let lastLow = null;
+    let hPtr = 0, lPtr = 0;
+    let lastBullIdx = -1, lastBearIdx = -1;
+    let stateStr = 'NEUTRAL';
+    const events = [];
+    const unbrokenHighs = [];
+    const unbrokenLows = [];
+
+    for (let i = 0; i < bars.length; i++) {
+      while (hPtr < piv.highs.length && piv.highs[hPtr].confirmIdx <= i) {
+        const p = piv.highs[hPtr++];
+        lastHigh = p;
+        unbrokenHighs.push(p);
+      }
+      while (lPtr < piv.lows.length && piv.lows[lPtr].confirmIdx <= i) {
+        const p = piv.lows[lPtr++];
+        lastLow = p;
+        unbrokenLows.push(p);
+      }
+      const atr = atrArr[i];
+      if (!Number.isFinite(atr) || atr <= 0) continue;
+      const thr = 0.05 * atr;
+      const c = bars[i].c;
+
+      if (lastHigh && !lastHigh.broken && c > lastHigh.price + thr) {
+        lastHigh.broken = true;
+        const isMss = stateStr === 'BEAR';
+        events.push({ idx: i, t: bars[i].t, dir: 'BULL', tag: isMss ? 'MSS' : 'BOS', refPrice: lastHigh.price, close: c });
+        lastBullIdx = i;
+        stateStr = 'BULL';
+      }
+      if (lastLow && !lastLow.broken && c < lastLow.price - thr) {
+        lastLow.broken = true;
+        const isMss = stateStr === 'BULL';
+        events.push({ idx: i, t: bars[i].t, dir: 'BEAR', tag: isMss ? 'MSS' : 'BOS', refPrice: lastLow.price, close: c });
+        lastBearIdx = i;
+        stateStr = 'BEAR';
+      }
+    }
+    const activeHighs = unbrokenHighs.filter(p => !p.broken);
+    const activeLows = unbrokenLows.filter(p => !p.broken);
+    return {
+      state: stateStr,
+      events,
+      lastEvent: events.length ? events[events.length - 1] : null,
+      lastBullIdx,
+      lastBearIdx,
+      activeHighs,
+      activeLows,
+      allHighs: piv.highs,
+      allLows: piv.lows
+    };
+  }
+
+  // Section 4: Liquidity clusters (2 latest unbroken confirmed pivots within 0.10 * ATR)
+  function _smcSpecFindClusters(pivots, atr, kind, beforeIdx = Infinity) {
+    const valid = pivots.filter(p => !p.broken && p.confirmIdx < beforeIdx);
+    const clusters = [];
+    for (let i = valid.length - 1; i >= 1; i--) {
+      for (let j = i - 1; j >= Math.max(0, i - 6); j--) {
+        const p1 = valid[j];
+        const p2 = valid[i];
+        if (Math.abs(p1.price - p2.price) <= 0.10 * atr) {
+          clusters.push({
+            kind,
+            p1, p2,
+            lo: Math.min(p1.price, p2.price),
+            hi: Math.max(p1.price, p2.price),
+            center: (p1.price + p2.price) / 2,
+            confirmIdx: Math.max(p1.confirmIdx, p2.confirmIdx),
+            consumed: false
+          });
+        }
+      }
+    }
+    return clusters;
+  }
+
+  // Full Spec v1.0 evaluator (returns state machine + first priority rejection code)
+  function evaluateSmcSpecV1(sym = state.sym, cfgOverride = null, overrideBars = null) {
+    const cfg = cfgOverride || _smcSpecLoadCfg();
+    const tick = Number(cfg.tickSize) > 0 ? Number(cfg.tickSize) : (sym === 'PAXGUSDT' ? 0.01 : 0.1);
+    const nowRef = overrideBars?.nowTs || Date.now();
+    const h4 = overrideBars ? overrideBars.h4 : getClosedCandles(state.candles[keyOf(sym, '4h')] || [], '4h', nowRef);
+    const h1 = overrideBars ? overrideBars.h1 : getClosedCandles(state.candles[keyOf(sym, '1h')] || [], '1h', nowRef);
+    const m15 = overrideBars ? overrideBars.m15 : getClosedCandles(state.candles[keyOf(sym, '15m')] || [], '15m', nowRef);
+
+    // 1. Validate data & ATR Wilder(14)
+    const vH4 = _smcSpecValidateBars(h4);
+    const vH1 = _smcSpecValidateBars(h1);
+    const vM15 = _smcSpecValidateBars(m15);
+    if (!vH4.ok || !vH1.ok || !vM15.ok || h4.length < 52) {
+      return {
+        fsm: 'NO_DATA',
+        reason: 'NO_DATA',
+        detail: !vH4.ok ? `H4: ${vH4.detail}` : (!vH1.ok ? `H1: ${vH1.detail}` : (!vM15.ok ? `M15: ${vM15.detail}` : 'H4 chưa đủ 52 nến đóng để tính EMA(50).')),
+        checks: [{ ok: false, label: 'Dữ liệu đóng H4/H1/M15 & ATR(14)', detail: 'NO_DATA' }]
+      };
+    }
+
+    const atrH4 = calcATR(h4, 14);
+    const atrH1 = calcATR(h1, 14);
+    const atrM15 = calcATR(m15, 14);
+    const curAtrM15 = atrM15[atrM15.length - 1];
+    const curAtrH1 = atrH1[atrH1.length - 1];
+    if (!Number.isFinite(curAtrM15) || curAtrM15 <= 0 || !Number.isFinite(curAtrH1) || curAtrH1 <= 0) {
+      return { fsm: 'NO_DATA', reason: 'NO_DATA', detail: 'ATR Wilder(14) chưa đủ dữ liệu.', checks: [] };
+    }
+
+    // 2. Structure & MTF Bias (Sections 2 & 3)
+    const stH4 = _smcSpecStructure(h4, atrH4);
+    const stH1 = _smcSpecStructure(h1, atrH1);
+    const stM15 = _smcSpecStructure(m15, atrM15);
+    const ema50H4 = _smcSpecEma(h4.map(b => b.c), 50);
+    const lastEma50 = ema50H4[ema50H4.length - 1];
+    const lastH4Close = h4[h4.length - 1].c;
+
+    const h4Bias = (stH4.state === 'BULL' && lastH4Close > lastEma50) ? 'LONG'
+      : ((stH4.state === 'BEAR' && lastH4Close < lastEma50) ? 'SHORT' : 'NEUTRAL');
+    const h1Bias = stH1.state === 'BULL' ? 'LONG' : (stH1.state === 'BEAR' ? 'SHORT' : 'NEUTRAL');
+    const aligned = (h4Bias === 'LONG' && h1Bias === 'LONG') || (h4Bias === 'SHORT' && h1Bias === 'SHORT');
+    const dir = aligned ? h4Bias : null;
+
+    const checks = [
+      { ok: true, label: 'Dữ liệu đóng & ATR(14)', detail: `ATR M15: ${fmtP(curAtrM15, sym)}` },
+      { ok: aligned, label: 'Bias H4 + H1 đồng thuận', detail: `H4=${h4Bias} (EMA50 ${lastH4Close > lastEma50 ? 'trên' : 'dưới'}) · H1=${h1Bias}` }
+    ];
+
+    if (!aligned) {
+      return {
+        fsm: 'WAIT_BIAS', reason: 'HTF_NOT_ALIGNED', dir: null, h4Bias, h1Bias, curAtrM15, curAtrH1,
+        stH4, stH1, stM15, lastEma50,
+        detail: `H4=${h4Bias} · H1=${h1Bias} — không đồng thuận, đứng ngoài.`,
+        checks
+      };
+    }
+
+    // 3. Liquidity cluster & Sweep on M15 (Section 4)
+    const isShort = dir === 'SHORT';
+    const lookbackStart = Math.max(20, m15.length - 36);
+    const bslClusters = _smcSpecFindClusters(stM15.allHighs, curAtrM15, 'BSL');
+    const sslClusters = _smcSpecFindClusters(stM15.allLows, curAtrM15, 'SSL');
+    const targetClusters = isShort ? bslClusters : sslClusters;
+
+    let sweepEvt = null;
+    if (targetClusters.length > 0) {
+      // Find latest unconsumed sweep within last 16 closed bars
+      for (let i = m15.length - 1; i >= lookbackStart; i--) {
+        const b = m15[i];
+        const cl = targetClusters.find(c => !c.consumed && c.confirmIdx < i);
+        if (!cl) continue;
+        if (isShort && b.h >= cl.hi + tick && b.c < cl.center) {
+          cl.consumed = true;
+          sweepEvt = { idx: i, t: b.t, extreme: b.h, cluster: cl, kind: 'BSL' };
+          break;
+        }
+        if (!isShort && b.l <= cl.lo - tick && b.c > cl.center) {
+          cl.consumed = true;
+          sweepEvt = { idx: i, t: b.t, extreme: b.l, cluster: cl, kind: 'SSL' };
+          break;
+        }
+      }
+    }
+
+    checks.push({ ok: targetClusters.length > 0, label: isShort ? 'Cụm thanh khoản BSL (≤0.10 ATR)' : 'Cụm thanh khoản SSL (≤0.10 ATR)', detail: `${targetClusters.length} cụm` });
+    if (targetClusters.length === 0) {
+      return {
+        fsm: 'WAIT_SWEEP', reason: 'NO_LIQUIDITY_CLUSTER', dir, h4Bias, h1Bias, curAtrM15, curAtrH1,
+        stH4, stH1, stM15, lastEma50,
+        detail: `Không có cặp pivot M15 nào tạo vùng ${isShort ? 'BSL' : 'SSL'} (≤0.10×ATR).`,
+        checks
+      };
+    }
+
+    checks.push({ ok: !!sweepEvt, label: isShort ? 'Sweep BSL trên M15 đóng' : 'Sweep SSL trên M15 đóng', detail: sweepEvt ? `Mốc ${fmtP(sweepEvt.extreme, sym)}` : 'Chưa quét' });
+    if (!sweepEvt) {
+      return {
+        fsm: 'WAIT_SWEEP', reason: 'NO_SWEEP', dir, h4Bias, h1Bias, curAtrM15, curAtrH1,
+        stH4, stH1, stM15, lastEma50,
+        detail: `Đã có ${targetClusters.length} cụm ${isShort ? 'BSL' : 'SSL'} — chờ nến M15 quét và đóng lại qua trung tâm vùng.`,
+        checks
+      };
+    }
+
+    // 4. Displacement + MSS within 4 M15 bars after sweep (Section 5)
+    const maxDispIdx = Math.min(m15.length - 1, sweepEvt.idx + 4);
+    let dispEvt = null;
+    let mssEvt = null;
+    for (let i = sweepEvt.idx; i <= maxDispIdx; i++) {
+      const b = m15[i];
+      const atrPrev = atrM15[i - 1] || curAtrM15;
+      const body = Math.abs(b.c - b.o);
+      const rng = Math.max(1e-9, b.h - b.l);
+      const dirOk = isShort ? (b.c < b.o) : (b.c > b.o);
+      const bodyOk = body >= 1.0 * atrPrev && (body / rng) >= 0.60;
+      const hasStructBreak = stM15.events.some(e => e.idx === i && e.dir === (isShort ? 'BEAR' : 'BULL'));
+      if (hasStructBreak && !mssEvt) mssEvt = { idx: i, t: b.t, close: b.c };
+      if (dirOk && bodyOk && hasStructBreak) {
+        dispEvt = { idx: i, t: b.t, high: b.h, low: b.l, close: b.c, bodyRatio: body / rng, atrPrev };
+        mssEvt = { idx: i, t: b.t, close: b.c };
+        break;
+      }
+      if (dirOk && bodyOk && !dispEvt) {
+        dispEvt = { idx: i, t: b.t, high: b.h, low: b.l, close: b.c, bodyRatio: body / rng, atrPrev };
+      }
+    }
+
+    checks.push({ ok: !!mssEvt, label: 'MSS trong 4 nến sau sweep', detail: mssEvt ? `Nến +${mssEvt.idx - sweepEvt.idx}` : 'Không có' });
+    if (!mssEvt) {
+      return {
+        fsm: 'WAIT_MSS_DISPLACEMENT', reason: 'NO_MSS', dir, h4Bias, h1Bias, curAtrM15, curAtrH1,
+        sweepEvt, stH4, stH1, stM15, lastEma50,
+        detail: 'Không có MSS M15 trong cửa sổ 4 nến sau sweep.',
+        checks
+      };
+    }
+
+    checks.push({ ok: !!dispEvt, label: 'Displacement (thân ≥1.0 ATR, ≥60%)', detail: dispEvt ? `${(dispEvt.bodyRatio * 100).toFixed(0)}% biên độ` : 'Chưa đạt' });
+    if (!dispEvt) {
+      return {
+        fsm: 'WAIT_MSS_DISPLACEMENT', reason: 'NO_DISPLACEMENT', dir, h4Bias, h1Bias, curAtrM15, curAtrH1,
+        sweepEvt, mssEvt, stH4, stH1, stM15, lastEma50,
+        detail: 'Có MSS nhưng nến chưa đạt chuẩn Displacement (≥1.0×ATR & ≥60% biên độ).',
+        checks
+      };
+    }
+
+    // 5. 3-candle FVG formed by displacement or up to 2 bars after displacement (Section 5)
+    const fvgEnd = Math.min(m15.length - 1, dispEvt.idx + 2);
+    const fvgCands = [];
+    for (let t = Math.max(2, dispEvt.idx); t <= fvgEnd; t++) {
+      const b0 = m15[t - 2];
+      const b2 = m15[t];
+      const atrAt = atrM15[t] || curAtrM15;
+      if (isShort && b2.h < b0.l) {
+        const w = b0.l - b2.h;
+        if (w >= 0.10 * atrAt) fvgCands.push({ idx: t, t: b2.t, lo: b2.h, hi: b0.l, mid: (b2.h + b0.l) / 2, width: w, atrAt });
+      }
+      if (!isShort && b2.l > b0.h) {
+        const w = b2.l - b0.h;
+        if (w >= 0.10 * atrAt) fvgCands.push({ idx: t, t: b2.t, lo: b0.h, hi: b2.l, mid: (b0.h + b2.l) / 2, width: w, atrAt });
+      }
+    }
+    fvgCands.sort((a, b) => Math.abs(a.mid - dispEvt.close) - Math.abs(b.mid - dispEvt.close));
+    const fvg = fvgCands[0] || null;
+
+    checks.push({ ok: !!fvg, label: 'FVG 3 nến (≥0.10 ATR)', detail: fvg ? `[${fmtP(fvg.lo, sym)}–${fmtP(fvg.hi, sym)}]` : 'Không có' });
+    if (!fvg) {
+      return {
+        fsm: 'WAIT_FVG', reason: 'NO_FVG', dir, h4Bias, h1Bias, curAtrM15, curAtrH1,
+        sweepEvt, mssEvt, dispEvt, stH4, stH1, stM15, lastEma50,
+        detail: 'Không tìm thấy FVG 3 nến cùng hướng (≥0.10×ATR) trong 2 nến sau displacement.',
+        checks
+      };
+    }
+
+    // 6. Entry, SL, invalidation, expiry (Sections 6 & 7)
+    const entry = fvg.mid;
+    const setupAtr = fvg.atrAt || curAtrM15;
+    const sl = isShort
+      ? Math.max(sweepEvt.extreme, dispEvt.high) + 0.10 * setupAtr
+      : Math.min(sweepEvt.extreme, dispEvt.low) - 0.10 * setupAtr;
+    const slDist = Math.abs(entry - sl);
+    const minSl = 0.50 * setupAtr;
+    const maxSl = 2.50 * setupAtr;
+    const slValid = slDist >= minSl && slDist <= maxSl;
+
+    checks.push({ ok: slValid, label: 'SL biên độ [0.50–2.50 ATR]', detail: `${(slDist / setupAtr).toFixed(2)}×ATR (${fmtP(slDist, sym)})` });
+    if (!slValid) {
+      return {
+        fsm: 'CANCELLED', reason: 'INVALID_STOP_DISTANCE', dir, h4Bias, h1Bias, curAtrM15, curAtrH1,
+        sweepEvt, mssEvt, dispEvt, fvg, entry, sl, slDist, stH4, stH1, stM15, lastEma50,
+        detail: `Khoảng SL (${(slDist / setupAtr).toFixed(2)}×ATR) nằm ngoài biên [0.50, 2.50]×ATR.`,
+        checks
+      };
+    }
+
+    const barsSinceFvg = (m15.length - 1) - fvg.idx;
+    if (barsSinceFvg > 8) {
+      return {
+        fsm: 'EXPIRED', reason: 'PENDING_EXPIRED', dir, h4Bias, h1Bias, curAtrM15, curAtrH1,
+        sweepEvt, mssEvt, dispEvt, fvg, entry, sl, slDist, barsSinceFvg, stH4, stH1, stM15, lastEma50,
+        detail: `Lệnh chờ đã quá 8 nến M15 (${barsSinceFvg} nến) chưa khớp — hết hạn.`,
+        checks
+      };
+    }
+
+    // Check cancellation after FVG close
+    let cancelledBar = null;
+    for (let k = fvg.idx + 1; k < m15.length; k++) {
+      const bk = m15[k];
+      if (isShort && bk.c > sweepEvt.extreme + 0.05 * setupAtr) { cancelledBar = bk; break; }
+      if (!isShort && bk.c < sweepEvt.extreme - 0.05 * setupAtr) { cancelledBar = bk; break; }
+    }
+    if (cancelledBar) {
+      return {
+        fsm: 'CANCELLED', reason: 'CANCELLED_STRUCTURE', dir, h4Bias, h1Bias, curAtrM15, curAtrH1,
+        sweepEvt, mssEvt, dispEvt, fvg, entry, sl, slDist, stH4, stH1, stM15, lastEma50,
+        detail: 'Giá đóng nến M15 phá qua cực trị sweep ± 0.05×ATR trước khi khớp — hủy lệnh.',
+        checks
+      };
+    }
+
+    // 7. TP1 & TP2 from opposing liquidity clusters (Section 7)
+    const oppM15 = isShort ? sslClusters : bslClusters;
+    const oppH1 = isShort
+      ? _smcSpecFindClusters(stH1.allLows, curAtrH1, 'SSL')
+      : _smcSpecFindClusters(stH1.allHighs, curAtrH1, 'BSL');
+    const allOpp = oppM15.concat(oppH1)
+      .filter(c => isShort ? c.hi < entry : c.lo > entry)
+      .map(c => {
+        const edge = isShort ? c.hi : c.lo;
+        const dist = Math.abs(edge - entry);
+        return { ...c, edge, rDist: dist / slDist };
+      })
+      .sort((a, b) => a.rDist - b.rDist);
+
+    const tp1Obj = allOpp.find(c => c.rDist >= 1.0) || null;
+    const tp1 = tp1Obj ? tp1Obj.edge : (isShort ? entry - slDist * 1.0 : entry + slDist * 1.0);
+    const tp1R = tp1Obj ? tp1Obj.rDist : 1.0;
+
+    const tp2Obj = allOpp.find(c => c.rDist >= 1.5 && c.rDist > tp1R + 0.05) || null;
+    const tp2 = tp2Obj ? tp2Obj.edge : (isShort ? entry - slDist * 2.0 : entry + slDist * 2.0);
+    const tp2R = tp2Obj ? tp2Obj.rDist : 2.0;
+
+    // 8. Risk sizing (Section 8)
+    const riskBudget = cfg.equity * 0.0025;
+    const dailyLoss = (Number(cfg.realizedLossPct) || 0) + (Number(cfg.unrealizedLossPct) || 0);
+    const riskPerLot = slDist * Number(cfg.valuePerUnitPerLot || 100) + Number(cfg.estCostPerLot || 0);
+    const step = Math.max(0.0001, Number(cfg.lotStep) || 0.01);
+    const minLot = Math.max(step, Number(cfg.minLot) || 0.01);
+    let lot = riskPerLot > 0 ? Math.floor((riskBudget / riskPerLot) / step) * step : 0;
+    lot = Number(lot.toFixed(6));
+    if (lot * riskPerLot > riskBudget + 1e-9 && lot >= step) {
+      lot = Number((lot - step).toFixed(6));
+    }
+    const riskBlocked = (dailyLoss >= 1.0) || (Number(cfg.openRiskPct || 0) + 0.25 > 0.50 + 1e-9) || (lot < minLot);
+    if (riskBlocked) {
+      checks.push({ ok: false, label: 'Giới hạn rủi ro & Khối lượng', detail: dailyLoss >= 1.0 ? 'Chạm lỗ ngày 1.0%' : (lot < minLot ? `Lot ${lot} < min ${minLot}` : 'Vượt mở 0.50%') });
+      return {
+        fsm: 'PENDING_LIMIT', reason: 'RISK_LIMIT', dir, h4Bias, h1Bias, curAtrM15, curAtrH1,
+        sweepEvt, mssEvt, dispEvt, fvg, entry, sl, slDist, tp1, tp1R, tp2, tp2R,
+        lot, riskBudget, actualRiskUsd: lot * riskPerLot, barsSinceFvg,
+        stH4, stH1, stM15, lastEma50,
+        detail: dailyLoss >= 1.0 ? 'Đã chạm giới hạn lỗ 1.0% equity đầu ngày — dừng mở lệnh.' : (lot < minLot ? `Lot tính được (${lot}) nhỏ hơn lot tối thiểu (${minLot}).` : 'Vượt tổng rủi ro mở 0.50% equity.'),
+        checks
+      };
+    }
+
+    checks.push({ ok: true, label: 'Giới hạn rủi ro & Khối lượng', detail: `${lot.toFixed(2)} lot ($${(lot * riskPerLot).toFixed(2)})` });
+    return {
+      fsm: 'PENDING_LIMIT',
+      reason: null,
+      dir,
+      h4Bias, h1Bias,
+      curAtrM15, curAtrH1,
+      sweepEvt, mssEvt, dispEvt, fvg,
+      entry, sl, slDist,
+      tp1, tp1R, tp1Src: tp1Obj ? `Thanh khoản (${tp1Obj.kind})` : '1.0R cố định',
+      tp2, tp2R, tp2Src: tp2Obj ? `Thanh khoản (${tp2Obj.kind})` : '2.0R cố định',
+      lot, riskBudget, actualRiskUsd: lot * riskPerLot,
+      barsSinceFvg,
+      stH4, stH1, stM15, lastEma50,
+      detail: `Đặt ${isShort ? 'SELL LIMIT' : 'BUY LIMIT'} tại trung điểm FVG (${fmtP(entry, sym)}). Còn hiệu lực ${Math.max(0, 8 - barsSinceFvg)} nến M15.`,
+      checks
+    };
+  }
+
+  function renderSmcSpecCard() {
+    const host = $('#smcSpecBody');
+    const badge = $('#smcSpecBadge');
+    if (!host || !badge) return;
+    const sym = state.sym;
+    const cfg = _smcSpecLoadCfg();
+    const res = evaluateSmcSpecV1(sym, cfg);
+
+    let bCls = 'mid', bTxt = res.reason || res.fsm;
+    if (res.fsm === 'PENDING_LIMIT' && !res.reason) { bCls = 'high'; bTxt = `PENDING ${res.dir}`; }
+    else if (res.reason === 'NO_DATA' || res.reason === 'INVALID_STOP_DISTANCE' || res.reason === 'RISK_LIMIT' || res.reason === 'CANCELLED_STRUCTURE') { bCls = 'low'; }
+
+    badge.className = `acc-pill ${bCls}`;
+    badge.style.fontSize = '9px';
+    badge.textContent = bTxt;
+
+    const vCls = (res.fsm === 'PENDING_LIMIT' && !res.reason) ? 'ote-ok' : (bCls === 'low' ? 'ote-stop' : 'ote-warn');
+    const checksHtml = (res.checks || []).map(c =>
+      `<div class="smcs-chk ${c.ok ? 'ok' : 'no'}"><span>${c.ok ? '✓' : '✕'} ${c.label}</span><b class="mono">${c.detail}</b></div>`
+    ).join('');
+
+    host.innerHTML = `
+      <div class="ote-verdict ${vCls}"><b>[${res.fsm}${res.reason ? ' · ' + res.reason : ''}]</b> ${res.detail}</div>
+      ${res.entry ? `
+      <div class="ote-grid">
+        <div class="ote-cell"><div class="ote-lbl">Entry (Mid FVG)</div><div class="ote-val mono">${fmtP(res.entry, sym)}</div></div>
+        <div class="ote-cell"><div class="ote-lbl">SL (±0.10 ATR)</div><div class="ote-val mono down">${fmtP(res.sl, sym)}</div></div>
+        <div class="ote-cell"><div class="ote-lbl">TP1 (50% · ${res.tp1R.toFixed(1)}R)</div><div class="ote-val mono up">${fmtP(res.tp1, sym)}</div></div>
+        <div class="ote-cell"><div class="ote-lbl">TP2 (50% · ${res.tp2R.toFixed(1)}R)</div><div class="ote-val mono up">${fmtP(res.tp2, sym)}</div></div>
+        <div class="ote-cell"><div class="ote-lbl">Khối lượng (0.25%)</div><div class="ote-val mono">${res.lot != null ? res.lot.toFixed(2) + ' lot' : '—'}</div></div>
+        <div class="ote-cell"><div class="ote-lbl">Hết hạn / Giữ</div><div class="ote-val mono">${Math.max(0, 8 - (res.barsSinceFvg || 0))} nến / 32</div></div>
+      </div>` : ''}
+      <div class="smcs-chks">${checksHtml}</div>
+      <details class="smcs-cfg-wrap">
+        <summary>Thông số môi giới &amp; rủi ro (${cfg.equity}$ · 0.25%)</summary>
+        <div class="smcs-cfg-grid">
+          <label>Equity ($)<input type="number" id="smcsEq" value="${cfg.equity}" step="100"></label>
+          <label>$/đơn vị/lot<input type="number" id="smcsVpu" value="${cfg.valuePerUnitPerLot}" step="1"></label>
+          <label>Lot step<input type="number" id="smcsStep" value="${cfg.lotStep}" step="0.01"></label>
+          <label>Min lot<input type="number" id="smcsMin" value="${cfg.minLot}" step="0.01"></label>
+          <label>Phí/lot ($)<input type="number" id="smcsCost" value="${cfg.estCostPerLot}" step="1"></label>
+          <label>Lỗ ngày (%)<input type="number" id="smcsLoss" value="${cfg.realizedLossPct}" step="0.25" min="0"></label>
+        </div>
+        <button type="button" class="btn-sec ote-act-btn" id="smcsSaveBtn" style="margin-top:5px">Lưu thông số</button>
+      </details>
+    `;
+
+    const saveBtn = $('#smcsSaveBtn');
+    if (saveBtn) {
+      saveBtn.addEventListener('click', () => {
+        const cur = _smcSpecLoadCfg();
+        cur.equity = Math.max(100, Number($('#smcsEq')?.value) || cur.equity);
+        cur.valuePerUnitPerLot = Math.max(0.01, Number($('#smcsVpu')?.value) || cur.valuePerUnitPerLot);
+        cur.lotStep = Math.max(0.0001, Number($('#smcsStep')?.value) || cur.lotStep);
+        cur.minLot = Math.max(cur.lotStep, Number($('#smcsMin')?.value) || cur.minLot);
+        cur.estCostPerLot = Math.max(0, Number($('#smcsCost')?.value) || 0);
+        cur.realizedLossPct = Math.max(0, Number($('#smcsLoss')?.value) || 0);
+        _smcSpecSaveCfg(cur);
+        renderSmcSpecCard();
+      });
     }
   }
 
@@ -7378,8 +8257,9 @@
   }
 
   function renderSmcEntryFilter() {
-    const isIntraday = state.activeSetupReport === 'intraday';
-    const isH4 = state.activeSetupReport === 'h4';
+    state.activeSetupReport = 'intraday';
+    const isIntraday = true;
+    const isH4 = false;
     const badge = $('#smcAccBadge');
     const sumBox = $('#smcFilterSummary');
     const mxBox = $('#smcMatrixBox');
@@ -8367,179 +9247,6 @@
               <tbody>${brkRows}</tbody>
             </table>
           </div>
-          ${(() => {
-            const projList = brkList.filter(lb => lb.brokenType === 'c_broke_a').map(lb => {
-              const liveArr = state.candles[keyOf(state.sym, lb.tf)] || [];
-              const liveP = isFinite(tickerPrice) && tickerPrice > 0 ? tickerPrice : (liveArr.length ? liveArr[liveArr.length - 1].c : NaN);
-              const p = (typeof _evalCBrokeAProjection === 'function')
-                ? _evalCBrokeAProjection(lb.extSnapshot || lb, liveArr, liveP, lb.tf)
-                : lb.proj0618;
-              return p ? { lb, p } : null;
-            }).filter(Boolean);
-            if (!projList.length) return '';
-            const pRows = projList.map(({ lb, p }) => {
-              const isInsp = !!(state.fxInspectWave && state.fxInspectWave.sym === state.sym && state.fxInspectWave.tf === lb.tf && (Number(state.fxInspectWave.maxBars) || 0) === (Number(lb.maxBars) || 0));
-              const dTxt = p.newSide === 'short' ? '<span style="color:#b91c1c;font-weight:800">▼</span>' : '<span style="color:#047857;font-weight:800">▲</span>';
-              const ne = p.newExt;
-              const stMiniCls = p.statusCls === 'confirmed' ? 'valid' : (p.statusCls === 'shallow' ? 'done' : (p.statusCls === 'invalid' ? 'broken' : 'waitnew'));
-              const neoTxt = ne ? `${p.maxRetrPct.toFixed(0)}%→${ne.anchorLabel}` : `${p.maxRetrPct > 0 ? p.maxRetrPct.toFixed(0) + '%' : '—'}`;
-              return `<tr class="fx-brk-row ${isInsp ? 'is-inspecting' : ''}" data-fx-inspect="${lb.tf}|${lb.maxBars || 0}|${lb.label || lb.tf.toUpperCase()}" title="${p.detail}">
-                <td><b>${lb.label || lb.tf.toUpperCase()}</b></td>
-                <td>${dTxt}</td>
-                <td><span class="fx-st-mini ${stMiniCls}">${p.statusLbl}</span></td>
-                <td class="mono">${neoTxt}</td>
-                <td class="mono" style="color:#7e22ce;font-weight:700">${fmtP(p.proj0618)}</td>
-                <td class="mono">${fmtP(p.cPrice)}</td>
-                <td class="mono fx-c-tp">${ne ? fmtP(ne.ext085) : '—'}</td>
-                <td class="mono fx-c-tp">${ne ? fmtP(ne.ext1) : '—'}</td>
-                <td class="mono fx-c-tp">${ne ? fmtP(ne.ext1272) : '—'}</td>
-                <td class="mono fx-c-tp" style="color:#0284c7;font-weight:800">${ne ? fmtP(ne.ext1414) : '—'}</td>
-                <td class="mono fx-c-tp">${ne ? fmtP(ne.ext1886) : '—'}</td>
-                <td class="mono fx-c-tp">${ne ? fmtP(ne.ext2618) : '—'}</td>
-              </tr>`;
-            }).join('');
-            return `<div class="fx-proj-wrap">
-              <div class="fx-proj-hd">
-                <span>🎯 Dự phóng Fib Ext hướng mới (C phá A · theo Pivot)</span>
-                <span class="fx-proj-sub">Chạm hàng xem chi tiết & soi biểu đồ</span>
-              </div>
-              <div class="fx-tbl-wrap">
-                <table class="fx-tbl">
-                  <thead>
-                    <tr><th>Khung</th><th>Hướng</th><th>Trạng thái</th><th>Max→Neo</th><th>0.618</th><th>C</th><th>0.85</th><th>1</th><th>1.272</th><th style="color:#0284c7">1.414★</th><th>1.886</th><th>2.618</th></tr>
-                  </thead>
-                  <tbody>${pRows}</tbody>
-                </table>
-              </div>
-            </div>`;
-          })()}
-        </div>`;
-      })()}
-      ${(() => {
-        const doneList = rows.map(r => {
-          const lc = r.waveRec?.lastCompleted;
-          if (!lc || !Number.isFinite(Number(lc.ext1414))) return null;
-          return { r, lc };
-        }).filter(Boolean);
-        if (!doneList.length) return '';
-        const _cellDone = (px, ts, isTracking, mode) => {
-          if (!Number.isFinite(Number(px))) return '<td>—</td>';
-          const pxCol = mode === '1414' ? 'color:#0284c7;font-weight:800' : (mode === '2618' ? 'color:#7c3aed;font-weight:700' : '');
-          let tHtml = '';
-          if (ts > 0) {
-            const cls = mode === '2618' ? 'fx-done-t is-2618' : (mode === '1414' ? 'fx-done-t is-1414' : 'fx-done-t');
-            tHtml = `<span class="${cls}">${_fxFmtT(ts)}</span>`;
-          } else if (isTracking) {
-            tHtml = '<span class="fx-done-t is-wait">Đang chờ</span>';
-          } else {
-            tHtml = '<span class="fx-done-t is-stop">Dừng</span>';
-          }
-          return `<td class="mono fx-c-tp" style="${pxCol}">${fmtP(px)}${tHtml}</td>`;
-        };
-        const doneRows = doneList.map(({ r, lc }) => {
-          const ht = lc.hitTimes || {};
-          const t085 = ht.m085 || 0;
-          const t1 = ht.m1 || 0;
-          const t1272 = ht.m1272 || 0;
-          const t1414 = ht.m1414 || lc.hit1414T || 0;
-          const t1886 = ht.m1886 || lc.hit1886T || 0;
-          const t2618 = ht.m2618 || lc.hit2618T || 0;
-          const isTrk = lc.tracking !== false;
-          const dTxt = lc.side === 'long'
-            ? '<span style="color:#047857;font-weight:800">▲</span>'
-            : '<span style="color:#b91c1c;font-weight:800">▼</span>';
-          const stPill = t2618 > 0
-            ? '<span class="fx-st-mini valid">ĐẠT 2.618</span>'
-            : (t1886 > 0
-              ? '<span class="fx-st-mini done">ĐẠT 1.886</span>'
-              : '<span class="fx-st-mini done">ĐẠT 1.414</span>');
-          const stNote = isTrk
-            ? '<span class="fx-done-state-note live">Đang theo dõi</span>'
-            : `<span class="fx-done-state-note stopped">Đã chuyển sóng mới${lc.stoppedAt ? ' · ' + _fxFmtT(lc.stoppedAt) : ''}</span>`;
-          return `<tr class="fx-sw-row" data-sw-tf="${r.tf}" title="Sóng vừa hoàn thành ${r.label}: ${lc.pattern || ''}">
-            <td><b>${r.label}</b><span class="fx-done-pat">${lc.pattern || ''}</span></td>
-            <td>${dTxt}</td>
-            <td>${stPill}${stNote}</td>
-            <td class="mono">${Number.isFinite(Number(lc.C)) ? fmtP(lc.C) : '—'}${lc.tC ? `<span class="fx-done-t is-stop">${_fxFmtT(lc.tC)}</span>` : ''}</td>
-            ${_cellDone(lc.ext085, t085, isTrk, '')}
-            ${_cellDone(lc.ext1, t1, isTrk, '')}
-            ${_cellDone(lc.ext1272, t1272, isTrk, '')}
-            ${_cellDone(lc.ext1414, t1414, isTrk, '1414')}
-            ${_cellDone(lc.ext1886, t1886, isTrk, '')}
-            ${_cellDone(lc.ext2618, t2618, isTrk, '2618')}
-          </tr>`;
-        }).join('');
-        return `<div class="fx-done-wrap">
-          <div class="fx-done-hd">
-            <span>✅ Sóng vừa hoàn thành &amp; Mốc thời gian (tới 2.618)</span>
-            <span class="fx-done-sub">Tự dừng theo dõi khi tạo sóng mới</span>
-          </div>
-          <div class="fx-tbl-wrap">
-            <table class="fx-tbl">
-              <thead>
-                <tr><th>Khung</th><th>Hướng</th><th>Trạng thái</th><th>C</th><th>0.85</th><th>1</th><th>1.272</th><th style="color:#0284c7">1.414★</th><th>1.886</th><th style="color:#7c3aed">2.618</th></tr>
-              </thead>
-              <tbody>${doneRows}</tbody>
-            </table>
-          </div>
-        </div>`;
-      })()}
-      ${(() => {
-        const coreLabels = ['M15', 'H1', 'H4', 'D1'];
-        const dec = (symMeta().dec != null) ? symMeta().dec : 2;
-        const items = coreLabels.map(lbl => {
-          const r = rows.find(x => x.label === lbl && !(Number(x.maxBars) > 0));
-          const ext = r?.ext || null;
-          if (!ext || !ext.A || !ext.B || !ext.C) {
-            const pack = `${lbl}:0:0:0:0:0:0:0:0`;
-            return { lbl, ok: false, mode: '—', isProj: false, a: '—', b: '—', c: '—', maxPct: '0.0', pack, line: pack };
-          }
-          const isProj = r.status === 'expired' && ext.brokenType === 'c_broke_a';
-          const mode = isProj ? 'C phá A' : 'Hiệu lực';
-          const mFlag = isProj ? 1 : 0;
-          let maxNum = 0;
-          if (isProj) {
-            const liveArr = state.candles[keyOf(state.sym, r.tf)] || [];
-            const liveP = isFinite(tickerPrice) && tickerPrice > 0 ? tickerPrice : (liveArr.length ? liveArr[liveArr.length - 1].c : NaN);
-            const p = (typeof _evalCBrokeAProjection === 'function') ? _evalCBrokeAProjection(ext, liveArr, liveP, r.tf) : ext.proj0618;
-            if (p && Number.isFinite(p.maxRetrPct)) maxNum = p.maxRetrPct;
-          }
-          const aS = Number(ext.A.price).toFixed(dec);
-          const bS = Number(ext.B.price).toFixed(dec);
-          const cS = Number(ext.C.price).toFixed(dec);
-          const mS = maxNum.toFixed(1);
-          const tAS = ext.A.t ? Math.floor(Number(ext.A.t) / 1000) : 0;
-          const tBS = ext.B.t ? Math.floor(Number(ext.B.t) / 1000) : 0;
-          const tCS = ext.C.t ? Math.floor(Number(ext.C.t) / 1000) : 0;
-          const pack = `${lbl}:${mFlag}:${aS}:${bS}:${cS}:${mS}:${tAS}:${tBS}:${tCS}`;
-          return { lbl, ok: true, mode, isProj, a: fmtP(ext.A.price), b: fmtP(ext.B.price), c: fmtP(ext.C.price), maxPct: mS, pack, line: pack };
-        });
-        const allPack = items.map(it => it.pack).join(';');
-        const trs = items.map(it => `<tr>
-          <td><b>${it.lbl}</b></td>
-          <td><span class="fx-st-mini ${it.ok ? (it.isProj ? 'waitnew' : 'valid') : 'done'}">${it.mode}</span></td>
-          <td class="mono">${it.a}</td>
-          <td class="mono">${it.b}</td>
-          <td class="mono">${it.c}</td>
-          <td class="mono">${it.ok ? (it.isProj ? it.maxPct + '%' : '—') : '—'}</td>
-          <td>${it.ok ? `<button type="button" class="fx-pill" style="padding:1px 6px;font-size:8.6px" data-fx-copy-txt="${it.pack}">Copy</button>` : '—'}</td>
-        </tr>`).join('');
-        return `<div class="fx-proj-wrap" style="margin-top:8px">
-          <div class="fx-proj-hd" style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap">
-            <span>📋 Copy thông số điền vào chỉ báo (M15 · H1 · H4 · D1)</span>
-            <button type="button" class="fx-pill active" style="padding:2px 8px;font-size:8.8px" data-fx-copy-txt="${allPack}">Copy 4 khung</button>
-          </div>
-          <div style="padding:4px 6px 2px">
-            <input type="text" readonly value="${allPack}" onclick="this.select()" style="width:100%;font-size:9px;font-family:monospace;padding:3px 6px;border:1px solid var(--border);border-radius:4px;background:var(--bg);color:var(--text-1)" aria-label="Chuỗi copy 4 khung sang TradingView" />
-          </div>
-          <div class="fx-tbl-wrap">
-            <table class="fx-tbl">
-              <thead>
-                <tr><th>Khung</th><th>TT</th><th>A</th><th>B</th><th>C</th><th>Max%</th><th>Copy</th></tr>
-              </thead>
-              <tbody>${trs}</tbody>
-            </table>
-          </div>
         </div>`;
       })()}
     `;
@@ -8550,36 +9257,6 @@
       btn.addEventListener('click', () => {
         state.fibExtLiveFilter = btn.dataset.fxFilter;
         renderFibExtLiveCard();
-      });
-    });
-    host.querySelectorAll('[data-fx-copy-txt]').forEach(btn => {
-      btn.addEventListener('click', (ev) => {
-        ev.stopPropagation();
-        const txt = btn.getAttribute('data-fx-copy-txt') || '';
-        const done = () => {
-          const old = btn.textContent;
-          btn.textContent = '✓ Đã copy';
-          setTimeout(() => { btn.textContent = old; }, 1600);
-        };
-        const fallback = () => {
-          try {
-            const ta = document.createElement('textarea');
-            ta.value = txt;
-            ta.style.position = 'fixed';
-            ta.style.opacity = '0';
-            document.body.appendChild(ta);
-            ta.focus();
-            ta.select();
-            document.execCommand('copy');
-            document.body.removeChild(ta);
-            done();
-          } catch (_) {}
-        };
-        if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
-          navigator.clipboard.writeText(txt).then(done).catch(fallback);
-        } else {
-          fallback();
-        }
       });
     });
     host.querySelectorAll('[data-fx-solo]').forEach(btn => {
@@ -8645,7 +9322,8 @@
 
   function renderSwingFibListCard() {
     const host = $('#swingFibListCard');
-    if (!host) return;
+    if (host) host.remove();
+    return;
     const swBars = Math.max(15, Math.min(300, Math.floor(Number(state.cfg?.swingFibBars) || 50)));
     const swTfs = [
       { tf: '5m',  label: 'M5' },
