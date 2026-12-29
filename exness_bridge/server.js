@@ -37,7 +37,7 @@ let lastBid = null;
 let lastAsk = null;
 let lastTickTime = null;
 const lastTicks = {}; // instrument -> { instrument, bid, ask, price, time }
-const SERVER_VERSION = '2.2-gemini-fallback';
+const SERVER_VERSION = '2.3-gemini-helium-fallback';
 const diag = {
   lastWsUrl: '',
   lastOpenAt: null,
@@ -61,7 +61,7 @@ function hasEnvCreds() {
 }
 
 // ==================== GEMINI AUTO AI SIGNAL ENGINE (v2.1) ====================
-const AI_DEFAULT_MODEL = (process.env.GEMINI_MODEL || 'gemini-2.5-flash').trim() || 'gemini-2.5-flash';
+const AI_DEFAULT_MODEL = (process.env.GEMINI_MODEL || 'gemini-helium').trim() || 'gemini-helium';
 const AI_COOLDOWN_MS = 3 * 60 * 1000; // 3 phút / symbol+tf
 const AI_DEDUPE_WINDOW_MS = 15 * 60 * 1000; // 15 phút
 const AI_MAX_SIGNALS_PER_SYM = 100;
@@ -202,11 +202,10 @@ function extractJsonObject(text) {
 }
 
 const AI_FALLBACK_MODELS = [
-  'gemini-2.5-flash',
-  'gemini-2.0-flash',
+  'gemini-helium',
+  'gemini-3.5-flash-lite',
+  'gemini-3.8-flash',
   'gemini-2.5-flash-lite',
-  'gemini-2.0-flash-lite',
-  'gemini-1.5-flash',
 ];
 
 function isRetryableGeminiError(status, msg) {
