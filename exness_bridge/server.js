@@ -13,11 +13,22 @@ const USER_AGENT = process.env.EXNESS_USER_AGENT || 'GOLD-TRADING-SMC-Bridge/1.0
 let exnessWs = null;
 let reconnectTimer = null;
 let reconnectDelayMs = 2000;
+function parseInstrumentList(raw) {
+  const arr = Array.isArray(raw) ? raw : String(raw || '').split(/[,;\s]+/);
+  const cleaned = [...new Set(arr.map((x) => String(x || '').trim().toUpperCase()).filter(Boolean))];
+  return cleaned.length ? cleaned : ['XAUUSD', 'BTCUSD'];
+}
+
+const DEFAULT_INSTRUMENTS = parseInstrumentList(
+  process.env.EXNESS_INSTRUMENTS ||
+  (process.env.EXNESS_INSTRUMENT ? `${process.env.EXNESS_INSTRUMENT},BTCUSD` : 'XAUUSD,BTCUSD')
+);
+
 let currentCreds = {
   accountId: (process.env.EXNESS_ACCOUNT_ID || '').trim(),
   apiKey: (process.env.EXNESS_API_KEY || '').trim(),
   secretKey: (process.env.EXNESS_PRIVATE_KEY || '').trim(),
-  instrument: (process.env.EXNESS_INSTRUMENT || 'XAUUSD').trim().toUpperCase() || 'XAUUSD',
+  instruments: DEFAULT_INSTRUMENTS,
 };
 let exnessState = 'idle'; // idle | connecting | connected | subscribed | error
 let lastError = '';
@@ -25,7 +36,8 @@ let lastPrice = null;
 let lastBid = null;
 let lastAsk = null;
 let lastTickTime = null;
-const SERVER_VERSION = '1.5-auto-subproto';
+const lastTicks = {}; // instrument -> { instrument, bid, ask, price, time }
+const SERVER_VERSION = '2.0-multi-inst';
 const diag = {
   lastWsUrl: '',
   lastOpenAt: null,
@@ -197,12 +209,13 @@ const server = http.createServer((req, res) => {
       version: SERVER_VERSION,
       exnessState,
       lastError,
-      instrument: currentCreds.instrument,
+      instruments: currentCreds.instruments,
       hasEnvCreds: hasEnvCreds(),
       lastPrice,
       lastBid,
       lastAsk,
       lastTickTime,
+      lastTicks,
       diag,
     }));
     return;
@@ -226,7 +239,7 @@ function setExnessState(st, msg = '') {
   exnessState = st;
   if (st === 'error') lastError = msg;
   else if (st === 'connected' || st === 'subscribed') lastError = '';
-  broadcast({ type: 'status', state: st, message: msg || st, instrument: currentCreds.instrument });
+  broadcast({ type: 'status', state: st, message: msg || st, instruments: currentCreds.instruments });
 }
 
 function normalizeTick(msg, fallbackInstrument) {
@@ -325,7 +338,8 @@ function detectWsSubprotocol(accessPoint, wsPath, { apiKey, secretKey }) {
 }
 
 async function connectExnessStream() {
-  const { accountId, apiKey, secretKey, instrument } = currentCreds;
+  const { accountId, apiKey, secretKey, instruments } = currentCreds;
+  const instList = parseInstrumentList(instruments);
   if (!accountId || !apiKey || !secretKey) {
     setExnessState('idle', 'Chưa đủ Account ID / API Key / Private Key');
     return;
@@ -381,17 +395,17 @@ async function connectExnessStream() {
     diag.lastOpenAt = new Date().toISOString();
     diag.lastUpgradeStatus = 101;
     diag.lastUpgradeBody = '';
-    setExnessState('connected', `Đã nối Exness · đang đăng ký ${instrument}`);
+    setExnessState('connected', `Đã nối Exness · đang đăng ký ${instList.join(', ')}`);
     const subPayload = {
-      id: `ticks-${instrument.toLowerCase()}-1`,
+      id: `ticks-multi-${Date.now()}`,
       subscribe: {
         event: 'ticks',
-        instruments: [instrument],
+        instruments: instList,
         'send-last-ticks-on-subscribe': true,
       },
     };
     ws.send(JSON.stringify(subPayload));
-    setExnessState('subscribed', `Đang nhận giá live ${instrument}`);
+    setExnessState('subscribed', `Đang nhận giá live ${instList.join(', ')}`);
   });
 
   ws.on('message', (data) => {
@@ -404,8 +418,9 @@ async function connectExnessStream() {
     // Có thể Exness trả mảng ticks hoặc 1 object tick
     if (Array.isArray(parsed)) {
       for (const item of parsed) {
-        const tick = normalizeTick(item, instrument);
+        const tick = normalizeTick(item, instList[0]);
         if (tick) {
+          lastTicks[tick.instrument] = tick;
           lastPrice = tick.price;
           lastBid = tick.bid;
           lastAsk = tick.ask;
@@ -423,8 +438,9 @@ async function connectExnessStream() {
       return;
     }
 
-    const tick = normalizeTick(parsed, instrument);
+    const tick = normalizeTick(parsed, instList[0]);
     if (tick) {
+      lastTicks[tick.instrument] = tick;
       lastPrice = tick.price;
       lastBid = tick.bid;
       lastAsk = tick.ask;
@@ -484,16 +500,9 @@ async function connectExnessStream() {
 }
 
 wss.on('connection', (client) => {
-  client.send(JSON.stringify({ type: 'status', state: exnessState, message: lastError || exnessState, instrument: currentCreds.instrument }));
-  if (lastPrice !== null) {
-    client.send(JSON.stringify({
-      type: 'tick',
-      instrument: currentCreds.instrument,
-      bid: lastBid,
-      ask: lastAsk,
-      price: lastPrice,
-      time: lastTickTime || Date.now(),
-    }));
+  client.send(JSON.stringify({ type: 'status', state: exnessState, message: lastError || exnessState, instruments: currentCreds.instruments }));
+  for (const t of Object.values(lastTicks)) {
+    client.send(JSON.stringify(t));
   }
 
   client.on('message', async (raw) => {
@@ -508,16 +517,18 @@ wss.on('connection', (client) => {
       const nextAcc = envAcc || String(msg.accountId || '').trim();
       const nextApi = envApi || String(msg.apiKey || '').trim();
       const nextSec = envSec || String(msg.secretKey || '').trim();
-      const nextInst = String(msg.instrument || process.env.EXNESS_INSTRUMENT || 'XAUUSD').trim().toUpperCase() || 'XAUUSD';
+      const nextInsts = parseInstrumentList(
+        msg.instruments || [msg.instrument || 'XAUUSD', msg.btcInstrument || 'BTCUSD']
+      );
 
       const changed = (
         nextAcc !== currentCreds.accountId ||
         nextApi !== currentCreds.apiKey ||
         nextSec !== currentCreds.secretKey ||
-        nextInst !== currentCreds.instrument
+        nextInsts.join(',') !== currentCreds.instruments.join(',')
       );
 
-      currentCreds = { accountId: nextAcc, apiKey: nextApi, secretKey: nextSec, instrument: nextInst };
+      currentCreds = { accountId: nextAcc, apiKey: nextApi, secretKey: nextSec, instruments: nextInsts };
 
       if (!nextAcc || !nextApi || !nextSec) {
         setExnessState('idle', 'Vui lòng điền Account ID, API Key và Private Key (trong .env hoặc trên giao diện web)');
