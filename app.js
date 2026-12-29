@@ -107,7 +107,8 @@
           accountId: '',
           apiKey: '',
           secretKey: '',
-          instrument: 'XAUUSD'
+          instrument: 'XAUUSD',
+          btcInstrument: 'BTCUSD'
         }
       };
       const saved = storage.get('t49_xau_feed_v43', null);
@@ -123,7 +124,8 @@
           accountId: (ex.accountId || '').trim(),
           apiKey: (ex.apiKey || '').trim(),
           secretKey: (ex.secretKey || '').trim(),
-          instrument: (ex.instrument || '').trim() || 'XAUUSD'
+          instrument: (ex.instrument || '').trim().toUpperCase() || 'XAUUSD',
+          btcInstrument: (ex.btcInstrument || '').trim().toUpperCase() || 'BTCUSD'
         }
       };
     })(),
@@ -1530,7 +1532,12 @@
     pill.classList.remove('live', 'mock', 'err');
     if (live) {
       pill.classList.add('live');
-      $('#connText').textContent = state.sym === 'PAXGUSDT' ? `Live · ${state.xauActiveSource || 'Twelve Data XAU/USD'}` : 'Live · Binance';
+      const _exOn = state.xauFeed?.provider === 'exness' && typeof exnessWsConnected !== 'undefined' && exnessWsConnected;
+      if (state.sym === 'PAXGUSDT') {
+        $('#connText').textContent = _exOn ? `Live · Exness (${state.xauFeed?.exness?.instrument || 'XAUUSD'})` : `Live · ${state.xauActiveSource || 'Twelve Data XAU/USD'}`;
+      } else {
+        $('#connText').textContent = _exOn ? `Live · Exness (${state.xauFeed?.exness?.btcInstrument || 'BTCUSD'})` : 'Live · Binance';
+      }
     } else {
       pill.classList.add('mock');
       $('#connText').textContent = 'Mô phỏng dự phòng';
@@ -7179,8 +7186,13 @@
     document.title = `${_curLbl} SMC PRO V13.1 — Body Confirm · Telegram 24/7`;
     if ($('#btnOpenFullSigTable')) $('#btnOpenFullSigTable').textContent = `📋 Mở bảng tín hiệu đầy đủ (${_curLbl} đa khung)`;
     if ($('#btnRefreshAllSignals')) $('#btnRefreshAllSignals').textContent = `↻ Quét lại ${_curLbl}`;
-    if ($('#connText')) $('#connText').textContent = _isBtc ? 'Live · Binance' : `Live · ${state.xauActiveSource || 'Twelve Data XAU/USD'}`;
-    if ($('#dataFeedCardTitle')) $('#dataFeedCardTitle').textContent = _isBtc ? 'Nguồn nến BTC/USDT (Binance)' : 'Nguồn nến XAUUSD (Canvas)';
+    const _exActive = state.xauFeed?.provider === 'exness';
+    if ($('#connText')) {
+      $('#connText').textContent = _exActive
+        ? `Live · Exness (${_isBtc ? (state.xauFeed?.exness?.btcInstrument || 'BTCUSD') : (state.xauFeed?.exness?.instrument || 'XAUUSD')})`
+        : (_isBtc ? 'Live · Binance' : `Live · ${state.xauActiveSource || 'Twelve Data XAU/USD'}`);
+    }
+    if ($('#dataFeedCardTitle')) $('#dataFeedCardTitle').textContent = _exActive ? `Nguồn giá ${_curLbl} (Exness Live)` : (_isBtc ? 'Nguồn nến BTC/USDT (Binance)' : 'Nguồn nến XAUUSD (Canvas)');
     if ($('#xauFeedStatus')) {
       if (_isBtc) $('#xauFeedStatus').textContent = 'Binance · BTCUSDT';
       else if (typeof updateXauFeedStatus === 'function') updateXauFeedStatus();
@@ -17223,6 +17235,7 @@
   let exnessLastTickTs = 0;
   let exnessLastBid = null;
   let exnessLastAsk = null;
+  let exnessTicksBySym = {}; // PAXGUSDT / BTCUSDT -> { bid, ask, price, time, instrument }
   let exnessStatusMsg = '';
   let _exnessSigLastTs = 0;
 
@@ -17237,8 +17250,19 @@
     }
   }
 
+  function resolveExnessSym(rawInst) {
+    const inst = String(rawInst || '').trim().toUpperCase();
+    const xauInst = (state.xauFeed?.exness?.instrument || 'XAUUSD').trim().toUpperCase();
+    const btcInst = (state.xauFeed?.exness?.btcInstrument || 'BTCUSD').trim().toUpperCase();
+    if (inst === btcInst || inst.startsWith('BTC')) return 'BTCUSDT';
+    if (inst === xauInst || inst.startsWith('XAU') || !inst) return 'PAXGUSDT';
+    return null;
+  }
+
   function applyExnessTickToCandles(tick) {
     if (!tick || state.replay.active) return;
+    const sym = resolveExnessSym(tick.instrument);
+    if (!sym) return;
     const bid = Number.isFinite(+tick.bid) ? +tick.bid : null;
     const ask = Number.isFinite(+tick.ask) ? +tick.ask : null;
     const rawPrice = Number.isFinite(+tick.price) ? +tick.price : (bid !== null && ask !== null ? (bid + ask) / 2 : (bid ?? ask));
@@ -17248,22 +17272,24 @@
       ? (+tick.time < 1e12 ? +tick.time * 1000 : +tick.time)
       : Date.now();
 
-    exnessLastTickTs = ts;
-    if (bid !== null) exnessLastBid = bid;
-    if (ask !== null) exnessLastAsk = ask;
-    if (bid !== null && ask !== null) state.spotXau = (bid + ask) / 2;
-
-    const inst = (state.xauFeed?.exness?.instrument || 'XAUUSD').toUpperCase();
-    state.xauActiveSource = `Exness Live (${inst})`;
+    const inst = String(tick.instrument || (sym === 'BTCUSDT' ? (state.xauFeed?.exness?.btcInstrument || 'BTCUSD') : (state.xauFeed?.exness?.instrument || 'XAUUSD'))).toUpperCase();
+    exnessTicksBySym[sym] = { bid, ask, price: rawPrice, time: ts, instrument: inst };
+    if (sym === 'PAXGUSDT') {
+      exnessLastTickTs = ts;
+      if (bid !== null) exnessLastBid = bid;
+      if (ask !== null) exnessLastAsk = ask;
+      if (bid !== null && ask !== null) state.spotXau = (bid + ask) / 2;
+      state.xauActiveSource = `Exness Live (${inst})`;
+    }
     state.xauFeedLastErr = '';
 
-    const tfs = ['1m', '5m', '15m', '30m', '1h', '4h', '1d'];
+    const tfs = ['1m', '5m', '15m', '30m', '1h', '2h', '4h', '1d'];
     if (!state.lastSuccessfulFetch) state.lastSuccessfulFetch = {};
     if (!state.candleLastTimestamp) state.candleLastTimestamp = {};
     if (!state.feedStale) state.feedStale = {};
 
     for (const tf of tfs) {
-      const k = keyOf('PAXGUSDT', tf);
+      const k = keyOf(sym, tf);
       const arr = state.candles[k];
       if (!arr || !arr.length) continue;
       const ms = TF_MS[tf] || 900000;
@@ -17285,20 +17311,23 @@
       state.feedStale[k] = false;
     }
 
-    const activeArr = state.candles[keyOf('PAXGUSDT', state.tf)] || state.candles[keyOf('PAXGUSDT', '1h')];
+    const activeArr = state.candles[keyOf(sym, state.tf)] || state.candles[keyOf(sym, '1h')];
     if (activeArr && activeArr.length) {
-      updateTickerFromCandles('PAXGUSDT', activeArr);
+      updateTickerFromCandles(sym, activeArr);
     } else {
-      state.ticker['PAXGUSDT'] = { price: rawPrice, chg: 0, pct: 0 };
+      state.ticker[sym] = { price: rawPrice, chg: 0, pct: 0 };
     }
 
-    if (state.sym === 'PAXGUSDT') {
+    // Luôn cập nhật watchlist theo giá trực tiếp từ Exness
+    renderWatchlist();
+
+    if (state.sym === sym) {
       updateConnPill();
       updateXauFeedStatus();
       if (state.chartMode === 'canvas' && !state.drag) renderChart();
-      renderWatchlist();
+      if (typeof renderDataTab === 'function') renderDataTab();
       const now = Date.now();
-      if (!_exnessSigLastTs || now - _exnessSigLastTs > 3000) {
+      if (!_exnessSigLastTs || now - _exnessSigLastTs > 2500) {
         _exnessSigLastTs = now;
         renderSignalsPanel();
         runAutoBots();
@@ -17332,12 +17361,16 @@
         exnessWsConnected = true;
         exnessStatusMsg = 'Đã nối Bridge · đang xác thực Exness...';
         updateXauFeedStatus();
+        const xauInst = (ex.instrument || 'XAUUSD').trim().toUpperCase() || 'XAUUSD';
+        const btcInst = (ex.btcInstrument || 'BTCUSD').trim().toUpperCase() || 'BTCUSD';
         ws.send(JSON.stringify({
           type: 'auth_and_subscribe',
           accountId: (ex.accountId || '').trim(),
           apiKey: (ex.apiKey || '').trim(),
           secretKey: (ex.secretKey || '').trim(),
-          instrument: (ex.instrument || 'XAUUSD').trim() || 'XAUUSD'
+          instrument: xauInst,
+          btcInstrument: btcInst,
+          instruments: [xauInst, btcInst]
         }));
       };
       ws.onmessage = (ev) => {
@@ -17387,10 +17420,14 @@
   }
 
   function connectLiveWs() {
+    if (state.xauFeed?.provider === 'exness') {
+      closeLiveWs();
+      connectExnessWs();
+      return;
+    }
+    disconnectExnessWs();
     if (state.sym === 'PAXGUSDT') {
       closeLiveWs();
-      if (state.xauFeed?.provider === 'exness') connectExnessWs();
-      else disconnectExnessWs();
       return;
     }
     if (state.tf === '45m') { closeLiveWs(); return; }
@@ -17551,11 +17588,12 @@
     const el = $('#xauFeedStatus');
     if (!el) return;
     if (state.xauFeed?.provider === 'exness') {
-      const ba = (exnessLastBid !== null && exnessLastAsk !== null)
-        ? ` · B:${exnessLastBid.toFixed(2)}/A:${exnessLastAsk.toFixed(2)}`
+      const curTick = exnessTicksBySym[state.sym] || null;
+      const ba = (curTick && curTick.bid !== null && curTick.ask !== null)
+        ? ` · B:${curTick.bid.toFixed(2)}/A:${curTick.ask.toFixed(2)}`
         : '';
       const st = exnessWsConnected
-        ? (exnessLastTickTs ? `Live${ba}` : (exnessStatusMsg || 'Đã nối Bridge'))
+        ? (curTick ? `Live (${curTick.instrument})${ba}` : (exnessStatusMsg || 'Đã nối Bridge'))
         : (exnessStatusMsg || 'Chưa nối Bridge');
       const errNote = state.xauFeedLastErr ? ` · ${state.xauFeedLastErr}` : '';
       el.textContent = `Exness: ${st}${errNote}`;
@@ -17586,6 +17624,7 @@
     if ($('#exnessApiKey')) $('#exnessApiKey').value = ex.apiKey || '';
     if ($('#exnessSecretKey')) $('#exnessSecretKey').value = ex.secretKey || '';
     if ($('#exnessInstrument')) $('#exnessInstrument').value = ex.instrument || 'XAUUSD';
+    if ($('#exnessBtcInstrument')) $('#exnessBtcInstrument').value = ex.btcInstrument || 'BTCUSD';
     syncXauFeedFormUI();
     updateXauFeedStatus();
 
@@ -17601,7 +17640,8 @@
           accountId: ($('#exnessAccountId')?.value || '').trim(),
           apiKey: ($('#exnessApiKey')?.value || '').trim(),
           secretKey: ($('#exnessSecretKey')?.value || '').trim(),
-          instrument: ($('#exnessInstrument')?.value || 'XAUUSD').trim().toUpperCase() || 'XAUUSD'
+          instrument: ($('#exnessInstrument')?.value || 'XAUUSD').trim().toUpperCase() || 'XAUUSD',
+          btcInstrument: ($('#exnessBtcInstrument')?.value || 'BTCUSD').trim().toUpperCase() || 'BTCUSD'
         }
       };
       storage.set('t49_xau_feed_v43', state.xauFeed);
@@ -17646,7 +17686,11 @@
   // Auto refresh every 30s
   clearInterval(state.refreshTimer);
   state.refreshTimer = setInterval(() => {
-    if (!state.replay.active) loadAllForCurrent();
+    if (state.replay.active) return;
+    const _exTick = exnessTicksBySym[state.sym];
+    const _exFresh = state.xauFeed?.provider === 'exness' && _exTick && (Date.now() - _exTick.time) < 30000 && (state.candles[keyOf()]?.length >= 30);
+    if (_exFresh) return;
+    loadAllForCurrent();
   }, 15000);
   
   function buildFibExtLiveTgText(sym = 'PAXGUSDT') {
