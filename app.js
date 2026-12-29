@@ -55,7 +55,7 @@
     { id: 'fibext_h4', name: 'Swing Fib Ext H4 (A→B→C & TP)', desc: '3 đường sóng A→B→C khung H4, line giá tại SWING và TP1/TP2/TP3', color: '#d97706' },
     { id: 'fibext_d1', name: 'Swing Fib Ext D1 (A→B→C & TP)', desc: '3 đường sóng A→B→C khung D1, line giá tại SWING và TP1/TP2/TP3', color: '#0f766e' },
     { id: 'fibext_swing50', name: 'SWING FIBONACCI EXT (50 nến)', desc: 'Chỉ báo riêng xét tổng N nến gần nhất (mặc định 50, chỉnh trên thẻ SMC), tự huỷ sóng cũ khi phá A', color: '#f43f5e' },
-    { id: 'fibmtf', name: 'Target TP1/TP2/TP3 (FVG · Fib 0.5 · OB)', desc: 'TP1: FVG gần nhất · TP2: Fib 0.5 · TP3: OB phía trên/dưới', color: '#10b981' },
+    { id: 'fibmtf', name: 'Target TP1/TP2/TP3 (SMC · Fib Ext)', desc: 'TP1: FVG/Liq nội · TP2: External Liq/HTF · TP3: Fib Ext 1.272/1.618/2.0 hoặc OB', color: '#10b981' },
     { id: 'liq', name: 'Thanh khoản (4 nhóm)', desc: 'EQH/EQL, PDH/PDL, Swing H/L, Asia H/L', color: '#f97316' },
     { id: 'chartpat', name: 'Mô hình giá (VĐV · Cốc · 2 Đỉnh/Đáy)', desc: 'Vai-Đầu-Vai, Cốc & Tay Cầm, 2/3 Đỉnh Đáy, Tam giác, Cái nêm', color: '#06b6d4' },
     { id: 'reversal', name: 'Nến đảo chiều (Rejection)', desc: 'Pin Bar, Hammer, Shooting Star, Doji, Dragonfly/Gravestone', color: '#e11d48' },
@@ -5107,44 +5107,78 @@
     };
   }
 
-  // Smart SMC SL/TP mới:
-  // - SL đặt strictly dưới đáy OB (BUY) / trên đỉnh OB (SELL) + buffer ngoài râu quét LTF (không kẹp ngược vào trong OB)
-  // - TP1: FVG gần nhất phía trên (BUY) / phía dưới (SELL)
-  // - TP2: vùng 0.5 Fibonacci (Equilibrium khung hiện tại hoặc khung lớn)
-  // - TP3: OB đối nghịch phía trên (BUY) / phía dưới (SELL)
+  // Chuẩn SMC + Fibonacci Extension (V15.2 — theo audit SMC_Fibonacci_TP_SL_Standard_Audit):
+  // - SL: đặt ngoài Protected Swing / OB / cực trị Sweep làm sai luận điểm + buffer thích ứng (live spread + ATR)
+  // - TP1: FVG đối nghịch hoặc Internal Liquidity (BSL/SSL) gần nhất (fallback gắn nhãn rõ "RR fallback")
+  // - TP2: External Liquidity (EQH/EQL, PDH/PDL, Structural Pivot) / HTF Swing; Fib 0.5 chỉ làm confluence phụ
+  // - TP3: OB đối nghịch chưa mitigated hoặc Fibonacci Extension 1.272 / 1.618 / 2.0 từ sóng xác nhận
   function computeSmartSlTp(isLong, entry, atr, fvgZone, obZone, pools = [], tf = '1h', htfKey = '4h', htfHigh = null, htfLow = null, opts = {}) {
     const safeAtr = Math.max(1e-6, atr || entry * 0.004);
     const sideLiq = isLong ? 'BSL' : 'SSL';
-
-    // 1. SL đặt dưới OB (Long) hoặc trên OB (Short) + đệm ngoài râu quét
-    let rawSl;
-    if (obZone) {
-      const obH = Math.max(0, obZone.top - obZone.bot);
-      const buffer = Math.max(safeAtr * 0.9, obH * 0.25);
-      let anchor = isLong ? obZone.bot : obZone.top;
-      if (Number.isFinite(opts.sweepExtreme)) {
-        if (isLong && opts.sweepExtreme < anchor && (anchor - opts.sweepExtreme) <= safeAtr * 1.8) {
-          anchor = opts.sweepExtreme;
-        } else if (!isLong && opts.sweepExtreme > anchor && (opts.sweepExtreme - anchor) <= safeAtr * 1.8) {
-          anchor = opts.sweepExtreme;
-        }
-      }
-      rawSl = isLong ? anchor - buffer : anchor + buffer;
-    } else if (fvgZone) {
-      const fBot = fvgZone.origBot ?? fvgZone.bot ?? fvgZone.curBot;
-      const fTop = fvgZone.origTop ?? fvgZone.top ?? fvgZone.curTop;
-      const buffer = safeAtr * 1.0;
-      rawSl = isLong ? fBot - buffer : fTop + buffer;
-    } else {
-      rawSl = isLong ? entry - safeAtr * 2.6 : entry + safeAtr * 2.6;
-    }
-
-    // Áp dụng ATR thực tế theo từng khung + sàn % giá + sàn điểm tối thiểu cho XAUUSD
     const _symForAtr = opts.sym || state.sym;
     const _atrTf = opts.atrTf || tf;
     const _atrInfo = getAtrForTf(_symForAtr, _atrTf, 14);
     const _effAtr = Math.max(safeAtr, _atrInfo.atr || 0);
-    const _slMult = Number.isFinite(opts.slAtrMult) ? opts.slAtrMult : (opts.allowTightRange ? 1.25 : 1.5);
+
+    // Live spread từ Exness (nếu đang stream) để tính buffer thích ứng theo spread + ATR
+    const _liveTick = (typeof exnessTicksBySym !== 'undefined' && exnessTicksBySym[_symForAtr]) ? exnessTicksBySym[_symForAtr] : null;
+    const liveSpread = (_liveTick && Number.isFinite(_liveTick.ask) && Number.isFinite(_liveTick.bid) && _liveTick.ask > _liveTick.bid)
+      ? (_liveTick.ask - _liveTick.bid)
+      : 0;
+
+    // 1. SL theo invalidation cấu trúc + buffer thích ứng (spread × 1.5, ATR × 0.25)
+    let rawSl;
+    let refType = 'atr_fallback';
+    let refPrice = entry;
+    let slReason = 'ATR fallback (thiếu swing/OB rõ)';
+    let bufferUsed = Math.max(liveSpread * 1.5, safeAtr * 0.25);
+
+    if (obZone && Number.isFinite(isLong ? obZone.bot : obZone.top)) {
+      const obH = Math.max(0, (obZone.top || 0) - (obZone.bot || 0));
+      bufferUsed = Math.max(liveSpread * 1.5, safeAtr * 0.25, obH * 0.20);
+      let anchor = isLong ? obZone.bot : obZone.top;
+      refType = 'ob_invalidation';
+      refPrice = anchor;
+      slReason = isLong ? 'Dưới đáy OB bảo vệ + buffer' : 'Trên đỉnh OB bảo vệ + buffer';
+      if (Number.isFinite(opts.sweepExtreme)) {
+        if (isLong && opts.sweepExtreme < anchor && (anchor - opts.sweepExtreme) <= safeAtr * 1.8) {
+          anchor = opts.sweepExtreme;
+          refType = 'sweep_extreme';
+          refPrice = anchor;
+          slReason = 'Dưới cực trị quét SSL + buffer';
+        } else if (!isLong && opts.sweepExtreme > anchor && (opts.sweepExtreme - anchor) <= safeAtr * 1.8) {
+          anchor = opts.sweepExtreme;
+          refType = 'sweep_extreme';
+          refPrice = anchor;
+          slReason = 'Trên cực trị quét BSL + buffer';
+        }
+      }
+      rawSl = isLong ? anchor - bufferUsed : anchor + bufferUsed;
+    } else if (isLong ? Number.isFinite(opts.swingLow) && opts.swingLow < entry : Number.isFinite(opts.swingHigh) && opts.swingHigh > entry) {
+      const anchor = isLong ? opts.swingLow : opts.swingHigh;
+      bufferUsed = Math.max(liveSpread * 1.5, safeAtr * 0.25);
+      refType = 'protected_swing';
+      refPrice = anchor;
+      slReason = isLong ? 'Dưới Protected Swing Low + buffer' : 'Trên Protected Swing High + buffer';
+      rawSl = isLong ? anchor - bufferUsed : anchor + bufferUsed;
+    } else if (fvgZone) {
+      const fBot = fvgZone.origBot ?? fvgZone.bot ?? fvgZone.curBot;
+      const fTop = fvgZone.origTop ?? fvgZone.top ?? fvgZone.curTop;
+      bufferUsed = Math.max(liveSpread * 1.5, safeAtr * 0.30);
+      const anchor = isLong ? fBot : fTop;
+      refType = 'fvg_boundary';
+      refPrice = anchor;
+      slReason = isLong ? 'Dưới biên FVG bảo vệ + buffer' : 'Trên biên FVG bảo vệ + buffer';
+      rawSl = isLong ? anchor - bufferUsed : anchor + bufferUsed;
+    } else {
+      rawSl = isLong ? entry - safeAtr * 2.2 : entry + safeAtr * 2.2;
+      refType = 'atr_fallback';
+      refPrice = rawSl;
+      slReason = 'ATR fallback (không có OB/Swing bảo vệ)';
+    }
+
+    // Bộ lọc khoảng cách tối thiểu theo ATR / sàn khung (không kéo SL vào trong vùng cấu trúc)
+    const _slMult = Number.isFinite(opts.slAtrMult) ? opts.slAtrMult : (opts.allowTightRange ? 1.15 : 1.4);
     const _baseFloor = _atrInfo.minSl || entry * (TF_MIN_SL_PCT[_atrTf] || 0.0025);
     const minDist = opts.allowTightRange
       ? Math.max(_effAtr * _slMult, _baseFloor * 0.65)
@@ -5156,15 +5190,25 @@
       : Math.max(minDist, rawDist > 0 ? rawDist : minDist);
     const sl = isLong ? entry - slDist : entry + slDist;
 
-    // Helper: sắp xếp ứng viên FVG đối nghịch gần nhất phía trên/dưới Entry
+    const slMeta = {
+      refType,
+      refPrice,
+      buffer: bufferUsed,
+      liveSpread,
+      reason: slReason,
+      rDist: slDist,
+      isProtectedSwing: refType !== 'atr_fallback',
+    };
+
+    // Helper: sắp xếp ứng viên FVG đối nghịch còn hiệu lực gần nhất phía có lợi
     const pickNearestFvg = (list, minGap, srcLbl) => {
       if (!Array.isArray(list) || !list.length) return null;
       const cands = [];
       for (const f of list) {
+        if (f.mitigated === true) continue;
         const fBot = f.origBot ?? f.bot ?? f.curBot;
         const fTop = f.origTop ?? f.top ?? f.curTop;
         const fCe = f.ce ?? (fBot + fTop) / 2;
-        // Dùng mép gần nhất để dễ khớp, nếu mép gần quá sát thì lấy CE
         const edge = isLong ? fBot : fTop;
         const target = isLong
           ? (edge >= entry + minGap ? edge : (fCe >= entry + minGap ? fCe : null))
@@ -5175,83 +5219,141 @@
       return cands[0] || null;
     };
 
-    // Helper: sắp xếp OB đối nghịch phía trên/dưới mức tham chiếu
-    const pickNearestOb = (list, refPrice, minGap, srcLbl) => {
+    // Helper: sắp xếp OB đối nghịch CHƯA mitigate phía trên/dưới mức tham chiếu
+    const pickNearestOb = (list, refP, minGap, srcLbl) => {
       if (!Array.isArray(list) || !list.length) return null;
       const cands = [];
       for (const o of list) {
+        if (o.mitigated === true) continue;
         const wantType = isLong ? 'bear' : 'bull';
         if (o.type && o.type !== wantType) continue;
-        const target = isLong ? (o.bot > refPrice + minGap ? o.bot : (o.mid > refPrice + minGap ? o.mid : null))
-                              : (o.top < refPrice - minGap ? o.top : (o.mid < refPrice - minGap ? o.mid : null));
+        const target = isLong
+          ? (o.bot > refP + minGap ? o.bot : (o.mid > refP + minGap ? o.mid : null))
+          : (o.top < refP - minGap ? o.top : (o.mid < refP - minGap ? o.mid : null));
         if (target != null) cands.push({ price: target, srcLbl });
       }
       cands.sort((a, b) => isLong ? a.price - b.price : b.price - a.price);
       return cands[0] || null;
     };
 
-    // 2. TP1: ưu tiên FVG/BSL-SSL có lãi (từ 1.0R trở lên khi biên độ hẹp, mặc định 1.25R)
-    const _minRr1 = Number.isFinite(opts.minRr1) ? opts.minRr1 : 1.20;
-    const tp1MinGap = slDist * _minRr1;
-    const fvgTp1 = pickNearestFvg(opts.allFvgs, tp1MinGap, TF_LBL[tf] || tf)
-                || pickNearestFvg(opts.htfFvgs, tp1MinGap, TF_LBL[htfKey] || htfKey);
-    const sortedPools = (pools || [])
-      .filter(p => isLong ? (p.dir === 'up' && p.price > entry) : (p.dir === 'dn' && p.price < entry))
-      .sort((a, b) => isLong ? (a.price - b.price) : (b.price - a.price));
-    const fallbackPool1 = sortedPools.find(p => Math.abs(p.price - entry) >= slDist * _minRr1) || null;
-    const tp1 = fvgTp1
-      ? fvgTp1.price
-      : (fallbackPool1 ? fallbackPool1.price : (isLong ? entry + slDist * 1.25 : entry - slDist * 1.25));
-
-    // 3. TP2: vùng 0.5 Fibonacci / Pool kế tiếp, tối thiểu 2.5R và cách TP1 >= 0.8R
-    const curFib05 = (Number.isFinite(opts.swingHigh) && Number.isFinite(opts.swingLow))
-      ? (opts.swingHigh + opts.swingLow) / 2
-      : null;
-    const htfFib05 = (Number.isFinite(htfHigh) && Number.isFinite(htfLow))
-      ? (htfHigh + htfLow) / 2
-      : null;
-    const minStep = slDist * 0.8;
-    const tp2Floor = isLong ? Math.max(tp1 + minStep * 0.75, entry + slDist * 2.0) : Math.min(tp1 - minStep * 0.75, entry - slDist * 2.0);
-    let tp2 = null;
-    let tp2Src = '';
-    if (curFib05 != null && (isLong ? curFib05 >= tp2Floor : curFib05 <= tp2Floor)) {
-      tp2 = curFib05;
-      tp2Src = `Fib 0.5 (${TF_LBL[tf] || tf})`;
-    } else if (htfFib05 != null && (isLong ? htfFib05 >= tp2Floor : htfFib05 <= tp2Floor)) {
-      tp2 = htfFib05;
-      tp2Src = `Fib 0.5 (${TF_LBL[htfKey] || htfKey})`;
-    } else {
-      const pool2 = sortedPools.find(p => isLong ? p.price >= tp2Floor : p.price <= tp2Floor) || null;
-      if (pool2) {
-        tp2 = pool2.price;
-        tp2Src = `${sideLiq} ${pool2.shortLbl || pool2.kind}`;
-      } else {
-        tp2 = tp2Floor;
-        tp2Src = `Mục tiêu R:R (${TF_LBL[htfKey] || htfKey})`;
+    // Tính trước Fibonacci Extension từ sóng xác nhận (cur TF ưu tiên, dự phòng HTF)
+    const curFib05 = (Number.isFinite(opts.swingHigh) && Number.isFinite(opts.swingLow) && opts.swingHigh > opts.swingLow)
+      ? (opts.swingHigh + opts.swingLow) / 2 : null;
+    const htfFib05 = (Number.isFinite(htfHigh) && Number.isFinite(htfLow) && htfHigh > htfLow)
+      ? (htfHigh + htfLow) / 2 : null;
+    const legLo = (Number.isFinite(opts.swingLow) && Number.isFinite(opts.swingHigh) && opts.swingHigh > opts.swingLow)
+      ? opts.swingLow : (Number.isFinite(htfLow) && Number.isFinite(htfHigh) && htfHigh > htfLow ? htfLow : null);
+    const legHi = (Number.isFinite(opts.swingLow) && Number.isFinite(opts.swingHigh) && opts.swingHigh > opts.swingLow)
+      ? opts.swingHigh : (Number.isFinite(htfLow) && Number.isFinite(htfHigh) && htfHigh > htfLow ? htfHigh : null);
+    const legSrc = (Number.isFinite(opts.swingLow) && Number.isFinite(opts.swingHigh) && opts.swingHigh > opts.swingLow)
+      ? (TF_LBL[tf] || tf) : (TF_LBL[htfKey] || htfKey);
+    const fibExtLevels = [];
+    if (legLo != null && legHi != null && legHi > legLo) {
+      const span = legHi - legLo;
+      for (const ratio of [1.272, 1.618, 2.0]) {
+        const px = isLong ? legLo + span * ratio : legHi - span * ratio;
+        if (isLong ? px > entry : px < entry) {
+          fibExtLevels.push({ ratio, price: px, srcLbl: legSrc });
+        }
       }
     }
 
-    // 4. TP3: OB đối nghịch phía trên/dưới, tối thiểu 3.8R và cách TP2 >= 1.0R
-    const tp3Floor = isLong ? Math.max(tp2 + slDist * 0.85, entry + slDist * 3.0) : Math.min(tp2 - slDist * 0.85, entry - slDist * 3.0);
-    const obTp3 = pickNearestOb(opts.allObs, tp2, slDist * 1.0, TF_LBL[tf] || tf)
-               || pickNearestOb(opts.htfObs, tp2, slDist * 1.0, TF_LBL[htfKey] || htfKey);
-    const tp3 = (obTp3 && (isLong ? obTp3.price >= tp3Floor : obTp3.price <= tp3Floor))
-      ? obTp3.price
-      : tp3Floor;
+    const sortedPools = (pools || [])
+      .filter(p => isLong ? (p.dir === 'up' && p.price > entry) : (p.dir === 'dn' && p.price < entry))
+      .sort((a, b) => isLong ? (a.price - b.price) : (b.price - a.price));
+
+    // 2. TP1 (Chốt 1 phần): FVG đối nghịch hoặc Internal Liquidity (BSL/SSL) gần nhất
+    const _minRr1 = Number.isFinite(opts.minRr1) ? opts.minRr1 : 1.0;
+    const tp1MinGap = slDist * _minRr1;
+    const fvgTp1 = pickNearestFvg(opts.allFvgs, tp1MinGap, TF_LBL[tf] || tf)
+                || pickNearestFvg(opts.htfFvgs, tp1MinGap, TF_LBL[htfKey] || htfKey);
+    const pool1 = sortedPools.find(p => Math.abs(p.price - entry) >= tp1MinGap) || null;
+    let tp1, tp1Src, tp1Type;
+    if (fvgTp1 && (!pool1 || (isLong ? fvgTp1.price <= pool1.price : fvgTp1.price >= pool1.price))) {
+      tp1 = fvgTp1.price;
+      tp1Type = 'fvg';
+      tp1Src = `FVG đối nghịch (${fvgTp1.srcLbl})`;
+    } else if (pool1) {
+      tp1 = pool1.price;
+      tp1Type = 'internal_liq';
+      tp1Src = `${sideLiq} ${pool1.shortLbl || pool1.kind}`;
+    } else {
+      tp1 = isLong ? entry + slDist * 1.25 : entry - slDist * 1.25;
+      tp1Type = 'rr_fallback';
+      tp1Src = 'RR fallback';
+    }
+
+    // 3. TP2 (Mục tiêu chính): External Liquidity / HTF Swing / Fib Ext 1.272 (Fib 0.5 chỉ là confluence phụ!)
+    const minStep = slDist * 0.75;
+    const tp2Floor = isLong
+      ? Math.max(tp1 + minStep, entry + slDist * 1.8)
+      : Math.min(tp1 - minStep, entry - slDist * 1.8);
+    const pool2 = sortedPools.find(p => isLong ? p.price >= tp2Floor : p.price <= tp2Floor) || null;
+    const htfSwingTarget = isLong
+      ? (Number.isFinite(htfHigh) && htfHigh >= tp2Floor ? htfHigh : null)
+      : (Number.isFinite(htfLow) && htfLow <= tp2Floor ? htfLow : null);
+    const fib1272 = fibExtLevels.find(f => f.ratio === 1.272 && (isLong ? f.price >= tp2Floor : f.price <= tp2Floor)) || null;
+    let tp2, tp2Src, tp2Type;
+    if (pool2) {
+      tp2 = pool2.price;
+      tp2Type = 'external_liq';
+      const fib05Near = (htfFib05 != null && Math.abs(htfFib05 - tp2) <= slDist * 0.35) || (curFib05 != null && Math.abs(curFib05 - tp2) <= slDist * 0.35);
+      tp2Src = `${sideLiq} ${pool2.shortLbl || pool2.kind}${fib05Near ? ' + Fib 0.5' : ''}`;
+    } else if (htfSwingTarget != null) {
+      tp2 = htfSwingTarget;
+      tp2Type = 'htf_swing';
+      tp2Src = `HTF Swing ${isLong ? 'High' : 'Low'} (${TF_LBL[htfKey] || htfKey})`;
+    } else if (fib1272) {
+      tp2 = fib1272.price;
+      tp2Type = 'fib_ext';
+      tp2Src = `Fib Ext 1.272 (${fib1272.srcLbl})`;
+    } else {
+      tp2 = tp2Floor;
+      tp2Type = 'rr_fallback';
+      tp2Src = 'RR fallback';
+    }
+
+    // 4. TP3 (Runner): OB đối nghịch chưa mitigated hoặc Fibonacci Extension 1.272 / 1.618 / 2.0
+    const tp3Floor = isLong
+      ? Math.max(tp2 + slDist * 0.85, entry + slDist * 2.8)
+      : Math.min(tp2 - slDist * 0.85, entry - slDist * 2.8);
+    const obTp3 = pickNearestOb(opts.allObs, tp2, slDist * 0.85, TF_LBL[tf] || tf)
+               || pickNearestOb(opts.htfObs, tp2, slDist * 0.85, TF_LBL[htfKey] || htfKey);
+    const fibTp3 = fibExtLevels.find(f => isLong ? f.price >= tp3Floor : f.price <= tp3Floor) || null;
+    let tp3, tp3Src, tp3Type;
+    if (obTp3 && (isLong ? obTp3.price >= tp3Floor : obTp3.price <= tp3Floor)) {
+      tp3 = obTp3.price;
+      tp3Type = 'opposing_ob';
+      const fibNear = fibExtLevels.find(f => Math.abs(f.price - tp3) <= slDist * 0.4);
+      tp3Src = `OB đối nghịch (${obTp3.srcLbl}${fibNear ? ` + Fib Ext ${fibNear.ratio}` : ''})`;
+    } else if (fibTp3) {
+      tp3 = fibTp3.price;
+      tp3Type = 'fib_ext';
+      tp3Src = `Fib Ext ${fibTp3.ratio} (${fibTp3.srcLbl})`;
+    } else {
+      tp3 = tp3Floor;
+      tp3Type = 'rr_fallback';
+      tp3Src = 'RR fallback';
+    }
 
     const rr1 = Math.abs(tp1 - entry) / Math.max(1e-6, slDist);
     const rr2 = Math.abs(tp2 - entry) / Math.max(1e-6, slDist);
     const rr3 = Math.abs(tp3 - entry) / Math.max(1e-6, slDist);
 
-    const tp1Label = fvgTp1
-      ? `FVG gần nhất (${fvgTp1.srcLbl} · ${rr1.toFixed(1)}R)`
-      : (fallbackPool1 ? `${sideLiq} ${fallbackPool1.shortLbl || fallbackPool1.kind} (${rr1.toFixed(1)}R)` : `FVG/BSL (${rr1.toFixed(1)}R)`);
+    const tp1Label = `${tp1Src} (${rr1.toFixed(1)}R)`;
     const tp2Label = `${tp2Src} (${rr2.toFixed(1)}R)`;
-    const tp3Label = obTp3
-      ? `OB đối nghịch (${obTp3.srcLbl} · ${rr3.toFixed(1)}R)`
-      : `OB ${isLong ? 'trên' : 'dưới'} (${rr3.toFixed(1)}R)`;
+    const tp3Label = `${tp3Src} (${rr3.toFixed(1)}R)`;
 
-    return { sl, slDist, tp1, tp2, tp3, rr1, rr2, rr3, tp1Label, tp2Label, tp3Label, sideLiq, fib05: htfFib05 ?? curFib05, tightRange };
+    return {
+      sl, slDist, slMeta, slReason,
+      tp1, tp2, tp3, rr1, rr2, rr3,
+      tp1Label, tp2Label, tp3Label,
+      tp1Type, tp2Type, tp3Type,
+      tp1Src, tp2Src, tp3Src,
+      fibExtLevels, sideLiq,
+      fib05: htfFib05 ?? curFib05,
+      tightRange,
+    };
   }
 
 
