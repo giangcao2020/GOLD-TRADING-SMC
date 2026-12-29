@@ -8634,6 +8634,18 @@
     const extHi = impLeg ? Math.max(impLeg.A.price, impLeg.B.price) : priorHi;
     const extLo = impLeg ? Math.min(impLeg.A.price, impLeg.B.price) : priorLo;
     const extEq = (extHi + extLo) / 2;
+
+    // ZERO LOOK-AHEAD: return latest confirmed pivot with confirmIdx <= asOfIdx
+    const _smc18ExtAsOf = (asOfIdx, wantSide, refPx = null) => {
+      const idx = Number.isFinite(asOfIdx) && asOfIdx >= 0 ? asOfIdx : lastIdx;
+      const cmpPx = Number.isFinite(refPx) ? refPx : (m15[idx]?.c ?? px);
+      if (wantSide === 'long') {
+        const cands = (stM15.allHighs || []).filter(p => p.confirmIdx <= idx && p.price > cmpPx);
+        return cands.length ? cands[cands.length - 1].price : null;
+      }
+      const cands = (stM15.allLows || []).filter(p => p.confirmIdx <= idx && p.price < cmpPx);
+      return cands.length ? cands[cands.length - 1].price : null;
+    };
     const extPos = (px - extLo) / Math.max(atr, extHi - extLo);
 
     // Previous calendar day H/L (UTC+7, strictly excludes today)
@@ -8747,7 +8759,7 @@
             zoneLo: bs.l, zoneHi: Math.max(priorLo, bs.c), invPrice: bs.l,
             eventIds: [`SWP_LO_${bs.t}`, `MSS_UP_${mss.t}`],
             note: `Quét đáy ${fmtP(priorLo, sym)} → ${mss.tag} sau ${mss.idx - s} nến`,
-            plan: _smc18MkPlan('long', mss.close, bs.l, atr, { tp2Hint: priorHi, entryType: 'market-on-close', slBasis: 'sweep-low' })
+            plan: _smc18MkPlan('long', mss.close, bs.l, atr, { tp2Hint: _smc18ExtAsOf(mss.idx, 'long', mss.close), entryType: 'market-on-close', slBasis: 'sweep-low' })
           };
           break;
         }
@@ -8760,7 +8772,7 @@
             zoneLo: Math.min(priorHi, bs.c), zoneHi: bs.h, invPrice: bs.h,
             eventIds: [`SWP_HI_${bs.t}`, `MSS_DN_${mss.t}`],
             note: `Quét đỉnh ${fmtP(priorHi, sym)} → ${mss.tag} sau ${mss.idx - s} nến`,
-            plan: _smc18MkPlan('short', mss.close, bs.h, atr, { tp2Hint: priorLo, entryType: 'market-on-close', slBasis: 'sweep-high' })
+            plan: _smc18MkPlan('short', mss.close, bs.h, atr, { tp2Hint: _smc18ExtAsOf(mss.idx, 'short', mss.close), entryType: 'market-on-close', slBasis: 'sweep-high' })
           };
           break;
         }
@@ -8858,7 +8870,7 @@
           zoneLo: m15[idxAbs].l, zoneHi: idm.price, invPrice: m15[idxAbs].l,
           eventIds: [`IDM_LO_${idm.t}`, `SWP_IDM_${m15[idxAbs].t}`],
           note: `Quét IDM nội bộ ${fmtP(idm.price, sym)}`,
-          plan: _smc18MkPlan('long', m15[idxAbs].c, m15[idxAbs].l, atr, { tp2Hint: extHi, entryType: 'retest-confirmed', slBasis: 'idm-sweep-low' })
+          plan: _smc18MkPlan('long', m15[idxAbs].c, m15[idxAbs].l, atr, { tp2Hint: _smc18ExtAsOf(idxAbs, 'long', m15[idxAbs].c), entryType: 'retest-confirmed', slBasis: 'idm-sweep-low' })
         };
       }
     } else if (idmHighs.length) {
@@ -8871,7 +8883,7 @@
           zoneLo: idm.price, zoneHi: m15[idxAbs].h, invPrice: m15[idxAbs].h,
           eventIds: [`IDM_HI_${idm.t}`, `SWP_IDM_${m15[idxAbs].t}`],
           note: `Quét IDM nội bộ ${fmtP(idm.price, sym)}`,
-          plan: _smc18MkPlan('short', m15[idxAbs].c, m15[idxAbs].h, atr, { tp2Hint: extLo, entryType: 'retest-confirmed', slBasis: 'idm-sweep-high' })
+          plan: _smc18MkPlan('short', m15[idxAbs].c, m15[idxAbs].h, atr, { tp2Hint: _smc18ExtAsOf(idxAbs, 'short', m15[idxAbs].c), entryType: 'retest-confirmed', slBasis: 'idm-sweep-high' })
         };
       }
     }
@@ -8918,7 +8930,7 @@
         zoneLo: brkConf.bot, zoneHi: brkConf.top, invPrice: side === 'long' ? brkConf.bot : brkConf.top,
         eventIds: [brkConf.id, `BRK_RET_${brkConf.retestAt}`],
         note: `Breaker ${brkConf.state === 'breaker_confirmed' ? 'xác nhận' : 'retest'} [${fmtP(brkConf.bot, sym)}–${fmtP(brkConf.top, sym)}]`,
-        plan: _smc18MkPlan(side, brkConf.mid, side === 'long' ? brkConf.bot : brkConf.top, atr, { tp2Hint: side === 'long' ? extHi : extLo, entryType: 'limit-at-zone', slBasis: 'breaker-extreme' })
+        plan: _smc18MkPlan(side, brkConf.mid, side === 'long' ? brkConf.bot : brkConf.top, atr, { tp2Hint: _smc18ExtAsOf(brkConf.retestIdx, side, brkConf.mid), entryType: 'limit-at-zone', slBasis: 'breaker-extreme' })
       };
     } else if (brkCand) {
       const side = brkCand.type === 'bull' ? 'short' : 'long';
@@ -8936,7 +8948,7 @@
         zoneLo: mitOb.bot, zoneHi: mitOb.top, invPrice: side === 'long' ? mitOb.bot : mitOb.top,
         eventIds: [mitOb.id, `MIT_T${mitOb.touchCount}`],
         note: `Chạm ${mitOb.touchCount} lần · lấp ${mitOb.penetrationPct.toFixed(0)}% [${fmtP(mitOb.bot, sym)}–${fmtP(mitOb.top, sym)}]`,
-        plan: _smc18MkPlan(side, mitOb.mid, side === 'long' ? mitOb.bot : mitOb.top, atr, { tp2Hint: side === 'long' ? extHi : extLo, entryType: 'limit-at-zone', slBasis: 'mit-ob-extreme' })
+        plan: _smc18MkPlan(side, mitOb.mid, side === 'long' ? mitOb.bot : mitOb.top, atr, { tp2Hint: _smc18ExtAsOf(mitOb.touchIdx, side, mitOb.mid), entryType: 'limit-at-zone', slBasis: 'mit-ob-extreme' })
       };
     }
     pushModel(7, 'B', 'Imbalance', 'Mitigation Block', m7);
@@ -8952,7 +8964,7 @@
         zoneLo: ifvgRet.lo, zoneHi: ifvgRet.hi, invPrice: side === 'long' ? ifvgRet.lo : ifvgRet.hi,
         eventIds: [ifvgRet.id, `IFVG_RET_${ifvgRet.retestAt}`],
         note: `IFVG đã retest [${fmtP(ifvgRet.lo, sym)}–${fmtP(ifvgRet.hi, sym)}]`,
-        plan: _smc18MkPlan(side, ifvgRet.mid, side === 'long' ? ifvgRet.lo : ifvgRet.hi, atr, { tp2Hint: side === 'long' ? extHi : extLo, entryType: 'retest-confirmed', slBasis: 'ifvg-extreme' })
+        plan: _smc18MkPlan(side, ifvgRet.mid, side === 'long' ? ifvgRet.lo : ifvgRet.hi, atr, { tp2Hint: _smc18ExtAsOf(ifvgRet.retestIdx, side, ifvgRet.mid), entryType: 'retest-confirmed', slBasis: 'ifvg-extreme' })
       };
     } else if (ifvgCand) {
       const side = ifvgCand.side === 'long' ? 'short' : 'long';
@@ -8970,7 +8982,7 @@
         zoneLo: dispFvg.lo, zoneHi: dispFvg.hi, invPrice: side === 'long' ? dispFvg.lo : dispFvg.hi,
         eventIds: [dispFvg.impulseId, dispFvg.id],
         note: `Cùng nhịp ${dispFvg.impulseId.slice(0, 10)} · Mid ${fmtP(dispFvg.mid, sym)}`,
-        plan: _smc18MkPlan(side, dispFvg.mid, side === 'long' ? dispFvg.lo : dispFvg.hi, atr, { tp2Hint: side === 'long' ? extHi : extLo, entryType: 'limit-at-zone', slBasis: 'fvg-impulse-edge' })
+        plan: _smc18MkPlan(side, dispFvg.mid, side === 'long' ? dispFvg.lo : dispFvg.hi, atr, { tp2Hint: _smc18ExtAsOf(dispFvg.createdIdx, side, dispFvg.mid), entryType: 'limit-at-zone', slBasis: 'fvg-impulse-edge' })
       };
     }
     pushModel(9, 'B', 'Imbalance', 'Displacement + FVG', m9);
@@ -8996,7 +9008,7 @@
             zoneLo: b.l, zoneHi: Math.min(b.o, b.c), invPrice: b.l,
             eventIds: [`REJ_UP_${b.t}_${hitZ.tag}`],
             note: `Từ chối dưới tại ${hitZ.tag}`,
-            plan: _smc18MkPlan('long', b.c, b.l, atr, { tp2Hint: extHi, entryType: 'market-on-close', slBasis: 'rejection-wick' })
+            plan: _smc18MkPlan('long', b.c, b.l, atr, { tp2Hint: _smc18ExtAsOf(i, 'long', b.c), entryType: 'market-on-close', slBasis: 'rejection-wick' })
           };
           break;
         }
@@ -9009,7 +9021,7 @@
             zoneLo: Math.max(b.o, b.c), zoneHi: b.h, invPrice: b.h,
             eventIds: [`REJ_DN_${b.t}_${hitZ.tag}`],
             note: `Từ chối trên tại ${hitZ.tag}`,
-            plan: _smc18MkPlan('short', b.c, b.h, atr, { tp2Hint: extLo, entryType: 'market-on-close', slBasis: 'rejection-wick' })
+            plan: _smc18MkPlan('short', b.c, b.h, atr, { tp2Hint: _smc18ExtAsOf(i, 'short', b.c), entryType: 'market-on-close', slBasis: 'rejection-wick' })
           };
           break;
         }
@@ -9031,7 +9043,7 @@
           invPrice: side === 'long' ? extLo : extHi,
           eventIds: [`MSS_${ePrev.t}`, `BOS_${eCur.t}`],
           note: `CHoCH → BOS ${eCur.dir} đúng thứ tự`,
-          plan: _smc18MkPlan(side, px, side === 'long' ? extLo : extHi, atr, { tp2Hint: side === 'long' ? extHi : extLo, entryType: 'retest-confirmed', slBasis: 'structure-pivot' })
+          plan: _smc18MkPlan(side, m15[eCur.idx].c, side === 'long' ? (_smc18ExtAsOf(eCur.idx, 'short', m15[eCur.idx].c) ?? extLo) : (_smc18ExtAsOf(eCur.idx, 'long', m15[eCur.idx].c) ?? extHi), atr, { tp2Hint: _smc18ExtAsOf(eCur.idx, side, m15[eCur.idx].c), entryType: 'retest-confirmed', slBasis: 'structure-pivot' })
         };
       }
     }
@@ -9078,7 +9090,7 @@
         zoneLo: pl.price, zoneHi: pl.price + 0.3 * atr, invPrice: pl.price,
         eventIds: [`PROT_L_${pl.t}`],
         note: `Protected Low ${fmtP(pl.price, sym)}`,
-        plan: _smc18MkPlan('long', px, pl.price, atr, { tp2Hint: extHi, entryType: 'retest-confirmed', slBasis: 'protected-low' })
+        plan: _smc18MkPlan('long', px, pl.price, atr, { tp2Hint: _smc18ExtAsOf(pl.confirmIdx, 'long', px), entryType: 'retest-confirmed', slBasis: 'protected-low' })
       };
     } else if (stM15.state === 'BEAR' && stM15.activeHighs.length) {
       const ph = stM15.activeHighs[stM15.activeHighs.length - 1];
@@ -9087,7 +9099,7 @@
         zoneLo: ph.price - 0.3 * atr, zoneHi: ph.price, invPrice: ph.price,
         eventIds: [`PROT_H_${ph.t}`],
         note: `Protected High ${fmtP(ph.price, sym)}`,
-        plan: _smc18MkPlan('short', px, ph.price, atr, { tp2Hint: extLo, entryType: 'retest-confirmed', slBasis: 'protected-high' })
+        plan: _smc18MkPlan('short', px, ph.price, atr, { tp2Hint: _smc18ExtAsOf(ph.confirmIdx, 'short', px), entryType: 'retest-confirmed', slBasis: 'protected-high' })
       };
     }
     pushModel(14, 'C', 'Structure', 'Protected High / Low', m14);
@@ -9132,7 +9144,7 @@
         zoneLo: sbFvg.lo, zoneHi: sbFvg.hi, invPrice: side === 'long' ? sbFvg.lo : sbFvg.hi,
         eventIds: [`SB_${sbFvg.t}`, sbFvg.id],
         note: `FVG tạo trong SB ${_smc18FmtTime(sbFvg.t)}`,
-        plan: _smc18MkPlan(side, sbFvg.mid, side === 'long' ? sbFvg.lo : sbFvg.hi, atr, { tp2Hint: side === 'long' ? extHi : extLo, entryType: 'limit-at-zone', slBasis: 'sb-fvg-edge' })
+        plan: _smc18MkPlan(side, sbFvg.mid, side === 'long' ? sbFvg.lo : sbFvg.hi, atr, { tp2Hint: _smc18ExtAsOf(sbFvg.createdIdx, side, sbFvg.mid), entryType: 'limit-at-zone', slBasis: 'sb-fvg-edge' })
       };
     }
     pushModel(16, 'D', 'MTF_Time', 'Silver Bullet (ICT)', m16);
