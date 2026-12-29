@@ -37,7 +37,7 @@ let lastBid = null;
 let lastAsk = null;
 let lastTickTime = null;
 const lastTicks = {}; // instrument -> { instrument, bid, ask, price, time }
-const SERVER_VERSION = '2.1-gemini-ai';
+const SERVER_VERSION = '2.2-gemini-fallback';
 const diag = {
   lastWsUrl: '',
   lastOpenAt: null,
@@ -201,9 +201,22 @@ function extractJsonObject(text) {
   return null;
 }
 
+const AI_FALLBACK_MODELS = [
+  'gemini-2.5-flash',
+  'gemini-2.0-flash',
+  'gemini-2.5-flash-lite',
+  'gemini-2.0-flash-lite',
+  'gemini-1.5-flash',
+];
+
+function isRetryableGeminiError(status, msg) {
+  if ([429, 500, 502, 503, 504, 404].includes(Number(status))) return true;
+  return /high demand|overloaded|unavailable|try again later|resource_exhausted|quota|not found/i.test(String(msg || ''));
+}
+
 async function runGeminiAutoScanOnServer({ snapshot, apiKey, model }) {
-  const useModel = (model || AI_DEFAULT_MODEL).trim() || AI_DEFAULT_MODEL;
-  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(useModel)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+  const primary = (model || AI_DEFAULT_MODEL).trim() || AI_DEFAULT_MODEL;
+  const candidates = [...new Set([primary, ...AI_FALLBACK_MODELS])];
 
   const systemPrompt = [
     'Bạn là AI quét tín hiệu giao dịch tự động (SMC + Fibonacci Retracement/Extension + Chỉ báo MTF + Vĩ mô DXY/Lạm phát Mỹ) cho XAUUSD và BTCUSDT.',
@@ -215,45 +228,62 @@ async function runGeminiAutoScanOnServer({ snapshot, apiKey, model }) {
     '{"action":"BUY|SELL|WAIT","grade":"A+|A|B|C","confidence":0,"entry":0,"sl":0,"tp1":0,"tp2":0,"tp3":0,"setupTag":"tên ngắn gọn","reason":"lý do ngắn gọn bằng tiếng Việt (<=200 ký tự)","invalidation":"điều kiện hủy ngắn gọn"}'
   ].join('\n');
 
-  const genCfg = {
-    maxOutputTokens: 1024,
-    responseMimeType: 'application/json',
-  };
-  if (useModel === 'gemini-helium') {
-    genCfg.thinkingConfig = { thinkingLevel: 'low' };
-  } else {
-    genCfg.temperature = 0.2;
-  }
+  let lastErr = null;
+  for (const useModel of candidates) {
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(useModel)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+    const genCfg = {
+      maxOutputTokens: 1024,
+      responseMimeType: 'application/json',
+    };
+    if (useModel === 'gemini-helium') {
+      genCfg.thinkingConfig = { thinkingLevel: 'low' };
+    } else {
+      genCfg.temperature = 0.2;
+    }
 
-  const payload = {
-    contents: [
-      {
-        role: 'user',
-        parts: [
-          { text: `${systemPrompt}\n\nSNAPSHOT:\n${JSON.stringify(snapshot)}` },
-        ],
-      },
-    ],
-    generationConfig: genCfg,
-  };
+    const payload = {
+      contents: [
+        {
+          role: 'user',
+          parts: [
+            { text: `${systemPrompt}\n\nSNAPSHOT:\n${JSON.stringify(snapshot)}` },
+          ],
+        },
+      ],
+      generationConfig: genCfg,
+    };
 
-  const res = await fetch(endpoint, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
-  });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    throw new Error(data?.error?.message || `Gemini HTTP ${res.status}`);
+    try {
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        const msg = data?.error?.message || `Gemini HTTP ${res.status}`;
+        lastErr = new Error(msg);
+        if (isRetryableGeminiError(res.status, msg)) {
+          console.warn(`[AI] Model ${useModel} quá tải/lỗi (${res.status}): ${msg} — thử model dự phòng...`);
+          continue;
+        }
+        throw lastErr;
+      }
+      const cand = data?.candidates?.[0];
+      const parts = Array.isArray(cand?.content?.parts) ? cand.content.parts : [];
+      const rawText = parts.filter((p) => !p?.thought && typeof p?.text === 'string').map((p) => p.text).join('').trim();
+      const parsed = extractJsonObject(rawText);
+      if (!parsed || typeof parsed !== 'object') {
+        lastErr = new Error(`Gemini (${useModel}) trả về JSON không hợp lệ: ${rawText.slice(0, 120)}`);
+        continue;
+      }
+      return { parsed, model: useModel };
+    } catch (err) {
+      lastErr = err;
+      if (!isRetryableGeminiError(0, err?.message)) throw err;
+    }
   }
-  const cand = data?.candidates?.[0];
-  const parts = Array.isArray(cand?.content?.parts) ? cand.content.parts : [];
-  const rawText = parts.filter((p) => !p?.thought && typeof p?.text === 'string').map((p) => p.text).join('').trim();
-  const parsed = extractJsonObject(rawText);
-  if (!parsed || typeof parsed !== 'object') {
-    throw new Error(`Gemini trả về dữ liệu không phải JSON hợp lệ: ${rawText.slice(0, 140)}`);
-  }
-  return { parsed, model: useModel };
+  throw lastErr || new Error('Tất cả model Gemini dự phòng đều đang quá tải. Vui lòng thử lại sau ít phút.');
 }
 
 
