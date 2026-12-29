@@ -6,17 +6,15 @@
   const DEFAULT_MODEL = 'gemini-helium';
   const MODELS = [
     { id: 'gemini-helium', label: 'Gemini Helium (Mặc định · Nhanh & Chính xác)' },
-    { id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash (Dự phòng nhanh)' },
-    { id: 'gemini-2.0-flash', label: 'Gemini 2.0 Flash (Ổn định khi quá tải)' },
-    { id: 'gemini-2.5-flash-lite', label: 'Gemini 2.5 Flash Lite (Siêu nhanh · Ít nghẽn)' },
-    { id: 'gemini-2.5-pro', label: 'Gemini 2.5 Pro (Phân tích sâu)' }
+    { id: 'gemini-3.5-flash-lite', label: 'Gemini 3.5 Flash-Lite (Siêu nhanh · Dự phòng)' },
+    { id: 'gemini-3.8-flash', label: 'Gemini 3.8 Flash (Phân tích sâu)' },
+    { id: 'gemini-2.5-flash-lite', label: 'Gemini 2.5 Flash-Lite (Legacy)' }
   ];
   const FALLBACK_MODELS = [
-    'gemini-2.5-flash',
-    'gemini-2.0-flash',
-    'gemini-2.5-flash-lite',
-    'gemini-2.0-flash-lite',
-    'gemini-1.5-flash'
+    'gemini-helium',
+    'gemini-3.5-flash-lite',
+    'gemini-3.8-flash',
+    'gemini-2.5-flash-lite'
   ];
 
   function isRetryableGeminiErr(status, msg) {
@@ -870,7 +868,7 @@
             body: JSON.stringify({
               snapshot: snap,
               apiKey: savedKey || undefined,
-              model: savedModel === 'gemini-helium' ? 'gemini-2.5-flash' : savedModel,
+              model: savedModel,
               minConfidence: cfg.minConfidence,
               force
             })
