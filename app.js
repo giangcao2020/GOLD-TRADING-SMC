@@ -1387,7 +1387,7 @@
     const url = `${base}/api/candles?instrument=${encodeURIComponent(inst)}&tf=${encodeURIComponent(tf)}&days=${days}&limit=${reqLim}`;
     try {
       const ctrl = new AbortController();
-      const timer = setTimeout(() => ctrl.abort(), 15000);
+      const timer = setTimeout(() => ctrl.abort(), tf === '15m' ? 25000 : 15000);
       const res = await fetch(url, { signal: ctrl.signal });
       clearTimeout(timer);
       const data = await res.json();
@@ -7424,7 +7424,7 @@
     const i = Math.max(0, Math.min(arr.length - 1, idx));
     const c = arr[i];
     if (!c) return;
-    const _xauLbl = 'TD:XAUUSD'; // V10.0 P0: Nguồn duy nhất Twelve Data XAU/USD
+    const _xauLbl = 'EXN:XAUUSD'; // V10.0 P0: Nguồn duy nhất Twelve Data XAU/USD
     $('#hudSym').textContent = `${state.sym === 'PAXGUSDT' ? _xauLbl : symMeta().label} · ${TF_LBL[state.tf]}`;
     const chg = c.c - c.o;
     const pct = c.o ? (chg / c.o) * 100 : 0;
