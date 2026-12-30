@@ -10508,6 +10508,7 @@
         ? `${(fibRatio * 100).toFixed(fibRatio === 0.5 ? 0 : 1)}%`
         : (rawRetr > 0 ? `${maxRetrPct.toFixed(1)}%` : '0%');
       newExt = _makeProjExt(useRatio, maxRetrT, maxRetrPrice, srcTag, anchorLbl);
+      const anchorC = newExt.anchorC;
 
       // Ghi nhận lại các sóng Neo trước đó đã chạm qua (VD: 0.382, 0.5 trước khi neo lên 0.618)
       const postBarsAll = bars.filter(bar => bar && Number(bar.t || 0) > cT && Number(bar.t || 0) <= Number(maxRetrT || Infinity));
@@ -10775,7 +10776,7 @@
     };
 
     // 1) Lưu sóng A→B→C đang diễn ra trước khi chuyển sang sóng mới
-    if (rec.activeSnap && rec.activeSnap.key && rec.activeSnap.key !== wKey) {
+    if (rec.activeSnap && rec.activeSnap.rawKey && rec.activeSnap.rawKey !== wKey) {
       _upsertArchive({
         ...rec.activeSnap,
         status: isBroken ? 'broken_prev' : 'replaced',
@@ -11058,7 +11059,7 @@
     host.innerHTML = `
       <div class="fx-live-hd">
         <div>
-          <div class="fx-live-title">📐 Fib Ext Trực Tiếp V14.2 (M15 · H1 · H4 · D1 · SW${_swBarsCard} riêng)</div>
+          <div class="fx-live-title">📐 Fib Ext Trực Tiếp V14.3 (M15 · H1 · H4 · D1 · SW${_swBarsCard} riêng)</div>
           <div class="fx-live-sub">${symMeta().label} · Hồi ≥ <b>${(Math.max(0.1, Math.min(0.786, Number(state.cfg?.fibExtMinRetrace) || 0.236)) * 100).toFixed(1)}%</b> · Nến đóng · ${isFinite(liveDisp) ? `Giá: <b class="mono">${fmtP(liveDisp)}</b>` : 'Đang chờ giá'}</div>
         </div>
         <div class="fx-filter-pills">
