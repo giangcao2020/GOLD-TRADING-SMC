@@ -16745,6 +16745,92 @@
     };
   }
 
+  function _aeCheckEqReaction(bars, lo, hi, tfLbl, dayKey) {
+    // Đánh giá phản ứng M15 hai chiều tại vùng Cân Bằng / Điểm xoay (EQ · Pivot P) trong ngày (UTC+7)
+    // Phản ứng tại vùng này dùng để xác định xu hướng trong ngày.
+    if (!Array.isArray(bars) || !bars.length) {
+      return { confirmed: false, accepted: false, status: 'waiting', dir: 'neutral', trendLabel: 'Chưa có dữ liệu', note: `Chưa có nến ${tfLbl} đóng tại vùng cân bằng P`, bar: null, tfLbl };
+    }
+    const activeDay = dayKey || _aeDayKeyUtc7(Date.now());
+    const hasDayBar = bars.some(b => b && Number.isFinite(Number(b.t)) && _aeDayKeyUtc7(b.t) === activeDay);
+    if (!hasDayBar) {
+      return { confirmed: false, accepted: false, status: 'waiting', dir: 'neutral', trendLabel: 'Chờ nến ngày mới', note: `Chưa có nến ${tfLbl} đóng trong ngày mới (${activeDay})`, bar: null, tfLbl };
+    }
+    const zoneLo = Math.min(Number(lo), Number(hi));
+    const zoneHi = Math.max(Number(lo), Number(hi));
+    const mid = (zoneLo + zoneHi) / 2;
+    const tol = Math.max((zoneHi - zoneLo) * 0.08, Math.abs(zoneHi) * 0.00005);
+    for (let i = bars.length - 1; i >= 0; i--) {
+      if (_aeDayKeyUtc7(bars[i]?.t) !== activeDay) {
+        if (bars[i] && Number(bars[i].t) < Date.now() - 86400000 * 2) break;
+        continue;
+      }
+      const b = bars[i];
+      const prev = bars[i - 1] || null;
+      if (![b?.t, b?.o, b?.h, b?.l, b?.c].every(v => Number.isFinite(Number(v)))) continue;
+      const o = Number(b.o), h = Number(b.h), l = Number(b.l), c = Number(b.c);
+      const rng = Math.max(1e-9, h - l);
+      const bodyPct = (Math.abs(c - o) / rng) * 100;
+      const upperWickPct = ((h - Math.max(o, c)) / rng) * 100;
+      const lowerWickPct = ((Math.min(o, c) - l) / rng) * 100;
+      const touched = h >= zoneLo - tol && l <= zoneHi + tol;
+
+      const bullAccept = c > zoneHi + tol && (o <= zoneHi + tol || (prev && Number(prev.c) <= zoneHi + tol));
+      const bearAccept = c < zoneLo - tol && (o >= zoneLo - tol || (prev && Number(prev.c) >= zoneLo - tol));
+      if (bullAccept) {
+        return {
+          confirmed: false, accepted: true, status: 'acceptance', dir: 'bull',
+          trendLabel: 'TĂNG (phá lên trên P)', bar: b, tfLbl,
+          triggerPrice: c, triggerTime: Number(b.t),
+          note: `${tfLbl} Acceptance: đóng trên vùng cân bằng P — xu hướng ngày chuyển TĂNG (ưu tiên BUY)`
+        };
+      }
+      if (bearAccept) {
+        return {
+          confirmed: false, accepted: true, status: 'acceptance', dir: 'bear',
+          trendLabel: 'GIẢM (phá xuống dưới P)', bar: b, tfLbl,
+          triggerPrice: c, triggerTime: Number(b.t),
+          note: `${tfLbl} Acceptance: đóng dưới vùng cân bằng P — xu hướng ngày chuyển GIẢM (ưu tiên SELL)`
+        };
+      }
+
+      if (!touched) continue;
+      const bullEng = !!(prev && c > o && Number(prev.c) < Number(prev.o) && c >= Number(prev.o) && o <= Number(prev.c));
+      const bearEng = !!(prev && c < o && Number(prev.c) > Number(prev.o) && c <= Number(prev.o) && o >= Number(prev.c));
+      const bullRej = c >= mid && c > zoneLo - tol && (lowerWickPct >= 38 || bullEng || (c > o && bodyPct >= 55));
+      const bearRej = c <= mid && c < zoneHi + tol && (upperWickPct >= 38 || bearEng || (c < o && bodyPct >= 55));
+      if (bullRej && (!bearRej || lowerWickPct >= upperWickPct)) {
+        return {
+          confirmed: true, accepted: false, status: 'rejection', dir: 'bull',
+          trendLabel: 'TĂNG (giữ trên P)', bar: b, tfLbl,
+          triggerPrice: c, triggerTime: Number(b.t),
+          note: bullEng
+            ? `${tfLbl} Bullish Engulfing trên vùng cân bằng P — giữ trên P (ưu tiên TĂNG)`
+            : (lowerWickPct >= 38
+              ? `${tfLbl} rút chân ${Math.round(lowerWickPct)}% tại vùng cân bằng P · Bullish Rejection (ưu tiên TĂNG)`
+              : `${tfLbl} nến tăng thân ${Math.round(bodyPct)}% tại vùng cân bằng P · xác nhận TĂNG`)
+        };
+      }
+      if (bearRej) {
+        return {
+          confirmed: true, accepted: false, status: 'rejection', dir: 'bear',
+          trendLabel: 'GIẢM (từ chối dưới P)', bar: b, tfLbl,
+          triggerPrice: c, triggerTime: Number(b.t),
+          note: bearEng
+            ? `${tfLbl} Bearish Engulfing dưới vùng cân bằng P — từ chối P (ưu tiên GIẢM)`
+            : (upperWickPct >= 38
+              ? `${tfLbl} râu trên ${Math.round(upperWickPct)}% tại vùng cân bằng P · Bearish Rejection (ưu tiên GIẢM)`
+              : `${tfLbl} nến giảm thân ${Math.round(bodyPct)}% tại vùng cân bằng P · xác nhận GIẢM`)
+        };
+      }
+    }
+    return {
+      confirmed: false, accepted: false, status: 'waiting', dir: 'neutral',
+      trendLabel: 'CHƯA XÁC NHẬN', bar: null, tfLbl,
+      note: `Chờ nến ${tfLbl} đóng từ chối hoặc phá khỏi vùng cân bằng P để chốt xu hướng ngày`
+    };
+  }
+
   function _aeDayKeyUtc7(ts) {
     return new Date((Number(ts) || Date.now()) + 7 * 3600000).toISOString().slice(0, 10);
   }
@@ -16800,9 +16886,11 @@
     plan.plans.forEach(p => {
       addH(p.mid);
     });
+    if (plan.spLevels?.R3 != null) addH(plan.spLevels.R3);
+    if (plan.spLevels?.S3 != null) addH(plan.spLevels.S3);
     if (typeof saveDraws === 'function') saveDraws();
     if (typeof renderChart === 'function') renderChart();
-    toast('Đã vẽ mốc AE Trading (Pivot, RS1, RS2, SP1) lên biểu đồ!');
+    toast('Đã vẽ mốc Structural Pivot (R1–R3, EQ, S1–S3) lên biểu đồ!');
   }
 
   function buildAeTradingDailyPlan(sym) {
@@ -16846,20 +16934,41 @@
     if (lastH1.c < eNow || (lowerHighs && lowerLows)) h1Bias = 'bearish';
     else if (lastH1.c > eNow || (!lowerHighs && !lowerLows)) h1Bias = 'bullish';
 
-    const classicPivot = pdr ? (pdr.p1DHigh + pdr.p1DLow + pdr.p1DClose) / 3 : ((lastSwH + lastSwL + cur) / 3);
-    const allSwPrices = [...sw.highs, ...sw.lows].map(x => x.p);
-    let pivot = classicPivot;
-    let bestDist = atrH1 * 0.7;
-    for (const sp of allSwPrices) {
-      const d = Math.abs(sp - classicPivot);
-      if (d < bestDist && Math.abs(sp - cur) <= atrH1 * 1.8) { bestDist = d; pivot = sp; }
+    // Lấy trực tiếp kết quả từ chỉ báo Structural Pivot trong SMC (ưu tiên khung Ngày D1)
+    let spData = (typeof computeHtfStructuralPivot === 'function') ? computeHtfStructuralPivot(sym, '1d') : null;
+    let spTfLabel = 'D1';
+    let spSourceLabel = spData ? `Structural Pivot (${spTfLabel}${spData.sourceLabel ? ' · ' + spData.sourceLabel : ''})` : '';
+    if (!spData && typeof getStructuralPivotLadder === 'function') {
+      const lad = getStructuralPivotLadder(sym) || [];
+      const pick = (id) => lad.find(x => x.id === id)?.price;
+      if (Number.isFinite(pick('EQ')) && Number.isFinite(pick('R1')) && Number.isFinite(pick('S1'))) {
+        spData = {
+          P: pick('EQ'),
+          R1: pick('R1'), R2: pick('R2') ?? (pick('R1') + atrH1), R3: pick('R3') ?? (pick('R1') + atrH1 * 2),
+          S1: pick('S1'), S2: pick('S2') ?? (pick('S1') - atrH1), S3: pick('S3') ?? (pick('S1') - atrH1 * 2),
+          source: 'ladder', sourceLabel: 'SMC Ladder'
+        };
+        spSourceLabel = 'Structural Pivot (SMC)';
+      }
     }
 
-    const upCandidates = sw.highs.map(x => x.p).filter(p => p > pivot + atrH1 * 0.25).sort((a, b) => a - b);
-    const p1DH = pdr ? pdr.p1DHigh : Math.max(...recH1.slice(-36).map(b => b.h));
-    const rs2Center = Math.max(p1DH, upCandidates.find(p => p >= p1DH) || (pivot + atrH1 * 1.8));
-    const rs1Raw = upCandidates.find(p => p > pivot + atrH1 * 0.35 && p < rs2Center - atrH1 * 0.35);
-    const rs1Center = rs1Raw != null ? rs1Raw : (pivot + (rs2Center - pivot) * 0.5);
+    const baseP = spData ? Number(spData.P) : (pdr ? (pdr.p1DHigh + pdr.p1DLow + pdr.p1DClose) / 3 : ((lastSwH + lastSwL + cur) / 3));
+    const baseRng = pdr ? Math.max(1e-6, pdr.p1DHigh - pdr.p1DLow) : Math.max(atrH1 * 2, Math.abs(lastSwH - lastSwL));
+    const pivot = baseP;
+    const r1Val = spData ? Number(spData.R1) : (pdr ? 2 * baseP - pdr.p1DLow : baseP + atrH1 * 0.9);
+    const s1Val = spData ? Number(spData.S1) : (pdr ? 2 * baseP - pdr.p1DHigh : baseP - atrH1 * 0.9);
+    const r2Val = spData ? Number(spData.R2) : (baseP + baseRng);
+    const s2Val = spData ? Number(spData.S2) : (baseP - baseRng);
+    const r3Val = spData ? Number(spData.R3) : (r2Val + baseRng * 0.5);
+    const s3Val = spData ? Number(spData.S3) : (s2Val - baseRng * 0.5);
+    if (!spSourceLabel) spSourceLabel = 'Classic Pivot (H1/p1D)';
+
+    const rs1Center = r1Val;
+    const rs2Center = r2Val;
+    const sp1Center = s1Val;
+    const sp2Price = round(s2Val);
+    const r3Price = round(r3Val);
+    const s3Price = round(s3Val);
 
     let fvgLo = round(rs2Center + zoneHalf * 1.8), fvgHi = round(rs2Center + zoneHalf * 2.8);
     let hasLiveFvg = false;
@@ -16873,20 +16982,16 @@
       }
     }
     const maxRecentH = Math.max(...recH1.map(b => b.h));
-    const eqhPrice = round(Math.max(fvgHi + zoneHalf * 1.5, maxRecentH));
-
-    const p1DL = pdr ? pdr.p1DLow : Math.min(...recH1.slice(-36).map(b => b.l));
-    const dnCandidates = sw.lows.map(x => x.p).filter(p => p < Math.min(pivot, cur + atrH1 * 0.15)).sort((a, b) => b - a);
-    const sp1Center = Math.min(p1DL, dnCandidates.find(p => p < pivot - atrH1 * 0.35) || (pivot - atrH1 * 0.95));
-    const sp2Raw = dnCandidates.find(p => p < sp1Center - atrH1 * 0.5);
-    const sp2Price = round(sp2Raw != null ? sp2Raw : (sp1Center - atrH1 * 1.0));
+    const eqhPrice = round(Math.max(r3Price, maxRecentH));
     const minRecentL = Math.min(...recH1.map(b => b.l));
-    const strongLow = round(Math.min(minRecentL, sp2Price - atrH1 * 0.85));
+    const strongLow = round(Math.min(s3Price, minRecentL));
 
     const pivotR = round(pivot);
+    const eqLo = round(pivotR - zoneHalf * 0.45), eqHi = round(pivotR + zoneHalf * 0.45);
     const rs1Lo = round(rs1Center - zoneHalf), rs1Hi = round(rs1Center + zoneHalf);
     const rs2Lo = round(rs2Center - zoneHalf * 0.85), rs2Hi = round(rs2Center + zoneHalf * 0.85);
     const sp1Lo = round(sp1Center - zoneHalf), sp1Hi = round(sp1Center + zoneHalf);
+    const sp2Lo = round(s2Val - zoneHalf * 0.85), sp2Hi = round(s2Val + zoneHalf * 0.85);
 
     const h1ClosedBelowPivot = lastH1.c < pivotR;
     const h1RetestFailed = h1ClosedBelowPivot && (lastH1.h >= pivotR - zoneHalf * 0.6 || prevH1.c >= pivotR);
@@ -16894,7 +16999,8 @@
 
     const zoneTol = isXau ? 2.5 : cur * 0.0015;
     const inZone = (lo, hi) => cur >= lo - zoneTol && cur <= hi + zoneTol;
-    const touchingAny = inZone(rs1Lo, rs1Hi) || inZone(rs2Lo, rs2Hi) || inZone(pivotR - zoneHalf * 0.6, pivotR + zoneHalf * 0.6) || inZone(sp1Lo, sp1Hi);
+    const inEqZone = inZone(eqLo, eqHi);
+    const touchingAny = inZone(rs1Lo, rs1Hi) || inZone(rs2Lo, rs2Hi) || inEqZone || inZone(sp1Lo, sp1Hi) || inZone(sp2Lo, sp2Hi);
     const chasingWarn = !touchingAny;
 
     const mkPlan = (id, side, title, lo, hi, sl, tp1, tp2, desc) => {
@@ -16919,12 +17025,42 @@
       };
     };
 
+    // 4 kèo hành động lấy trực tiếp từ Structural Pivot: 2 SELL (R1, R2) & 2 BUY (S1, S2)
     const plans = [
-      mkPlan('sell_rs1', 'short', 'BÁN (SELL) tại kháng cự cấu trúc (RS1)', rs1Lo, rs1Hi, rs1Hi + slBuf, pivotR, round((sp1Lo + sp1Hi) / 2), 'Khi có tín hiệu từ chối giá (bearish rejection) từ nến đóng cửa tại vùng hỗ trợ cấu trúc đã bị phá vỡ.'),
-      mkPlan('sell_rs2', 'short', 'BÁN (SELL) tại đỉnh ngày / Swing High (RS2)', rs2Lo, rs2Hi, rs2Hi + slBuf, round((rs1Lo + rs1Hi) / 2), pivotR, 'Khi có tín hiệu từ chối giá tại khu vực đỉnh ngày hôm trước (p1D High) và thanh khoản đỉnh swing.'),
-      mkPlan('buy_pivot', 'long', 'MUA (BUY) tại điểm xoay (Pivot Point)', pivotR - zoneHalf * 0.45, pivotR + zoneHalf * 0.45, pivotR - slBuf * 0.85, round((rs1Lo + rs1Hi) / 2), round((rs2Lo + rs2Hi) / 2), 'Khi có nến đóng cửa phản ứng tăng (bullish reaction) tại điểm xoay trong ngày.'),
-      mkPlan('buy_sp1', 'long', 'MUA (BUY) tại hỗ trợ cấu trúc / p1D Low (SP1)', sp1Lo, sp1Hi, sp1Lo - slBuf, pivotR, round((rs1Lo + rs1Hi) / 2), 'Khi có nến đóng cửa xác nhận tăng tại hỗ trợ cấu trúc và đáy ngày hôm trước (p1D Low).')
+      mkPlan('sell_rs1', 'short', 'BÁN (SELL) tại R1 (Structural Pivot)', rs1Lo, rs1Hi, rs1Hi + slBuf, pivotR, round((sp1Lo + sp1Hi) / 2), 'Khi nến M15 đóng từ chối giảm (bearish rejection) tại kháng cự R1 của Structural Pivot.'),
+      mkPlan('sell_rs2', 'short', 'BÁN (SELL) tại R2 (Structural Pivot)', rs2Lo, rs2Hi, rs2Hi + slBuf, round((rs1Lo + rs1Hi) / 2), pivotR, 'Khi nến M15 đóng từ chối giảm tại kháng cự mạnh R2 của Structural Pivot.'),
+      mkPlan('buy_sp1', 'long', 'MUA (BUY) tại S1 (Structural Pivot)', sp1Lo, sp1Hi, sp1Lo - slBuf, pivotR, round((rs1Lo + rs1Hi) / 2), 'Khi nến M15 đóng xác nhận tăng (bullish rejection) tại hỗ trợ S1 của Structural Pivot.'),
+      mkPlan('buy_sp2', 'long', 'MUA (BUY) tại S2 (Structural Pivot)', sp2Lo, sp2Hi, sp2Lo - slBuf, round((sp1Lo + sp1Hi) / 2), pivotR, 'Khi nến M15 đóng xác nhận tăng tại hỗ trợ mạnh S2 của Structural Pivot.')
     ];
+
+    // Vùng Cân Bằng / Điểm xoay (EQ · Pivot P) — tách riêng để theo dõi phản ứng xác định xu hướng ngày
+    const eqRx = _aeCheckEqReaction(m15, eqLo, eqHi, 'M15', todayDayKey);
+    const eqDist = round(cur - pivotR);
+    const eqPlan = {
+      id: 'eq_pivot',
+      side: 'eq',
+      title: 'Cân bằng / Điểm xoay (EQ · Pivot P)',
+      lo: eqLo, hi: eqHi, mid: pivotR,
+      active: inEqZone,
+      confirmStatus: eqRx.status,
+      confirmed: eqRx.status === 'rejection',
+      accepted: eqRx.status === 'acceptance',
+      dir: eqRx.dir || 'neutral',
+      trendLabel: eqRx.trendLabel || 'CHƯA XÁC NHẬN',
+      rxNote: eqRx.note,
+      triggerPrice: (eqRx.status === 'rejection' || eqRx.status === 'acceptance') ? round(eqRx.triggerPrice) : null,
+      triggerTime: (eqRx.status === 'rejection' || eqRx.status === 'acceptance') ? eqRx.triggerTime : null,
+      triggerTf: eqRx.tfLbl || 'M15',
+      distFromP: eqDist,
+      distLbl: inEqZone ? '● ĐANG TẠI CÂN BẰNG' : `${eqDist >= 0 ? 'TRÊN P +' : 'DƯỚI P '}${eqDist}`
+    };
+
+    const intradayBias = eqRx.dir === 'bull' ? 'bullish' : (eqRx.dir === 'bear' ? 'bearish' : (abovePivot ? 'bullish' : 'bearish'));
+    const intradayBiasText = eqRx.dir === 'bull'
+      ? `TĂNG — theo phản ứng M15 tại cân bằng P (${eqRx.trendLabel})`
+      : (eqRx.dir === 'bear'
+        ? `GIẢM — theo phản ứng M15 tại cân bằng P (${eqRx.trendLabel})`
+        : (abovePivot ? `TẠM NGHIÊNG TĂNG (giá trên P ${fmtP(pivotR, sym)} · chờ M15 xác nhận)` : `TẠM NGHIÊNG GIẢM (giá dưới P ${fmtP(pivotR, sym)} · chờ M15 xác nhận)`));
 
     // AUTO-LOCK ("CHỐT LUÔN") theo ngày (UTC+7): tự reset lệnh khóa cũ khi sang ngày mới
     const lockedMap = _aeLoadLocked();
@@ -16983,29 +17119,41 @@
     };
     const levels = {
       res: [
-        mkLvl('RS1 (Hỗ trợ cũ vỡ)', rs1Lo, rs1Hi, 'short'),
-        mkLvl('RS2 (p1D High / Swing High)', rs2Lo, rs2Hi, 'short'),
-        mkLvl(hasLiveFvg ? 'FVG H1 chưa lấp' : 'Vùng FVG dự kiến', fvgLo, fvgHi, 'short'),
-        mkLvl('Equal Highs (Thanh khoản)', eqhPrice, null, 'short')
+        mkLvl('R1 · Kháng cự gần (SELL)', rs1Lo, rs1Hi, 'short'),
+        mkLvl('R2 · Kháng cự mạnh (SELL)', rs2Lo, rs2Hi, 'short'),
+        mkLvl('R3 · Kháng cự cực đại', r3Price, null, 'short'),
+        ...(hasLiveFvg ? [mkLvl('FVG H1 chưa lấp (tham chiếu)', fvgLo, fvgHi, 'short')] : []),
+        ...(eqhPrice > r3Price ? [mkLvl('Equal Highs (Thanh khoản)', eqhPrice, null, 'short')] : [])
       ],
+      eq: {
+        lbl: 'EQ · Điểm xoay Cân Bằng (Pivot P)',
+        val: `${fmtP(pivotR, sym)} (vùng ${fmtP(eqLo, sym)}–${fmtP(eqHi, sym)})`,
+        lo: eqLo, hi: eqHi, mid: pivotR,
+        rx: eqRx
+      },
       sup: [
-        mkLvl('Pivot Point (Điểm xoay)', pivotR, null, 'long'),
-        mkLvl('SP1 (p1D Low / Swing Low)', sp1Lo, sp1Hi, 'long'),
-        mkLvl('SP2 (Hỗ trợ cấu trúc)', sp2Price, null, 'long'),
-        mkLvl('Strong Low (Đáy mạnh)', strongLow, null, 'long')
+        mkLvl('S1 · Hỗ trợ gần (BUY)', sp1Lo, sp1Hi, 'long'),
+        mkLvl('S2 · Hỗ trợ mạnh (BUY)', sp2Lo, sp2Hi, 'long'),
+        mkLvl('S3 · Hỗ trợ cực đại', s3Price, null, 'long'),
+        ...(strongLow < s3Price ? [mkLvl('Strong Low (Đáy mạnh)', strongLow, null, 'long')] : [])
       ]
     };
 
-    // Tạo câu nhận định súc tích từ nến H1 & M15 đóng cửa
+    const eqRxTimeStr = eqRx.triggerTime ? ` (${fmtTimeUtc7(eqRx.triggerTime)} · đóng ${fmtP(eqRx.triggerPrice, sym)})` : '';
+    const eqRxCol = eqRx.dir === 'bull' ? 'var(--up)' : (eqRx.dir === 'bear' ? 'var(--down)' : '#0284c7');
+    // Tạo câu nhận định súc tích từ nến H1, M15 đóng cửa & phản ứng tại vùng cân bằng P
     const candleComment = [
-      h1Desc ? `<b>H1 đóng (${fmtTimeUtc7(h1Desc.t)}):</b> ${h1Desc.pattern} (thân ${h1Desc.bodyPct}% · râu trên ${h1Desc.upWickPct}% / dưới ${h1Desc.dnWickPct}%) — đóng tại <b>${fmtP(h1Desc.c, sym)}</b> (${h1Desc.c >= pivotR ? 'TRÊN' : 'DƯỚI'} Pivot ${fmtP(pivotR, sym)}).` : '',
-      m15Desc ? `<b>M15 đóng (${fmtTimeUtc7(m15Desc.t)}):</b> ${m15Desc.pattern} (thân ${m15Desc.bodyPct}% · râu trên ${m15Desc.upWickPct}% / dưới ${m15Desc.dnWickPct}%) — đóng tại <b>${fmtP(m15Desc.c, sym)}</b>.` : ''
+      h1Desc ? `<b>H1 đóng (${fmtTimeUtc7(h1Desc.t)}):</b> ${h1Desc.pattern} (thân ${h1Desc.bodyPct}% · râu trên ${h1Desc.upWickPct}% / dưới ${h1Desc.dnWickPct}%) — đóng tại <b>${fmtP(h1Desc.c, sym)}</b> (${h1Desc.c >= pivotR ? 'TRÊN' : 'DƯỚI'} Pivot P ${fmtP(pivotR, sym)}).` : '',
+      m15Desc ? `<b>M15 đóng (${fmtTimeUtc7(m15Desc.t)}):</b> ${m15Desc.pattern} (thân ${m15Desc.bodyPct}% · râu trên ${m15Desc.upWickPct}% / dưới ${m15Desc.dnWickPct}%) — đóng tại <b>${fmtP(m15Desc.c, sym)}</b>.` : '',
+      `<b>⚖️ Phản ứng M15 vùng cân bằng P (${fmtP(pivotR, sym)}):</b> <span style="color:${eqRxCol};font-weight:700">${eqRx.note}${eqRxTimeStr}</span> → Xu hướng ngày: <b style="color:${eqRxCol}">${eqRx.trendLabel}</b>.`
     ].filter(Boolean).join('<br/>');
 
     const _dParts = todayDayKey.split('-');
     const dateStr = `${_dParts[2]}/${_dParts[1]}/${_dParts[0]}`;
     return {
-      sym, dec, cur: round(cur), h1Bias, pivot: pivotR, abovePivot,
+      sym, dec, cur: round(cur), h1Bias, pivot: pivotR, abovePivot, inEqZone,
+      eqPlan, eqRx, intradayBias, intradayBiasText,
+      spSourceLabel, spLevels: { R3: r3Price, R2: round(r2Val), R1: round(r1Val), P: pivotR, S1: round(s1Val), S2: round(s2Val), S3: s3Price },
       h1ClosedBelowPivot, h1RetestFailed, chasingWarn, plans, levels,
       dayKey: todayDayKey, pdr, todayM15Count,
       dateStr, hasLiveFvg, h1Desc, m15Desc, candleComment, lockedNow
@@ -17026,8 +17174,10 @@
       plan.h1Desc ? `• Nến H1 đóng: ${plan.h1Desc.pattern} (thân ${plan.h1Desc.bodyPct}%, đóng ${fmtP(plan.h1Desc.c, plan.sym)})` : '',
       plan.m15Desc ? `• Nến M15 đóng: ${plan.m15Desc.pattern} (thân ${plan.m15Desc.bodyPct}%, đóng ${fmtP(plan.m15Desc.c, plan.sym)})` : '',
       ``,
-      `Kháng cự: ${plan.levels.res.map(x => `${x.val} (${x.lbl})`).join(' → ')}`,
-      `Hỗ trợ: ${plan.levels.sup.map(x => `${x.val} (${x.lbl})`).join(' → ')}`,
+      `Nguồn mức giá: ${plan.spSourceLabel || 'Structural Pivot'}`,
+      `Điểm xoay / Cân bằng (EQ · P): ${fmtP(plan.pivot, plan.sym)} — ${plan.eqRx ? `${plan.eqRx.note} (Xu hướng ngày: ${plan.eqRx.trendLabel})` : ''}`,
+      `Kháng cự (SELL): ${plan.levels.res.map(x => `${x.val} (${x.lbl})`).join(' → ')}`,
+      `Hỗ trợ (BUY): ${plan.levels.sup.map(x => `${x.val} (${x.lbl})`).join(' → ')}`,
       ``,
       `🚀 CHIẾN LƯỢC GIAO DỊCH`,
       ...plan.plans.map(p => `${p.side === 'short' ? '✅ BÁN (SELL)' : '✅ MUA (BUY)'} tại ${fmtP(p.lo, plan.sym)}–${fmtP(p.hi, plan.sym)}\n${p.desc}\nSL: ${fmtP(p.sl, plan.sym)} | TP1: ${fmtP(p.tp1, plan.sym)} (${p.rr1}R)`),
@@ -17093,10 +17243,10 @@
         </div>
       </div>
       <div style="margin-top:2px;font-size:8.7px;color:var(--text-3)">
-        Kế hoạch ngày <b>${plan.dateStr}</b> (UTC+7) · Nến M15 đã đóng hôm nay: <b>${plan.todayM15Count || 0}</b>${plan.pdr ? ` · p1D (${plan.pdr.prevDay}): <b>${fmtP(plan.pdr.p1DLow, sym)}–${fmtP(plan.pdr.p1DHigh, sym)}</b>` : ''}
+        Nguồn: <b>${plan.spSourceLabel || 'Structural Pivot'}</b> · Ngày <b>${plan.dateStr}</b> (UTC+7) · Nến M15 đóng hôm nay: <b>${plan.todayM15Count || 0}</b>${plan.pdr ? ` · p1D (${plan.pdr.prevDay}): <b>${fmtP(plan.pdr.p1DLow, sym)}–${fmtP(plan.pdr.p1DHigh, sym)}</b>` : ''}
       </div>
       <div style="margin-top:3px;color:var(--text-2)">
-        Pivot: <b>${fmtP(plan.pivot, sym)}</b> — <b style="color:${plan.abovePivot ? 'var(--up)' : 'var(--down)'}">${plan.abovePivot ? 'TRÊN PIVOT (canh hồi lên kháng cự)' : 'DƯỚI PIVOT (ưu tiên SELL khi retest lỗi)'}</b>
+        Cân bằng (P): <b>${fmtP(plan.pivot, sym)}</b> — <b style="color:${plan.intradayBias === 'bullish' ? 'var(--up)' : 'var(--down)'}">${plan.intradayBiasText}</b>
       </div>
       <div style="margin-top:4px;padding:5px 6px;border-radius:6px;background:var(--bg-1);border:1px solid var(--border);font-size:8.9px;color:var(--text-2);line-height:1.45">
         <div style="font-weight:700;margin-bottom:2px;color:var(--text-1)">🕯 Nhận định nến đã đóng cửa (không repaint):</div>
@@ -17136,6 +17286,42 @@
     const confirmMode = state.shConfirmFilter || 'all';
     $$('.sh-flt-btn').forEach(b => b.classList.toggle('active', b.dataset.shflt === fltMode));
 
+    const eq = plan.eqPlan;
+    const renderEqCard = () => {
+      if (!eq) return '';
+      const dir = eq.dir || 'neutral';
+      const eqBorder = dir === 'bull' ? '#16a34a' : (dir === 'bear' ? '#dc2626' : '#0284c7');
+      const eqBg = dir === 'bull' ? 'rgba(22,163,74,0.06)' : (dir === 'bear' ? 'rgba(220,38,38,0.06)' : 'rgba(2,132,199,0.07)');
+      const eqBadgeBg = dir === 'bull' ? '#dcfce7' : (dir === 'bear' ? '#fee2e2' : '#e0f2fe');
+      const eqBadgeCol = dir === 'bull' ? '#166534' : (dir === 'bear' ? '#991b1b' : '#075985');
+      const eqBadgeTxt = eq.confirmStatus === 'rejection'
+        ? (dir === 'bull' ? '✓ BULL REJECTION' : '✓ BEAR REJECTION')
+        : (eq.confirmStatus === 'acceptance'
+          ? (dir === 'bull' ? '↑ PHÁ LÊN (TĂNG)' : '↓ PHÁ XUỐNG (GIẢM)')
+          : eq.distLbl);
+      const eqTimeLine = eq.triggerTime ? ` · Thời gian đóng: <b>${fmtTimeUtc7(eq.triggerTime)}</b> · Giá đóng: <b>${fmtP(eq.triggerPrice, sym)}</b>` : '';
+      return `<div style="padding:7px 8px;border:1.5px solid ${eqBorder};border-radius:8px;background:${eqBg};margin-top:6px;margin-bottom:6px">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap">
+          <b style="font-size:9.8px;color:${eqBorder}">⚖️ ĐIỂM XOAY / CÂN BẰNG (EQ · P): ${fmtP(eq.mid, sym)}</b>
+          <span style="font-size:8.2px;font-weight:700;padding:1px 6px;border-radius:999px;background:${eqBadgeBg};color:${eqBadgeCol}">${eqBadgeTxt}</span>
+        </div>
+        <div style="font-size:8.8px;color:var(--text-2);margin-top:3px">
+          Vùng cân bằng: <b>${fmtP(eq.lo, sym)}–${fmtP(eq.hi, sym)}</b> · Khoảng cách giá hiện tại: <b>${eq.distFromP >= 0 ? '+' : ''}${eq.distFromP} giá</b> so với P
+        </div>
+        <div style="font-size:8.9px;color:${eqBorder};margin-top:3px;line-height:1.4">
+          Phản ứng M15: <b>${eq.rxNote}</b>${eqTimeLine}
+        </div>
+        <div style="font-size:8.7px;color:var(--text-2);margin-top:2px">
+          Xu hướng trong ngày: <b style="color:${eqBorder}">${eq.trendLabel}</b>${plan.spLevels ? ` · Cản trên R1: <b>${fmtP(plan.spLevels.R1, sym)}</b> · Đỡ dưới S1: <b>${fmtP(plan.spLevels.S1, sym)}</b>` : ''}
+        </div>
+      </div>`;
+    };
+
+    if (fltMode === 'eq') {
+      listBox.innerHTML = renderEqCard();
+      return;
+    }
+
     if (fltMode === 'levels') {
       const renderLvlRow = (r, isRes) => {
         const st = r.rx?.status || 'waiting';
@@ -17149,24 +17335,27 @@
         </div>`;
       };
       listBox.innerHTML = `<div style="display:grid;gap:6px;margin-top:6px">
-        <div style="font-size:8.8px;color:var(--text-3);padding:0 2px">Cập nhật theo ngày mới <b>${plan.dateStr}</b> (UTC+7)${plan.pdr ? ` · Dữ liệu phiên trước: <b>${plan.pdr.prevDay}</b>` : ''}</div>
+        <div style="font-size:8.8px;color:var(--text-3);padding:0 2px">Nguồn: <b>${plan.spSourceLabel || 'Structural Pivot'}</b> · Ngày <b>${plan.dateStr}</b> (UTC+7)${plan.pdr ? ` · Dữ liệu phiên trước: <b>${plan.pdr.prevDay}</b>` : ''}</div>
+        ${renderEqCard()}
         <div style="padding:7px 8px;border:1px solid rgba(220,38,38,0.28);border-radius:8px;background:rgba(220,38,38,0.05)">
-          <div style="font-size:9.6px;font-weight:700;color:var(--down);margin-bottom:4px">🔴 Các vùng Kháng cự (Resistance)</div>
+          <div style="font-size:9.6px;font-weight:700;color:var(--down);margin-bottom:4px">🔴 Các vùng Kháng cự (Resistance · SELL)</div>
           ${plan.levels.res.map(r => renderLvlRow(r, true)).join('')}
         </div>
         <div style="padding:7px 8px;border:1px solid rgba(22,163,74,0.28);border-radius:8px;background:rgba(22,163,74,0.05)">
-          <div style="font-size:9.6px;font-weight:700;color:var(--up);margin-bottom:4px">🟢 Các vùng Hỗ trợ (Support)</div>
+          <div style="font-size:9.6px;font-weight:700;color:var(--up);margin-bottom:4px">🟢 Các vùng Hỗ trợ (Support · BUY)</div>
           ${plan.levels.sup.map(r => renderLvlRow(r, false)).join('')}
         </div>
       </div>`;
       return;
     }
 
+    const eqMatchesConfirm = eq && (confirmMode === 'all' || eq.confirmStatus === confirmMode);
+    const allForCounts = eq ? [eq, ...plan.plans] : plan.plans;
     const confirmCounts = {
-      all: plan.plans.length,
-      rejection: plan.plans.filter(p => p.confirmStatus === 'rejection').length,
-      acceptance: plan.plans.filter(p => p.confirmStatus === 'acceptance').length,
-      waiting: plan.plans.filter(p => p.confirmStatus === 'waiting').length
+      all: allForCounts.length,
+      rejection: allForCounts.filter(p => p.confirmStatus === 'rejection').length,
+      acceptance: allForCounts.filter(p => p.confirmStatus === 'acceptance').length,
+      waiting: allForCounts.filter(p => p.confirmStatus === 'waiting').length
     };
     const confirmBar = `<div class="sh-confirm-filter" style="display:flex;gap:5px;flex-wrap:wrap;margin:6px 0 7px">
       ${[
@@ -17181,7 +17370,8 @@
       const confirmOk = confirmMode === 'all' || p.confirmStatus === confirmMode;
       return sideOk && confirmOk;
     });
-    listBox.innerHTML = confirmBar + (showPlans.length ? showPlans.map(p => {
+    const eqBlockHtml = (fltMode === 'all' && eqMatchesConfirm) ? renderEqCard() : '';
+    listBox.innerHTML = confirmBar + eqBlockHtml + (showPlans.length ? showPlans.map(p => {
       const sideCls = p.side === 'short' ? 'down' : 'up';
       const borderCol = p.confirmed ? (p.side === 'short' ? '#dc2626' : '#16a34a') : (p.accepted ? '#b45309' : (p.active ? '#d97706' : 'var(--border)'));
       const stTxt = p.confirmed ? '✓ REJECTION' : (p.accepted ? '⚠ ACCEPTANCE · VÔ HIỆU' : (p.active ? 'ĐANG CHẠM VÙNG' : p.distLbl));
@@ -17204,7 +17394,7 @@
           M15 đóng cửa: <b>${p.rxNote}</b>${timeLine}
         </div>
       </div>`;
-    }).join('') : `<div style="font-size:10px;color:var(--text-3);padding:10px;text-align:center">Không có setup phù hợp bộ lọc xác nhận M15.</div>`);
+    }).join('') : (eqBlockHtml ? '' : `<div style="font-size:10px;color:var(--text-3);padding:10px;text-align:center">Không có setup phù hợp bộ lọc xác nhận M15.</div>`));
     $$('#shList [data-shconfirm]').forEach(btn => btn.addEventListener('click', () => {
       state.shConfirmFilter = btn.dataset.shconfirm;
       renderSignalHistoryCard();
@@ -17675,7 +17865,7 @@
       if (aePlan && Array.isArray(aePlan.plans) && aePlan.plans.length >= 4) {
         const rs1 = aePlan.plans.find(p => p.id === 'sell_rs1');
         const rs2 = aePlan.plans.find(p => p.id === 'sell_rs2');
-        const piv = aePlan.plans.find(p => p.id === 'buy_pivot');
+        const piv = aePlan.eqPlan || aePlan.plans.find(p => p.id === 'buy_pivot');
         const sp1 = aePlan.plans.find(p => p.id === 'buy_sp1');
         const sp2 = aePlan.levels?.sup?.[2];
         const sp2Val = sp2 && Number.isFinite(Number(sp2.lo)) ? Number(sp2.lo) : (sp1 ? sp1.lo - Math.abs(sp1.hi - sp1.lo) * 2.5 : null);
