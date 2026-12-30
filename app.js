@@ -1382,7 +1382,7 @@
     const inst = sym === 'BTCUSDT'
       ? (state.xauFeed?.exness?.btcInstrument || 'BTCUSD')
       : (state.xauFeed?.exness?.instrument || 'XAUUSD');
-    const days = (tf === '15m') ? 30 : (tf === '5m' ? 14 : (tf === '1h' ? 90 : (tf === '4h' ? 180 : 365)));
+    const days = (tf === '15m') ? 30 : (tf === '5m' ? 7 : (tf === '1h' ? 45 : (tf === '4h' ? 120 : 365)));
     const reqLim = (tf === '15m') ? Math.max(limit, 3000) : Math.max(limit, 600);
     const url = `${base}/api/candles?instrument=${encodeURIComponent(inst)}&tf=${encodeURIComponent(tf)}&days=${days}&limit=${reqLim}`;
     try {
@@ -9571,6 +9571,7 @@
   }
 
   // True V15 Parity Backtest: calls _smc18EvalModelsAt() bar-by-bar (fixes P0 #3 T15 & T16!)
+  const _smc18BtCache = {};
   function _smc18RunBacktest(sym = state.sym) {
     const nowRef = Date.now();
     const m15 = getClosedCandles(state.candles[keyOf(sym, '15m')] || [], '15m', nowRef);
@@ -9578,6 +9579,10 @@
     const h4 = getClosedCandles(state.candles[keyOf(sym, '4h')] || [], '4h', nowRef);
     if (m15.length < 80 || h1.length < 25) {
       return { ok: false, trades: [], stats: _smc18CalcStats([]), grpStats: {}, modelStats: {}, barsTested: 0 };
+    }
+    const btStamp = `${m15.length}_${m15[m15.length - 1].t}_${h1.length}`;
+    if (_smc18BtCache[sym] && _smc18BtCache[sym].stamp === btStamp) {
+      return _smc18BtCache[sym].result;
     }
 
     const _s18Cut30 = m15[m15.length - 1].t - 30 * 86400 * 1000;
@@ -9672,7 +9677,9 @@
       stats: _smc18CalcStats(arr)
     })).sort((a, b) => b.stats.total - a.stats.total);
 
-    return { ok: true, trades, stats, grpStats, modelSummary, barsTested: m15.length - startIdx };
+    const _btRes = { ok: true, trades, stats, grpStats, modelSummary, barsTested: m15.length - startIdx };
+    _smc18BtCache[sym] = { stamp: btStamp, result: _btRes };
+    return _btRes;
   }
 
   function _smc18BuildWinLossTableHtml(res, confHist, bt) {
@@ -9742,18 +9749,28 @@
     </div>`;
   }
 
-  window.__t49Smc18GetData = (symArg) => {
+  const _s18GetCache = {};
+  window.__t49Smc18GetData = (symArg, force = false) => {
     try {
       const s = symArg || state.sym;
+      const m15Arr = state.candles[keyOf(s, '15m')] || [];
+      const stamp = `${m15Arr.length}_${m15Arr.length ? m15Arr[m15Arr.length - 1].t : 0}`;
+      const hit = _s18GetCache[s];
+      if (!force && hit && hit.stamp === stamp && (Date.now() - hit.ts) < 15000) {
+        return hit.data;
+      }
       const res = _smc18EvalModels(s);
       const bt = _smc18RunBacktest(s);
       const confHist = _smc18SyncConfHist(s, res, bt);
-      return { res, bt, confHist };
+      const data = { res, bt, confHist };
+      _s18GetCache[s] = { stamp, ts: Date.now(), data };
+      return data;
     } catch (_) {
       return { res: null, bt: null, confHist: [] };
     }
   };
   window.__t49Smc18ClearHist = (symArg) => {
+    try { delete _s18GetCache[symArg || state.sym]; } catch (_) {}
     try {
       const s = symArg || state.sym;
       _smc18SaveConfHist(_smc18LoadConfHist().filter(x => x.sym !== s));

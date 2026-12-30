@@ -1678,7 +1678,7 @@
       el.addEventListener('click', () => setTimeout(() => renderPlaybook(true), 250));
     });
     setTimeout(() => renderPlaybook(true), 600);
-    setInterval(() => renderPlaybook(false), 6000);
+    setInterval(() => renderPlaybook(false), 15000);
     window.SMC_PA_PLAYBOOK = { refresh: () => renderPlaybook(true), evaluateContext };
   }
 
