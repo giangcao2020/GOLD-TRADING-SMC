@@ -19,10 +19,12 @@
   const JOURNAL_KEY = 't49_smc_pa_journal_v1';
   const CALC_KEY = 't49_smc_pa_calc_v1';
   const NOTES_KEY = 't49_smc_pa_notes_v1';
+  const PA_HISTORY_KEY = 't49_smc_pa_history_v1';
+  const _paReplayStamp = {};
 
   const ui = {
     tab: 'checklist', // 'checklist' | 'pa' | 'journal'
-    paFilter: 'all',  // 'all' | 'match' | 'buy' | 'sell' | 'trap' | 'break' | 'rev'
+    paFilter: 'all',  // 'all' | 'match' | 'hist' | 'buy' | 'sell' | 'trap' | 'break' | 'rev'
     lastRenderSig: ''
   };
 
@@ -181,6 +183,285 @@
     { num: 18, code: 'PA-18', side: 'buy', cat: 'break', page: 'p.49–50', name: 'Resistance Break & Support Retest Flip', smc: 'BOS + Mitigation Retest', rule: 'Nến đóng phá kháng cự ngang, sau đó giá pullback retest sạch không gãy hỗ trợ mới → BUY theo nhịp tiếp diễn.' },
     { num: 19, code: 'PA-19', side: 'buy', cat: 'break', page: 'p.51–52', name: 'Major Falling Trendline Continuation', smc: 'HTF Structure Align', rule: 'Phá vỡ đường giảm dài hạn sau giai đoạn cạn lực bán. BUY khi xác nhận đóng nến trên trendline, SL dưới đáy gần.' }
   ];
+
+  function loadPaHistory() {
+    const raw = _loadJson(PA_HISTORY_KEY, []);
+    return Array.isArray(raw) ? raw : [];
+  }
+  function savePaHistory(arr) {
+    _saveJson(PA_HISTORY_KEY, Array.isArray(arr) ? arr.slice(-1000) : []);
+  }
+  function getPaSymbolHistory(sym) {
+    return loadPaHistory().filter(x => x.sym === sym).sort((a, b) => (b.t || 0) - (a.t || 0));
+  }
+  function clearPaSymbolHistory(sym) {
+    savePaHistory(loadPaHistory().filter(x => x.sym !== sym));
+    delete _paReplayStamp[sym];
+  }
+  function _paStatsByCode(hist) {
+    const map = {};
+    for (const h of hist) {
+      if (!map[h.code]) map[h.code] = { count: 0, lastT: 0, lastPrice: null, lastOrigin: '' };
+      map[h.code].count += 1;
+      if ((h.t || 0) > map[h.code].lastT) {
+        map[h.code].lastT = h.t || 0;
+        map[h.code].lastPrice = h.price;
+        map[h.code].lastOrigin = h.origin || 'PAST';
+      }
+    }
+    return map;
+  }
+
+  function _evalPaSnapshot(sym, m15, h1, livePrice, smc18) {
+    if (!m15 || m15.length < 30) return null;
+    const lastIdx = m15.length - 1;
+    const last = m15[lastIdx];
+    const px = Number.isFinite(livePrice) && livePrice > 0 ? livePrice : last.c;
+    const atr = calcAtr(m15, 14) || Math.max(px * 0.002, 0.5);
+    const rsi = calcRsi(m15, 14);
+    const lastRsi = rsi[lastIdx];
+    const candle = detectCandlestick(m15);
+
+    const rangeBars = (h1 && h1.length >= 24) ? h1.slice(-60) : m15.slice(-96);
+    const extHi = Math.max(...rangeBars.map(x => x.h));
+    const extLo = Math.min(...rangeBars.map(x => x.l));
+    const eq = (extHi + extLo) / 2;
+    const posPct = extHi > extLo ? (px - extLo) / (extHi - extLo) : 0.5;
+    const zoneLabel = posPct >= 0.55 ? 'PREMIUM' : (posPct <= 0.45 ? 'DISCOUNT' : 'MID-RANGE');
+
+    const swSlice = m15.slice(-80);
+    const sw = findSwings(swSlice, 2);
+    const offset = Math.max(0, m15.length - 80);
+    const highs = sw.highs.map(s => ({ ...s, idx: s.idx + offset }));
+    const lows = sw.lows.map(s => ({ ...s, idx: s.idx + offset }));
+    const tol = Math.max(atr * 0.35, 1e-6);
+
+    const todayKey = _dayKeyVn(last.t);
+    let pdh = null, pdl = null, prevDay = null;
+    for (let i = m15.length - 1; i >= 0; i--) {
+      const dk = _dayKeyVn(m15[i].t);
+      if (dk < todayKey) {
+        if (!prevDay) prevDay = dk;
+        if (dk !== prevDay) break;
+        pdh = pdh === null ? m15[i].h : Math.max(pdh, m15[i].h);
+        pdl = pdl === null ? m15[i].l : Math.min(pdl, m15[i].l);
+      }
+    }
+
+    let asiaHi = null, asiaLo = null, first15m = null;
+    for (let i = Math.max(0, m15.length - 96); i < m15.length; i++) {
+      const bar = m15[i];
+      if (_dayKeyVn(bar.t) === todayKey) {
+        const hr = new Date(bar.t + VN_SHIFT_MS).getUTCHours();
+        if (hr >= 7 && hr < 14) {
+          asiaHi = asiaHi === null ? bar.h : Math.max(asiaHi, bar.h);
+          asiaLo = asiaLo === null ? bar.l : Math.min(asiaLo, bar.l);
+        }
+        if (!first15m && hr >= 7) first15m = bar;
+      }
+    }
+
+    let hasEqh = false, hasEql = false;
+    if (highs.length >= 2) {
+      if (Math.abs(highs[highs.length - 1].price - highs[highs.length - 2].price) <= tol) hasEqh = true;
+    }
+    if (lows.length >= 2) {
+      if (Math.abs(lows[lows.length - 1].price - lows[lows.length - 2].price) <= tol) hasEql = true;
+    }
+
+    let bearRsiDiv = false, bullRsiDiv = false;
+    if (highs.length >= 2) {
+      const a = highs[highs.length - 2], c = highs[highs.length - 1];
+      if (c.price >= a.price - tol * 0.3 && rsi[a.idx] !== null && rsi[c.idx] !== null && rsi[c.idx] < rsi[a.idx] - 2.5) bearRsiDiv = true;
+    }
+    if (lows.length >= 2) {
+      const a = lows[lows.length - 2], c = lows[lows.length - 1];
+      if (c.price <= a.price + tol * 0.3 && rsi[a.idx] !== null && rsi[c.idx] !== null && rsi[c.idx] > rsi[a.idx] + 2.5) bullRsiDiv = true;
+    }
+
+    const hiSlope = highs.length >= 3 ? slopeOf(highs.slice(-3)) : (highs.length >= 2 ? slopeOf(highs.slice(-2)) : 0);
+    const loSlope = lows.length >= 3 ? slopeOf(lows.slice(-3)) : (lows.length >= 2 ? slopeOf(lows.slice(-2)) : 0);
+    const recent30 = m15.slice(-30);
+    const boxHi = Math.max(...recent30.slice(0, -1).map(x => x.h));
+    const boxLo = Math.min(...recent30.slice(0, -1).map(x => x.l));
+    const boxRange = boxHi - boxLo;
+    const isTightBox = boxRange <= atr * 7.5;
+
+    const prevH = highs.length ? highs[highs.length - 1].price : boxHi;
+    const prevL = lows.length ? lows[lows.length - 1].price : boxLo;
+    const prev2H = highs.length >= 2 ? highs[highs.length - 2].price : prevH;
+    const prev2L = lows.length >= 2 ? lows[lows.length - 2].price : prevL;
+    const sweptLow = last.l < prevL && last.c > prevL;
+    const sweptHigh = last.h > prevH && last.c < prevH;
+
+    const paResults = PA_CATALOG.map(item => {
+      let status = 'IDLE';
+      let liveNote = '';
+      switch (item.num) {
+        case 1:
+          if (hiSlope < 0 && loSlope < 0 && last.c > prevH) { status = 'MATCH'; liveNote = 'Đóng trên đỉnh kênh giảm sau nhịp rũ!'; }
+          else if (hiSlope < 0 && loSlope < 0) { status = 'WATCH'; liveNote = 'Đang có kênh giảm (chờ bẫy bán/break lên).'; }
+          break;
+        case 2:
+          if (isTightBox && last.c > boxHi) { status = 'MATCH'; liveNote = `Phá đóng trên hộp ${_fmtP(boxHi, sym)}`; }
+          else if (isTightBox && last.c > (boxHi + boxLo) / 2) { status = 'WATCH'; liveNote = `Hộp [${_fmtP(boxLo, sym)}–${_fmtP(boxHi, sym)}]`; }
+          break;
+        case 3:
+          if (prevL > prev2L && Math.abs(last.l - prev2H) <= atr * 0.8 && (candle.isBullEngulf || candle.isHammer)) {
+            status = 'MATCH'; liveNote = `Retest ${_fmtP(prev2H, sym)} + ${candle.primary?.label || 'nến tăng'}`;
+          } else if (Math.abs(px - prev2H) <= atr * 0.8) { status = 'WATCH'; liveNote = 'Giá sát vùng hỗ trợ flip cũ.'; }
+          break;
+        case 4:
+          if (loSlope > 0 && bearRsiDiv && last.c < prevL) { status = 'MATCH'; liveNote = 'Gãy neckline + phân kỳ giảm RSI!'; }
+          else if (loSlope > 0 && bearRsiDiv) { status = 'WATCH'; liveNote = `RSI Div giảm (RSI ${lastRsi ? lastRsi.toFixed(1) : '—'})`; }
+          break;
+        case 5:
+          if (sweptHigh && bearRsiDiv) { status = 'MATCH'; liveNote = 'Fakeout phá đỉnh + RSI phân kỳ giảm!'; }
+          else if (sweptHigh || bearRsiDiv) { status = 'WATCH'; liveNote = sweptHigh ? 'Vừa quét đỉnh đóng ngược vào.' : 'Có phân kỳ giảm RSI.'; }
+          break;
+        case 6:
+          if (hasEqh && last.c < prevL) { status = 'MATCH'; liveNote = 'Double Top đã gãy neckline!'; }
+          else if (hasEqh) { status = 'WATCH'; liveNote = `EQH quanh ${_fmtP(prevH, sym)} (chờ gãy neckline)`; }
+          break;
+        case 7:
+          if (sweptLow) { status = 'MATCH'; liveNote = `Quét râu dưới ${_fmtP(prevL, sym)} đóng ngược lên!`; }
+          else if (Math.abs(px - prevL) <= atr * 0.6) { status = 'WATCH'; liveNote = `Sát hỗ trợ ${_fmtP(prevL, sym)}`; }
+          break;
+        case 8:
+          if (first15m) {
+            if (last.c > first15m.h) { status = 'MATCH'; liveNote = `Phá LÊN High M15 đầu (${_fmtP(first15m.h, sym)})`; }
+            else if (last.c < first15m.l) { status = 'MATCH'; liveNote = `Phá XUỐNG Low M15 đầu (${_fmtP(first15m.l, sym)})`; }
+            else { status = 'WATCH'; liveNote = `Biên 15M đầu [${_fmtP(first15m.l, sym)}–${_fmtP(first15m.h, sym)}]`; }
+          }
+          break;
+        case 9:
+          if (posPct <= 0.4 && (sweptLow || (pdl !== null && last.l < pdl && last.c > pdl))) {
+            status = 'MATCH'; liveNote = 'Vùng Demand + bẫy bán đóng phục hồi!';
+          } else if (posPct <= 0.4) { status = 'WATCH'; liveNote = 'Giá đang ở vùng Discount/Demand.'; }
+          break;
+        case 10:
+          if (lows.length >= 3) {
+            const [L, H, R] = lows.slice(-3);
+            if (H.price < L.price && H.price < R.price && last.c > prevH) { status = 'MATCH'; liveNote = 'Vai-Đầu-Vai ngược đã phá cổ!'; }
+            else if (H.price < L.price && H.price < R.price) { status = 'WATCH'; liveNote = 'Đang hình thành vai phải I-H&S.'; }
+          }
+          break;
+        case 11:
+          if (hiSlope < 0 && last.c > prevH && candle.isBullEngulf) { status = 'MATCH'; liveNote = 'Phá TL giảm + nến tăng xác nhận!'; }
+          else if (hiSlope < 0 && px > prevL && px <= prevH) { status = 'WATCH'; liveNote = 'Chờ đóng vượt TL giảm + retest.'; }
+          break;
+        case 12:
+          if (posPct >= 0.6 && hasEqh && bearRsiDiv) { status = 'MATCH'; liveNote = 'Double Top kháng cự + RSI phân kỳ giảm!'; }
+          else if (posPct >= 0.6 && (hasEqh || bearRsiDiv)) { status = 'WATCH'; liveNote = 'Vùng Premium có tín hiệu suy yếu.'; }
+          break;
+        case 13:
+          if (hiSlope < 0 && loSlope > 0 && last.c > prevH) { status = 'MATCH'; liveNote = 'Tam giác cân phá LÊN sau nén!'; }
+          else if (hiSlope < 0 && loSlope > 0) { status = 'WATCH'; liveNote = 'Giá đang nén trong tam giác cân.'; }
+          break;
+        case 14:
+          if (hasEql && prevL >= prev2L - tol * 0.4 && last.c > prevH) { status = 'MATCH'; liveNote = 'Double Bottom + HL phá đỉnh!'; }
+          else if (hasEql || bullRsiDiv) { status = 'WATCH'; liveNote = `EQL quanh ${_fmtP(prevL, sym)}${bullRsiDiv ? ' + RSI↑' : ''}`; }
+          break;
+        case 15:
+          if (highs.length >= 3 && hiSlope < 0 && last.c > prevH && last.c > last.o) { status = 'MATCH'; liveNote = 'Nến xanh đóng phá TL giảm dài!'; }
+          else if (highs.length >= 3 && hiSlope < 0) { status = 'WATCH'; liveNote = 'Đang theo dõi trendline giảm 3 chạm.'; }
+          break;
+        case 16:
+          if (isTightBox && last.c > boxHi) { status = 'MATCH'; liveNote = `Breakout hộp ngang ${_fmtP(boxHi, sym)}`; }
+          else if (isTightBox) { status = 'WATCH'; liveNote = `Tích lũy biên hẹp (${(boxRange / atr).toFixed(1)}×ATR)`; }
+          break;
+        case 17:
+          if (posPct >= 0.55 && (candle.isBearEngulf || candle.isShootingStar)) {
+            status = 'MATCH'; liveNote = `Kháng cự + ${candle.primary?.label || 'nến từ chối giảm'}!`;
+          } else if (posPct >= 0.65) { status = 'WATCH'; liveNote = 'Sát kháng cự (chờ Bearish Engulfing).'; }
+          break;
+        case 18:
+          if (last.c > prevH && last.l <= prevH + atr * 0.35 && last.c > last.o) {
+            status = 'MATCH'; liveNote = `Break & giữ trên ${_fmtP(prevH, sym)}`;
+          } else if (px > prevH && Math.abs(px - prevH) <= atr * 0.9) {
+            status = 'WATCH'; liveNote = 'Chờ retest kháng cự thành hỗ trợ.';
+          }
+          break;
+        case 19:
+          if (hiSlope < 0 && last.c > prevH && (smc18 && smc18.dominant === 'long')) {
+            status = 'MATCH'; liveNote = 'Đồng thuận phá TL giảm + SMC BUY!';
+          } else if (hiSlope < 0 && last.c > prevH) { status = 'WATCH'; liveNote = 'Vừa phá TL giảm (cần đồng thuận HTF).'; }
+          break;
+      }
+      return { ...item, status, liveNote };
+    });
+
+    return {
+      last, px, atr, lastRsi, lastTime: last.t,
+      extHi, extLo, eq, posPct, zoneLabel, inMidRange: zoneLabel === 'MID-RANGE',
+      pdh, pdl, asiaHi, asiaLo, hasEqh, hasEql, bearRsiDiv, bullRsiDiv,
+      first15m, candle, paResults
+    };
+  }
+
+  function syncPaHistory(sym, m15, h1, livePrice, smc18) {
+    if (!m15 || m15.length < 30) return getPaSymbolHistory(sym);
+    const lastBarT = m15[m15.length - 1].t;
+    const stamp = `${m15.length}_${lastBarT}`;
+    const needReplay = _paReplayStamp[sym] !== stamp;
+    let list = loadPaHistory();
+    let changed = false;
+    const existingKeys = new Set(list.map(x => x.key));
+
+    const addSnap = (snap, origin) => {
+      if (!snap || !snap.paResults) return;
+      for (const item of snap.paResults) {
+        if (item.status !== 'MATCH') continue;
+        const key = `${sym}|${item.code}|${item.side}|${snap.lastTime}`;
+        if (existingKeys.has(key)) {
+          if (origin === 'LIVE') {
+            const ex = list.find(x => x.key === key);
+            if (ex && ex.origin !== 'LIVE') { ex.origin = 'LIVE'; changed = true; }
+          }
+          continue;
+        }
+        existingKeys.add(key);
+        list.push({
+          key,
+          id: `PA_${item.code}_${snap.lastTime}`,
+          sym,
+          code: item.code,
+          num: item.num,
+          name: item.name,
+          side: item.side,
+          cat: item.cat,
+          smc: item.smc,
+          t: snap.lastTime,
+          price: snap.last.c,
+          zone: snap.zoneLabel,
+          rsi: Number.isFinite(snap.lastRsi) ? +snap.lastRsi.toFixed(1) : null,
+          candle: snap.candle && snap.candle.primary ? snap.candle.primary.label : '',
+          note: item.liveNote || '',
+          origin
+        });
+        changed = true;
+      }
+    };
+
+    if (needReplay) {
+      const startIdx = Math.max(30, m15.length - 500);
+      for (let i = startIdx; i < m15.length; i++) {
+        const subM15 = m15.slice(Math.max(0, i - 119), i + 1);
+        const tCut = subM15[subM15.length - 1].t;
+        const subH1 = (h1 || []).filter(b => b.t <= tCut).slice(-60);
+        const isLast = (i === m15.length - 1);
+        const snap = _evalPaSnapshot(sym, subM15, subH1, isLast ? livePrice : subM15[subM15.length - 1].c, isLast ? smc18 : null);
+        addSnap(snap, isLast ? 'LIVE' : 'PAST');
+      }
+      _paReplayStamp[sym] = stamp;
+    } else {
+      const snap = _evalPaSnapshot(sym, m15, h1, livePrice, smc18);
+      addSnap(snap, 'LIVE');
+    }
+
+    if (changed) savePaHistory(list);
+    return list.filter(x => x.sym === sym).sort((a, b) => (b.t || 0) - (a.t || 0));
+  }
 
   // Live M15 context & 19 PA pattern evaluation
   function evaluateContext(sym) {
@@ -408,13 +689,16 @@
     };
     const confCount = Object.values(conf).filter(Boolean).length;
 
+    const paHistory = syncPaHistory(sym, m15, h1, px, smc18);
+    const paHistByCode = _paStatsByCode(paHistory);
+
     return {
       ok: true, sym, tf: ctx.tf || '15m', source: ctx.dataSource || 'live',
       px, atr, lastRsi, lastTime: last.t,
       extHi, extLo, eq, posPct, zoneLabel, inMidRange,
       pdh, pdl, asiaHi, asiaLo, hasEqh, hasEql, bearRsiDiv, bullRsiDiv,
       first15m, candle, smc18, kz,
-      paResults, paMatches, paWatches,
+      paResults, paMatches, paWatches, paHistory, paHistByCode,
       hasLiq, hasPoi, hasCloseConfirm, hasConflict,
       conf, confCount
     };
@@ -565,13 +849,9 @@
 
   function renderPaTab(c) {
     const flt = ui.paFilter;
-    const list = (c.paResults || PA_CATALOG.map(x => ({ ...x, status: 'IDLE', liveNote: '' }))).filter(item => {
-      if (flt === 'all') return true;
-      if (flt === 'match') return item.status === 'MATCH';
-      if (flt === 'buy') return item.side === 'buy' || item.side === 'both';
-      if (flt === 'sell') return item.side === 'sell' || item.side === 'both';
-      return item.cat === flt;
-    });
+    const hist = c.paHistory || getPaSymbolHistory(c.sym);
+    const histMap = c.paHistByCode || _paStatsByCode(hist);
+    const liveCnt = c.paMatches ? c.paMatches.length : 0;
 
     const cd = c.candle;
     const cdHtml = cd && cd.tags && cd.tags.length
@@ -580,7 +860,8 @@
 
     const filters = [
       ['all', `Tất cả (19)`],
-      ['match', `Khớp (${c.paMatches ? c.paMatches.length : 0})`],
+      ['match', `Khớp live (${liveCnt})`],
+      ['hist', `Lịch sử XN (${hist.length})`],
       ['buy', 'BUY'],
       ['sell', 'SELL'],
       ['trap', 'Trap/Bẫy'],
@@ -588,22 +869,62 @@
       ['rev', 'Đảo chiều']
     ];
 
-    const rows = list.map(it => {
-      const sCls = it.status === 'MATCH' ? (it.side === 'sell' ? 'sell' : 'buy') : (it.status === 'WATCH' ? 'wait' : 'idle');
-      const sTxt = it.status === 'MATCH' ? 'KHỚP M15' : (it.status === 'WATCH' ? 'THEO DÕI' : 'CHỜ');
-      const sideBadge = it.side === 'buy' ? '<span class="spb-side buy">BUY</span>' : (it.side === 'sell' ? '<span class="spb-side sell">SELL</span>' : '<span class="spb-side both">2 CHIỀU</span>');
-      return `<div class="spb-pa-row ${it.status === 'MATCH' ? 'is-match' : (it.status === 'WATCH' ? 'is-watch' : '')}">
-        <div class="spb-pa-top">
-          <span class="spb-pa-name">${sideBadge} <b>${it.code}</b> ${_esc(it.name)} <em class="spb-pg">${it.page}</em></span>
-          <span class="spb-pill ${sCls}">${sTxt}</span>
+    let bodyListHtml = '';
+    if (flt === 'hist') {
+      const hRows = hist.slice(0, 100).map(h => {
+        const isLive = h.origin === 'LIVE';
+        const sideBadge = h.side === 'buy' ? '<span class="spb-side buy">BUY</span>' : (h.side === 'sell' ? '<span class="spb-side sell">SELL</span>' : '<span class="spb-side both">2 CHIỀU</span>');
+        const oTag = isLive ? '<span class="spb-origin-live">LIVE</span>' : '<span class="spb-origin-past">LỊCH SỬ</span>';
+        return `<div class="spb-pa-row ${isLive ? 'is-match' : 'is-watch'}">
+          <div class="spb-pa-top">
+            <span class="spb-pa-name">${sideBadge} <b>${_esc(h.code)}</b> ${_esc(h.name)}</span>
+            ${oTag}
+          </div>
+          <div class="spb-pa-meta" style="margin-top:2px">
+            <span><b>${_fmtTimeVn(h.t)}</b> (UTC+7)</span> · Giá: <b>${_fmtP(h.price, c.sym)}</b> · ${_esc(h.zone || '—')}${h.rsi !== null && h.rsi !== undefined ? ` · RSI <b>${h.rsi}</b>` : ''}
+          </div>
+          <div class="spb-pa-meta">
+            <span class="spb-bridge-tag">↔ SMC: ${_esc(h.smc)}</span>
+            ${h.candle ? `<span>• 🕯 ${_esc(h.candle)}</span>` : ''}
+            ${h.note ? `<span class="spb-live-note">• ${_esc(h.note)}</span>` : ''}
+          </div>
+        </div>`;
+      }).join('');
+      bodyListHtml = `
+        <div class="spb-hist-hd">
+          <span>Đã lưu <b>${hist.length}</b> lượt xác nhận (live + đã qua)</span>
+          <button type="button" class="spb-mini-btn" id="spbBtnClearPaHist">Xóa lịch sử</button>
         </div>
-        <div class="spb-pa-rule">${_esc(it.rule)}</div>
-        <div class="spb-pa-meta">
-          <span class="spb-bridge-tag">↔ SMC: ${_esc(it.smc)}</span>
-          ${it.liveNote ? `<span class="spb-live-note">• ${_esc(it.liveNote)}</span>` : ''}
-        </div>
-      </div>`;
-    }).join('');
+        <div class="spb-pa-list">${hRows || '<div class="spb-empty">Chưa có setup Price Action nào được xác nhận trong lịch sử nến hiện tải.</div>'}</div>
+      `;
+    } else {
+      const list = (c.paResults || PA_CATALOG.map(x => ({ ...x, status: 'IDLE', liveNote: '' }))).filter(item => {
+        if (flt === 'all') return true;
+        if (flt === 'match') return item.status === 'MATCH';
+        if (flt === 'buy') return item.side === 'buy' || item.side === 'both';
+        if (flt === 'sell') return item.side === 'sell' || item.side === 'both';
+        return item.cat === flt;
+      });
+      const rows = list.map(it => {
+        const sCls = it.status === 'MATCH' ? (it.side === 'sell' ? 'sell' : 'buy') : (it.status === 'WATCH' ? 'wait' : 'idle');
+        const sTxt = it.status === 'MATCH' ? 'KHỚP M15' : (it.status === 'WATCH' ? 'THEO DÕI' : 'CHỜ');
+        const sideBadge = it.side === 'buy' ? '<span class="spb-side buy">BUY</span>' : (it.side === 'sell' ? '<span class="spb-side sell">SELL</span>' : '<span class="spb-side both">2 CHIỀU</span>');
+        const hs = histMap[it.code];
+        const histTag = hs ? `<span class="spb-hist-tag">✓ ${hs.count} lần · ${_fmtTimeVn(hs.lastT)}</span>` : '';
+        return `<div class="spb-pa-row ${it.status === 'MATCH' ? 'is-match' : (it.status === 'WATCH' ? 'is-watch' : '')}">
+          <div class="spb-pa-top">
+            <span class="spb-pa-name">${sideBadge} <b>${it.code}</b> ${_esc(it.name)} <em class="spb-pg">${it.page}</em>${histTag}</span>
+            <span class="spb-pill ${sCls}">${sTxt}</span>
+          </div>
+          <div class="spb-pa-rule">${_esc(it.rule)}</div>
+          <div class="spb-pa-meta">
+            <span class="spb-bridge-tag">↔ SMC: ${_esc(it.smc)}</span>
+            ${it.liveNote ? `<span class="spb-live-note">• ${_esc(it.liveNote)}</span>` : ''}
+          </div>
+        </div>`;
+      }).join('');
+      bodyListHtml = `<div class="spb-pa-list">${rows || '<div class="spb-empty">Không có setup Price Action nào khớp bộ lọc này.</div>'}</div>`;
+    }
 
     return `
       <div class="spb-cd-strip">
@@ -614,7 +935,7 @@
       <div class="spb-flt-row">
         ${filters.map(([k, l]) => `<button type="button" class="spb-flt ${flt === k ? 'active' : ''}" data-spbflt="${k}">${l}</button>`).join('')}
       </div>
-      <div class="spb-pa-list">${rows || '<div class="spb-empty">Không có setup Price Action nào khớp bộ lọc này.</div>'}</div>
+      ${bodyListHtml}
     `;
   }
 
@@ -824,6 +1145,13 @@
     const btnCsv = _$('#spbBtnExportCsv', host);
     if (btnCsv) btnCsv.addEventListener('click', exportCsv);
 
+    const btnClrPaHist = _$('#spbBtnClearPaHist', host);
+    if (btnClrPaHist) btnClrPaHist.addEventListener('click', () => {
+      clearPaSymbolHistory(c.sym);
+      _toast('Đã xóa lịch sử xác nhận PA của mã hiện tại.');
+      renderPlaybook(true);
+    });
+
     _$$('[data-spbcalc]', host).forEach(inp => {
       inp.addEventListener('change', () => {
         const calc = getCalcState();
@@ -874,11 +1202,12 @@
     const sym = b && typeof b.getActiveSymbol === 'function' ? b.getActiveSymbol() : 'PAXGUSDT';
     const c = evaluateContext(sym);
 
+    const paHistCnt = c.paHistory ? c.paHistory.length : getPaSymbolHistory(sym).length;
     if (strip) {
       const mCnt = c.paMatches ? c.paMatches.length : 0;
       const cCnt = c.confCount || 0;
       strip.innerHTML = `<div class="spb-qstrip-row">
-        <span>📋 <b>Danh sách SMC + 19 PA</b> · Confluence <b>${cCnt}/4</b> · PA khớp: <b>${mCnt}</b>${c.candle?.primary ? ` · 🕯 ${c.candle.primary.label}` : ''}</span>
+        <span>📋 <b>SMC + 19 PA</b> · Confluence <b>${cCnt}/4</b> · Live: <b>${mCnt}</b> · XN: <b>${paHistCnt}</b>${c.candle?.primary ? ` · 🕯 ${c.candle.primary.label}` : ''}</span>
         <span class="spb-qstrip-go">Mở ▸</span>
       </div>`;
     }
@@ -893,12 +1222,12 @@
     if (badge) {
       badge.className = `acc-pill ${c.ok ? (paCnt > 0 || c.confCount >= 3 ? 'high' : 'mid') : 'low'}`;
       badge.style.fontSize = '9px';
-      badge.textContent = c.ok ? `${c.zoneLabel} · ${paCnt} PA · ${c.confCount}/4` : 'Chờ nến…';
+      badge.textContent = c.ok ? `${c.zoneLabel} · ${paCnt} live · ${paHistCnt} XN` : 'Chờ nến…';
     }
 
     const tabBar = `<div class="spb-tabs">
       <button type="button" class="spb-tab ${ui.tab === 'checklist' ? 'active' : ''}" data-spbtab="checklist">Pre-Chart (14)</button>
-      <button type="button" class="spb-tab ${ui.tab === 'pa' ? 'active' : ''}" data-spbtab="pa">19 Setup PA (${paCnt})</button>
+      <button type="button" class="spb-tab ${ui.tab === 'pa' ? 'active' : ''}" data-spbtab="pa">19 Setup PA (${paHistCnt})</button>
       <button type="button" class="spb-tab ${ui.tab === 'journal' ? 'active' : ''}" data-spbtab="journal">Vốn &amp; NK (${jCnt})</button>
     </div>`;
 

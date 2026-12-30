@@ -8351,6 +8351,7 @@
   if (!state.smc18Filter) state.smc18Filter = 'all';
   if (!state.smc18Tab) state.smc18Tab = 'models'; // 'models' | 'journal' | 'bt'
   const SMC18_JOURNAL_KEY = 't49_smc18_journal_v1';
+  const SMC18_CONF_HIST_KEY = 't49_smc18_conf_hist_v1';
   const SMC18_TF_MS = { '15m': 900000, '1h': 3600000, '4h': 14400000, '1d': 86400000 };
   const SMC18_VN_SHIFT = 7 * 3600 * 1000;
   const SMC18_MAX_CONFIRM_BARS = 6;
@@ -9435,7 +9436,7 @@
     if (res && res.ok && res.isConfirmed && res.topModel && res.topPlan && res.bestRev) {
       const m = res.topModel, p = res.topPlan;
       const key = `${sym}|${m.num}|${p.side}|${res.bestRev.t}`;
-      if (!list.some(x => x.key === key || (x.sym === sym && x.status === 'OPEN' && x.source === 'AUTO-CONFIRMED'))) {
+      if (!list.some(x => x.key === key)) {
         list.push({
           key,
           id: `${Date.now()}_${Math.floor(Math.random() * 999)}`,
@@ -9459,6 +9460,86 @@
     return list;
   }
 
+  function _smc18LoadConfHist() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(SMC18_CONF_HIST_KEY) || '[]');
+      return Array.isArray(raw) ? raw : [];
+    } catch (_) { return []; }
+  }
+  function _smc18SaveConfHist(arr) {
+    try { localStorage.setItem(SMC18_CONF_HIST_KEY, JSON.stringify(arr.slice(-1000))); } catch (_) {}
+  }
+  function _smc18SyncConfHist(sym, res, bt) {
+    let list = _smc18LoadConfHist();
+    const byKey = new Map(list.map(x => [x.key, x]));
+    let changed = false;
+
+    const upsert = (rec) => {
+      if (!rec || !rec.key) return;
+      const ex = byKey.get(rec.key);
+      if (!ex) {
+        list.push(rec);
+        byKey.set(rec.key, rec);
+        changed = true;
+      } else {
+        let upd = false;
+        if (rec.origin === 'LIVE' && ex.origin !== 'LIVE') { ex.origin = 'LIVE'; upd = true; }
+        if (rec.status && rec.status !== 'OPEN' && ex.status === 'OPEN') {
+          ex.status = rec.status; ex.exitT = rec.exitT || 0; ex.pnlR = rec.pnlR; upd = true;
+        }
+        if (upd) changed = true;
+      }
+    };
+
+    if (bt && Array.isArray(bt.trades)) {
+      for (const t of bt.trades) {
+        upsert({
+          key: `${sym}|${t.modelNum}|${t.side}|${t.entryT}`,
+          sym,
+          modelNum: t.modelNum,
+          modelName: t.modelName,
+          grp: t.grp || '',
+          side: t.side,
+          entry: t.entry, sl: t.sl, tp1: t.tp1, tp2: t.tp2,
+          entryT: t.entryT, exitT: t.exitT || 0,
+          pnlR: Number.isFinite(t.pnlR) ? +t.pnlR.toFixed(2) : null,
+          status: t.status || (Number.isFinite(t.pnlR) ? (t.pnlR > 0 ? 'WIN' : 'LOSS') : 'PAST'),
+          revName: t.revName || '—',
+          origin: 'PAST'
+        });
+      }
+    }
+
+    if (res && res.ok && Array.isArray(res.models)) {
+      for (const m of res.models) {
+        if (!m.confirmed) continue;
+        const p = m.plan || res.topPlan;
+        const tConf = (m.rev && m.rev.t) || (res.bestRev && res.bestRev.t) || Date.now();
+        upsert({
+          key: `${sym}|${m.num}|${m.side || (p && p.side) || 'long'}|${tConf}`,
+          sym,
+          modelNum: m.num,
+          modelName: m.name,
+          grp: m.grp || '',
+          side: m.side || (p && p.side) || 'long',
+          entry: p ? p.entry : null,
+          sl: p ? p.sl : null,
+          tp1: p ? p.tp1 : null,
+          tp2: p ? p.tp2 : null,
+          entryT: tConf,
+          exitT: 0,
+          pnlR: null,
+          status: 'LIVE_CONFIRMED',
+          revName: m.rev ? `${m.rev.name} (${m.rev.tf} ${m.rev.grade})` : (res.bestRev ? `${res.bestRev.name} (${res.bestRev.tf} ${res.bestRev.grade})` : '—'),
+          origin: 'LIVE'
+        });
+      }
+    }
+
+    if (changed) _smc18SaveConfHist(list);
+    return list.filter(x => x.sym === sym).sort((a, b) => (b.entryT || 0) - (a.entryT || 0));
+  }
+
   // True V15 Parity Backtest: calls _smc18EvalModelsAt() bar-by-bar (fixes P0 #3 T15 & T16!)
   function _smc18RunBacktest(sym = state.sym) {
     const nowRef = Date.now();
@@ -9469,7 +9550,7 @@
       return { ok: false, trades: [], stats: _smc18CalcStats([]), grpStats: {}, modelStats: {}, barsTested: 0 };
     }
 
-    const startIdx = Math.max(55, m15.length - 160);
+    const startIdx = Math.max(55, m15.length - 400);
     const trades = [];
     let open = null;
 
@@ -9573,6 +9654,13 @@
     const confirmedJournal = journal.filter(t => t.source === 'AUTO-CONFIRMED' || t.source === 'MANUAL-CONFIRMED');
     const jStats = _smc18CalcStats(confirmedJournal);
     const bt = _smc18RunBacktest(sym);
+    const confHist = _smc18SyncConfHist(sym, res, bt);
+    const confHistByNum = {};
+    for (const h of confHist) {
+      if (!confHistByNum[h.modelNum]) confHistByNum[h.modelNum] = { count: 0, lastT: 0 };
+      confHistByNum[h.modelNum].count += 1;
+      if ((h.entryT || 0) > confHistByNum[h.modelNum].lastT) confHistByNum[h.modelNum].lastT = h.entryT || 0;
+    }
 
     if (!res.ok) {
       badge.className = 'acc-pill low';
@@ -9601,7 +9689,7 @@
 
     const tab = state.smc18Tab || 'models';
     const tabBar = `<div class="s18-tabs">
-      <button type="button" class="s18-tab ${tab === 'models' ? 'active' : ''}" data-s18tab="models">18 Mô hình (${res.matchedCount})</button>
+      <button type="button" class="s18-tab ${tab === 'models' ? 'active' : ''}" data-s18tab="models">18 Mô hình (${confHist.length})</button>
       <button type="button" class="s18-tab ${tab === 'journal' ? 'active' : ''}" data-s18tab="journal">Nhật ký (${journal.length})</button>
       <button type="button" class="s18-tab ${tab === 'bt' ? 'active' : ''}" data-s18tab="bt">Backtest (${bt.stats.total})</button>
     </div>`;
@@ -9610,30 +9698,58 @@
     if (tab === 'models') {
       const topP = res.topPlan;
       const flt = state.smc18Filter || 'all';
-      const shown = res.models.filter(m => {
-        if (flt === 'all') return true;
-        if (flt === 'conf') return m.confirmed;
-        if (flt === 'active') return m.active;
-        return m.grp === flt;
-      });
-      const rowsHtml = shown.map(m => {
-        const stCls = m.state === 'CONFIRMED' ? (m.side === 'long' ? 'buy' : 'sell') : (m.state === 'WAIT_CONFIRM' || m.state === 'CANDIDATE' ? 'wait' : 'idle');
-        const pill = `<span class="s18-pill ${stCls}">${m.state}</span>`;
-        const zStr = Number.isFinite(m.zoneLow) ? `Vùng [${fmtP(m.zoneLow, sym)}–${fmtP(m.zoneHigh, sym)}]` : '';
-        const invStr = Number.isFinite(m.invalidationPrice) ? ` · Inv ${fmtP(m.invalidationPrice, sym)}` : '';
-        const revStr = m.rev ? `<span class="s18-rev">🕯 ${m.rev.name} (${m.rev.tf}·${m.rev.grade}) · Confirm: ${_smc18FmtTime(m.rev.t)}</span>` : '';
-        const planLine = m.plan
-          ? `<div class="s18-plan mono">${m.plan.entryType} · E:${fmtP(m.plan.entry, sym)} · SL:<span class="down">${fmtP(m.plan.sl, sym)}</span> · TP1:<span class="up">${fmtP(m.plan.tp1, sym)}</span> (${m.plan.rr1.toFixed(1)}R) · TP2:<span class="up">${fmtP(m.plan.tp2, sym)}</span> (${m.plan.rr2.toFixed(1)}R)</div>`
-          : '';
-        return `<div class="s18-row ${m.confirmed ? 'is-conf' : (m.active ? 'is-act' : '')}">
-          <div class="s18-top">
-            <span class="s18-name"><b>${m.num}.</b> <em class="s18-grp">${m.grp}·${m.family}</em> ${m.name}</span>
-            ${pill}
-          </div>
-          <div class="s18-note">${m.note} ${zStr}${invStr} ${revStr} ${m.score ? `· <b>${m.score}đ</b>` : ''}</div>
-          ${planLine}
-        </div>`;
-      }).join('');
+      let rowsHtml = '';
+      if (flt === 'hist') {
+        rowsHtml = `<div class="spb-hist-hd">
+          <span>Đã lưu <b>${confHist.length}</b> lượt SMC xác nhận (live + đã qua)</span>
+          <button type="button" class="btn-sec ote-act-btn" id="s18BtnClearHist" style="padding:2px 6px;font-size:9px">Xóa lịch sử</button>
+        </div>` + (confHist.slice(0, 100).map(h => {
+          const isLive = h.origin === 'LIVE';
+          const pill = isLive
+            ? '<span class="s18-pill buy">LIVE XN</span>'
+            : (Number.isFinite(h.pnlR)
+              ? `<span class="s18-pill ${h.pnlR > 0 ? 'buy' : 'sell'}">${h.pnlR > 0 ? '+' : ''}${h.pnlR.toFixed(2)}R</span>`
+              : '<span class="s18-pill wait">LỊCH SỬ</span>');
+          const pLine = Number.isFinite(h.entry)
+            ? `<div class="s18-plan mono">E:${fmtP(h.entry, sym)} · SL:<span class="down">${fmtP(h.sl, sym)}</span> · TP1:<span class="up">${fmtP(h.tp1, sym)}</span> · TP2:<span class="up">${fmtP(h.tp2, sym)}</span></div>`
+            : '';
+          return `<div class="s18-row ${isLive ? 'is-conf' : (h.pnlR > 0 ? 'is-conf' : '')}">
+            <div class="s18-top">
+              <span class="s18-name"><b>${h.side === 'long' ? '▲ BUY' : '▼ SELL'}</b> #${h.modelNum} ${h.modelName}</span>
+              ${pill}
+            </div>
+            <div class="s18-note"><b>Confirm:</b> ${_smc18FmtTime(h.entryT)}${h.exitT ? ` → Thoát: ${_smc18FmtTime(h.exitT)}` : ''} · 🕯 ${h.revName || '—'}</div>
+            ${pLine}
+          </div>`;
+        }).join('') || '<div class="s18-empty">Chưa có mô hình SMC nào được xác nhận trong lịch sử.</div>');
+      } else {
+        const shown = res.models.filter(m => {
+          if (flt === 'all') return true;
+          if (flt === 'conf') return m.confirmed;
+          if (flt === 'active') return m.active;
+          return m.grp === flt;
+        });
+        rowsHtml = shown.map(m => {
+          const stCls = m.state === 'CONFIRMED' ? (m.side === 'long' ? 'buy' : 'sell') : (m.state === 'WAIT_CONFIRM' || m.state === 'CANDIDATE' ? 'wait' : 'idle');
+          const pill = `<span class="s18-pill ${stCls}">${m.state}</span>`;
+          const hs = confHistByNum[m.num];
+          const histTag = hs ? `<span class="s18-hist-tag">✓ ${hs.count} lần · ${_smc18FmtTime(hs.lastT)}</span>` : '';
+          const zStr = Number.isFinite(m.zoneLow) ? `Vùng [${fmtP(m.zoneLow, sym)}–${fmtP(m.zoneHigh, sym)}]` : '';
+          const invStr = Number.isFinite(m.invalidationPrice) ? ` · Inv ${fmtP(m.invalidationPrice, sym)}` : '';
+          const revStr = m.rev ? `<span class="s18-rev">🕯 ${m.rev.name} (${m.rev.tf}·${m.rev.grade}) · Confirm: ${_smc18FmtTime(m.rev.t)}</span>` : '';
+          const planLine = m.plan
+            ? `<div class="s18-plan mono">${m.plan.entryType} · E:${fmtP(m.plan.entry, sym)} · SL:<span class="down">${fmtP(m.plan.sl, sym)}</span> · TP1:<span class="up">${fmtP(m.plan.tp1, sym)}</span> (${m.plan.rr1.toFixed(1)}R) · TP2:<span class="up">${fmtP(m.plan.tp2, sym)}</span> (${m.plan.rr2.toFixed(1)}R)</div>`
+            : '';
+          return `<div class="s18-row ${m.confirmed ? 'is-conf' : (m.active ? 'is-act' : '')}">
+            <div class="s18-top">
+              <span class="s18-name"><b>${m.num}.</b> <em class="s18-grp">${m.grp}·${m.family}</em> ${m.name}${histTag}</span>
+              ${pill}
+            </div>
+            <div class="s18-note">${m.note} ${zStr}${invStr} ${revStr} ${m.score ? `· <b>${m.score}đ</b>` : ''}</div>
+            ${planLine}
+          </div>`;
+        }).join('');
+      }
 
       bodyHtml = `
         <div class="ote-verdict ${vCls}">${vTxt}</div>
@@ -9651,7 +9767,7 @@
           <button type="button" class="btn-sec ote-act-btn" id="s18BtnLogTop">${res.isConfirmed ? '📌 Ghi lệnh CONFIRMED' : '📝 Ghi MANUAL-PENDING'}</button>
         </div>` : ''}
         <div class="s18-flt-row">
-          ${[['all', 'Tất cả'], ['conf', `XN (${res.confirmedCount})`], ['active', `Khớp (${res.matchedCount})`], ['A', 'A'], ['B', 'B'], ['C', 'C'], ['D', 'D']].map(([k, l]) =>
+          ${[['all', 'Tất cả'], ['conf', `XN live (${res.confirmedCount})`], ['hist', `Lịch sử XN (${confHist.length})`], ['active', `Khớp (${res.matchedCount})`], ['A', 'A'], ['B', 'B'], ['C', 'C'], ['D', 'D']].map(([k, l]) =>
             `<button type="button" class="s18-flt ${flt === k ? 'active' : ''}" data-s18flt="${k}">${l}</button>`
           ).join('')}
         </div>
@@ -9771,6 +9887,13 @@
     if (clrBtn) {
       clrBtn.addEventListener('click', () => {
         _smc18SaveJournal(_smc18LoadJournal().filter(x => x.sym !== sym));
+        renderSmc18Card();
+      });
+    }
+    const clrHistBtn = $('#s18BtnClearHist');
+    if (clrHistBtn) {
+      clrHistBtn.addEventListener('click', () => {
+        _smc18SaveConfHist(_smc18LoadConfHist().filter(x => x.sym !== sym));
         renderSmc18Card();
       });
     }
