@@ -10510,19 +10510,45 @@
       newExt = _makeProjExt(useRatio, maxRetrT, maxRetrPrice, srcTag, anchorLbl);
       const anchorC = newExt.anchorC;
 
-      // Ghi nhận lại các sóng Neo trước đó đã chạm qua (VD: 0.382, 0.5 trước khi neo lên 0.618)
-      const postBarsAll = bars.filter(bar => bar && Number(bar.t || 0) > cT && Number(bar.t || 0) <= Number(maxRetrT || Infinity));
-      for (const r of FIB_KEY_LVLS) {
-        if (r >= useRatio - 1e-6) continue;
-        if (r < 0.382) continue; // ưu tiên lưu từ 0.382 trở lên để tránh nhiễu 0.236
-        let hitBar = null;
-        for (const bar of postBarsAll) {
-          const retr = newSide === 'short' ? (Number(bar.h) - cPrice) / projLeg : (cPrice - Number(bar.l)) / projLeg;
-          if (Number.isFinite(retr) && retr >= r) { hitBar = bar; break; }
+      // V14.4: Quét theo từng cây nến sau C (mỗi giờ neo CHỈ lưu mốc cao nhất thực sự giữ được, KHÔNG trùng giờ)
+      const postBarsAll = bars
+        .filter(bar => bar && Number(bar.t || 0) > cT && Number(bar.t || 0) <= Number(maxRetrT || Infinity))
+        .sort((a, b) => Number(a.t || 0) - Number(b.t || 0));
+      const timeline = [];
+      let curMilestone = 0;
+      for (const bar of postBarsAll) {
+        const retr = newSide === 'short' ? (Number(bar.h) - cPrice) / projLeg : (cPrice - Number(bar.l)) / projLeg;
+        if (!Number.isFinite(retr) || retr <= 0) continue;
+        let barMilestone = 0;
+        for (const r of FIB_KEY_LVLS) {
+          if (r >= 0.382 && retr >= r) barMilestone = r;
         }
-        const hitT = hitBar ? Number(hitBar.t || cT) : cT;
-        const hitP = hitBar ? (newSide === 'short' ? Number(hitBar.h) : Number(hitBar.l)) : (newSide === 'short' ? (cPrice + projLeg * r) : (cPrice - projLeg * r));
-        prevAnchors.push(_makeProjExt(r, hitT, hitP, 'Neo cũ'));
+        if (barMilestone > curMilestone + 1e-6) {
+          curMilestone = barMilestone;
+          const bt = Number(bar.t || cT);
+          const bp = newSide === 'short' ? Number(bar.h) : Number(bar.l);
+          // Nếu trùng đúng giờ neo hiện tại thì bỏ qua (thuộc newExt hiện tại)
+          if (bt === Number(maxRetrT || 0) || Math.abs(barMilestone - useRatio) < 1e-6) {
+            if (timeline.length && timeline[timeline.length - 1].t === bt) timeline.pop();
+            continue;
+          }
+          // Đảm bảo không bao giờ có 2 mốc trùng cùng 1 giờ nến
+          if (timeline.length && timeline[timeline.length - 1].t === bt) {
+            timeline[timeline.length - 1] = { r: barMilestone, t: bt, p: bp };
+          } else {
+            timeline.push({ r: barMilestone, t: bt, p: bp });
+          }
+        }
+      }
+      // Cập nhật lại mốc thay thế tuần tự: VD Neo 38.2% (11:00) -> Neo 50% (17:00) -> Neo 61.8% (22:00)
+      for (let ti = 0; ti < timeline.length; ti++) {
+        const cur = timeline[ti];
+        const nextLbl = (ti + 1 < timeline.length)
+          ? `${(timeline[ti + 1].r * 100).toFixed(timeline[ti + 1].r === 0.5 ? 0 : 1)}%`
+          : anchorLbl;
+        const pe = _makeProjExt(cur.r, cur.t, cur.p, 'Neo cũ');
+        pe.replacedBy = `Neo ${nextLbl}`;
+        prevAnchors.push(pe);
       }
 
       if (invB) {
@@ -10749,6 +10775,15 @@
     // V14.3: Lưu lại các sóng đang diễn ra (bao gồm sóng Neo 0.382 / 0.5 / ... trước khi neo theo sóng mới)
     const _FX_MAX_ARCHIVE_PER_TF = 10;
     if (!Array.isArray(rec.waveArchive)) rec.waveArchive = [];
+    // V14.5: Chỉ giữ sóng A→B→C đã neo thật sự (loại bỏ toàn bộ sóng dự phóng kind === 'proj')
+    if (!rec._v250NoProj) {
+      const before = rec.waveArchive.length;
+      rec.waveArchive = rec.waveArchive.filter(it => it && it.kind !== 'proj');
+      if (rec.lastProjSnap) { delete rec.lastProjSnap; dirty = true; }
+      if (rec.waveArchive.length !== before) dirty = true;
+      rec._v250NoProj = true;
+      dirty = true;
+    }
     if (rec.waveArchive.length > _FX_MAX_ARCHIVE_PER_TF) {
       rec.waveArchive.length = _FX_MAX_ARCHIVE_PER_TF;
       dirty = true;
@@ -10780,12 +10815,13 @@
       }
     };
 
-    // 1) Lưu sóng A→B→C đang diễn ra trước khi chuyển sang sóng mới
+    // 1) Lưu sóng A→B→C đang diễn ra trước khi chuyển sang sóng mới (cùng chiều hoặc ngược chiều)
     if (rec.activeSnap && rec.activeSnap.rawKey && rec.activeSnap.rawKey !== wKey) {
+      const _nextDir = ext.side === 'long' ? '▲' : '▼';
       _upsertArchive({
         ...rec.activeSnap,
         status: isBroken ? 'broken_prev' : 'replaced',
-        replacedBy: ext.pattern || wKey,
+        replacedBy: `${_nextDir} ${ext.pattern || ''}`.trim(),
         replacedAt: Date.now()
       });
       dirty = true;
@@ -10821,50 +10857,19 @@
       }
     }
 
-    // 2) Lưu mọi sóng Neo cũ (VD: Neo 38.2%, Neo 50%) trước khi neo sang mức mới (VD: Neo 61.8%)
-    if (proj0618 && proj0618.newExt) {
-      const curNe = proj0618.newExt;
-      const curProjKey = `proj|${wKey}|${curNe.anchorLabel}`;
-      const makeProjArch = (ne, st, repBy = '') => ({
-        key: `proj|${wKey}|${ne.anchorLabel}`,
-        kind: 'proj',
-        tf: tfCfg.tf,
-        label: tfCfg.label,
-        maxBars: tfCfg.maxBars || 0,
-        side: proj0618.newSide,
-        pattern: `Neo ${ne.anchorLabel}`,
-        anchorLabel: `Neo ${ne.anchorLabel}`,
-        fibRatio: ne.fibRatio,
-        anchorC: ne.anchorC,
-        anchorT: ne.anchorT || ext.C?.t || 0,
-        C: { price: ne.anchorC, t: ne.anchorT || ext.C?.t || 0 },
-        sl: proj0618.bPrice,
-        ext0705: ne.ext0705, ext0786: ne.ext0786,
-        ext085: ne.ext085, ext1: ne.ext1, ext1272: ne.ext1272,
-        ext1414: ne.ext1414, ext1886: ne.ext1886, ext2618: ne.ext2618,
-        hitTimes: { ...(ne.hitTimes || {}) },
-        status: st,
-        replacedBy: repBy,
-        savedAt: Date.now()
-      });
-      if (rec.lastProjSnap && rec.lastProjSnap.key && rec.lastProjSnap.key !== curProjKey) {
+    // 2) V14.5: Không lưu sóng dự phóng (Neo %); chỉ lưu sóng A→B→C đã neo thật sự
+
+    // 3) Quét ngược các sóng A→B→C trước đó (tối đa 10 sóng / khung) để lịch sử đầy đủ ngay cả khi mới mở app
+    if (Array.isArray(ext.prevWaves) && ext.prevWaves.length) {
+      ext.prevWaves.forEach(pw => {
+        if (!pw || !pw.key) return;
         _upsertArchive({
-          ...rec.lastProjSnap,
-          status: 'replaced',
-          replacedBy: `Neo ${curNe.anchorLabel}`,
-          replacedAt: Date.now()
+          ...pw,
+          tf: tfCfg.tf,
+          label: tfCfg.label,
+          maxBars: tfCfg.maxBars || 0
         });
-      }
-      if (Array.isArray(proj0618.prevAnchors)) {
-        proj0618.prevAnchors.forEach(pa => {
-          _upsertArchive(makeProjArch(pa, 'replaced', `Neo ${curNe.anchorLabel}`));
-        });
-      }
-      const nextProjSnap = makeProjArch(curNe, 'active', '');
-      if (!rec.lastProjSnap || rec.lastProjSnap.key !== curProjKey || _mergeHitTimes(rec.lastProjSnap.hitTimes, curNe.hitTimes).changed) {
-        rec.lastProjSnap = nextProjSnap;
-        dirty = true;
-      }
+      });
     }
 
     if (dirty) { hist[slot] = rec; _fxSaveHist(hist); }
@@ -11068,15 +11073,13 @@
       if (!ext) {
         return `<tr><td><b>${r.label}</b></td><td>—</td><td>${_fxTblStatusHtml(r)}</td><td class="fx-t-cell">—</td><td class="fx-t-cell">—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td></tr>`;
       }
-      // Nếu là C phá A có newExt (VD: H1 đang Neo 61.8%) thì hiển thị luôn các mốc Neo + ngày giờ chạm
-      const useNe = (r.status === 'expired' && ext.proj0618?.newExt) ? ext.proj0618.newExt : null;
-      const sideUse = useNe ? ext.proj0618.newSide : ext.side;
-      const dTxt = sideUse === 'long' ? '<span style="color:#047857;font-weight:800">▲</span>' : '<span style="color:#b91c1c;font-weight:800">▼</span>';
-      const confTxt = useNe ? `Neo ${useNe.anchorLabel}<br>${_fxFmtT(useNe.anchorT || ext.confirmT)}` : (ext.confirmT ? _fxFmtT(ext.confirmT) : '—');
-      const lvSrc = useNe || ext;
+      // V14.5: Chỉ hiển thị sóng A→B→C đã neo thật sự (không dùng sóng dự phóng Neo %)
+      const dTxt = ext.side === 'long' ? '<span style="color:#047857;font-weight:800">▲</span>' : '<span style="color:#b91c1c;font-weight:800">▼</span>';
+      const confTxt = ext.confirmT ? _fxFmtT(ext.confirmT) : '—';
+      const lvSrc = ext;
       const ht = lvSrc.hitTimes || {};
-      const cPriceShow = useNe ? useNe.anchorC : ext.C.price;
-      const slPriceShow = useNe ? ext.proj0618.bPrice : ext.sl;
+      const cPriceShow = ext.C.price;
+      const slPriceShow = ext.sl;
       return `<tr>
         <td><b>${r.label}</b></td>
         <td>${dTxt}</td>
@@ -11099,7 +11102,7 @@
     host.innerHTML = `
       <div class="fx-live-hd">
         <div>
-          <div class="fx-live-title">📐 Fib Ext Trực Tiếp V14.3 (M15 · H1 · H4 · D1 · SW${_swBarsCard} riêng)</div>
+          <div class="fx-live-title">📐 Fib Ext Trực Tiếp V14.5 (Sóng thật · 0.705 · 0.786)</div>
           <div class="fx-live-sub">${symMeta().label} · Hồi ≥ <b>${(Math.max(0.1, Math.min(0.786, Number(state.cfg?.fibExtMinRetrace) || 0.236)) * 100).toFixed(1)}%</b> · Nến đóng · ${isFinite(liveDisp) ? `Giá: <b class="mono">${fmtP(liveDisp)}</b>` : 'Đang chờ giá'}</div>
         </div>
         <div class="fx-filter-pills">
@@ -11131,19 +11134,14 @@
           const gId = `${r.tf}${r.maxBars ? '_sw' + r.maxBars : ''}`;
           const seen = new Set();
           const items = [];
-          const curProj = r.waveRec?.lastProjSnap;
-          if (curProj && curProj.key && !seen.has(curProj.key)) {
-            seen.add(curProj.key);
-            items.push({ ...curProj, status: 'active' });
-          }
           const curAct = r.waveRec?.activeSnap;
-          if (curAct && curAct.key && !seen.has(curAct.key) && r.status !== 'expired') {
+          if (curAct && curAct.key && curAct.kind !== 'proj' && !seen.has(curAct.key) && r.status !== 'expired') {
             seen.add(curAct.key);
             items.push({ ...curAct, status: 'active' });
           }
           const arch = Array.isArray(r.waveRec?.waveArchive) ? r.waveRec.waveArchive : [];
           arch.forEach(item => {
-            if (!item || !item.key || seen.has(item.key)) return;
+            if (!item || !item.key || item.kind === 'proj' || seen.has(item.key)) return;
             seen.add(item.key);
             items.push(item);
           });
@@ -11207,7 +11205,7 @@
             <div class="fx-tbl-wrap" data-fx-scroll-id="arch-${g.id}">
               <table class="fx-tbl">
                 <thead>
-                  <tr><th>Sóng / Neo</th><th>Hướng</th><th>Trạng thái</th><th>Giờ neo</th><th>C / Neo</th><th>SL</th><th style="color:#0d9488">0.705</th><th style="color:#10b981">0.786</th><th>0.85</th><th>1</th><th>1.272</th><th style="color:#0284c7">1.414★</th><th>1.886</th><th>2.618</th></tr>
+                  <tr><th>Sóng A→B→C</th><th>Hướng</th><th>Trạng thái</th><th>Giờ C</th><th>C</th><th>SL</th><th style="color:#0d9488">0.705</th><th style="color:#10b981">0.786</th><th>0.85</th><th>1</th><th>1.272</th><th style="color:#0284c7">1.414★</th><th>1.886</th><th>2.618</th></tr>
                 </thead>
                 <tbody>${gRows}</tbody>
               </table>
@@ -11217,7 +11215,7 @@
 
         return `<div class="fx-arch-wrap">
           <div class="fx-arch-hd">
-            <span>🗂️ Sóng đã lưu theo khung (tối đa ${_MAX_TF}/khung)</span>
+            <span>🗂️ Sóng A→B→C đã neo thật sự (tối đa ${_MAX_TF}/khung)</span>
             <span class="fx-arch-sub">Chạm hàng để xem trên chart</span>
             <button type="button" class="fx-arch-clear" id="fxClearArchiveBtn">🗑 Xoá lưu cũ</button>
           </div>
@@ -15449,6 +15447,42 @@
       stoppedAt: lastCompletedMeta?.stoppedAt || 0,
       key: `${lastCompleted1414.side}|${lastCompleted1414.A.t}|${lastCompleted1414.B.t}|${lastCompleted1414.C.t}`
     } : null;
+
+    // V14.4: Quét ngược các sóng A→B→C trước đó (tối đa 10 sóng / khung) theo từng giờ neo riêng biệt
+    const prevWaves = [];
+    const seenPrevT = new Set();
+    let nextWaveRef = latest;
+    for (let i = latestPivIdx - 1; i >= 2 && prevWaves.length < 10; i--) {
+      const endScanIdx = Math.max(0, Number.isFinite(nextWaveRef?.confirmIdx) ? nextWaveRef.confirmIdx : closed.length);
+      const pw = buildWave(pivs[i - 2], pivs[i - 1], pivs[i], false, endScanIdx);
+      if (!pw) continue;
+      const ancT = Number(pw.C?.t || pw.confirmT || 0);
+      if (!ancT || seenPrevT.has(ancT)) continue;
+      seenPrevT.add(ancT);
+      prevWaves.push({
+        key: `abc|${pw.side}|${pw.A.t}|${pw.B.t}|${pw.C.t}`,
+        rawKey: `${pw.side}|${pw.A.t}|${pw.B.t}|${pw.C.t}`,
+        kind: 'abc',
+        side: pw.side,
+        pattern: pw.pattern,
+        anchorLabel: pw.pattern,
+        anchorC: pw.C.price,
+        anchorT: ancT,
+        A: { price: pw.A.price, t: pw.A.t || 0 },
+        B: { price: pw.B.price, t: pw.B.t || 0 },
+        C: { price: pw.C.price, t: pw.C.t || 0 },
+        sl: pw.sl,
+        ext0705: pw.ext0705, ext0786: pw.ext0786,
+        ext085: pw.ext085, ext1: pw.ext1, ext1272: pw.ext1272,
+        ext1414: pw.ext1414, ext1886: pw.ext1886, ext2618: pw.ext2618,
+        hitTimes: { ...(pw.hitTimes || {}) },
+        status: pw.completed1414 ? 'done1414' : 'replaced',
+        replacedBy: nextWaveRef ? `${nextWaveRef.side === 'long' ? '▲' : '▼'} ${nextWaveRef.pattern || ''}`.trim() : '',
+        savedAt: nextWaveRef?.confirmT || ancT
+      });
+      nextWaveRef = pw;
+    }
+    latest.prevWaves = prevWaves;
     return latest;
   }
 
