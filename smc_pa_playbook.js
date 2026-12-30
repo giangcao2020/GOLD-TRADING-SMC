@@ -19,12 +19,13 @@
   const JOURNAL_KEY = 't49_smc_pa_journal_v1';
   const CALC_KEY = 't49_smc_pa_calc_v1';
   const NOTES_KEY = 't49_smc_pa_notes_v1';
-  const PA_HISTORY_KEY = 't49_smc_pa_history_v2';
+  const PA_HISTORY_KEY = 't49_smc_pa_history_v3';
+  const PA_COOLDOWN_MS = 8 * 15 * 60 * 1000; // Chống spam liên tiếp 8 nến M15 (2 giờ)
   const _paReplayStamp = {};
 
   const ui = {
     tab: 'checklist', // 'checklist' | 'pa' | 'journal'
-    paFilter: 'all',  // 'all' | 'match' | 'hist' | 'buy' | 'sell' | 'trap' | 'break' | 'rev'
+    paFilter: 'hist',  // 'all' | 'match' | 'hist' | 'buy' | 'sell' | 'trap' | 'break' | 'rev'
     lastRenderSig: ''
   };
 
@@ -216,9 +217,10 @@
     let dir = item.side;
     if (dir === 'both') dir = (first15m && last.c < first15m.l) ? 'sell' : 'buy';
     const entry = last.c;
-    const buf = Math.max(atr * 0.25, px * 0.0003);
-    const minRisk = Math.max(atr * 0.8, px * 0.0008);
-    const maxRisk = Math.max(atr * 3.5, minRisk * 1.5);
+    // v258: Nới buffer SL tránh quét râu M15 + TP1 1.2R (dời SL về BE sau TP1)
+    const buf = Math.max(atr * 0.5, px * 0.0006);
+    const minRisk = Math.max(atr * 1.25, px * 0.0012);
+    const maxRisk = Math.max(atr * 4.0, minRisk * 1.6);
     let sl;
     if (dir === 'buy') {
       const rawSl = Math.min(last.l, prevL) - buf;
@@ -229,12 +231,12 @@
       const rawR = rawSl - entry;
       sl = (rawR >= minRisk && rawR <= maxRisk) ? rawSl : (entry + Math.min(Math.max(rawR, minRisk), maxRisk));
     }
-    const risk = Math.max(Math.abs(entry - sl), minRisk * 0.5);
-    const tp1 = dir === 'buy' ? (entry + risk * 1.5) : (entry - risk * 1.5);
+    const risk = Math.max(Math.abs(entry - sl), minRisk * 0.6);
+    const tp1 = dir === 'buy' ? (entry + risk * 1.2) : (entry - risk * 1.2);
     const rawTp2 = dir === 'buy'
-      ? Math.max(entry + risk * 2.5, (prevH > entry + risk * 1.8 && prevH <= entry + risk * 4.0) ? prevH : entry + risk * 2.5)
-      : Math.min(entry - risk * 2.5, (prevL < entry - risk * 1.8 && prevL >= entry - risk * 4.0) ? prevL : entry - risk * 2.5);
-    const tp2 = dir === 'buy' ? Math.min(rawTp2, entry + risk * 4.0) : Math.max(rawTp2, entry - risk * 4.0);
+      ? Math.max(entry + risk * 2.4, (prevH > entry + risk * 1.6 && prevH <= entry + risk * 3.8) ? prevH : entry + risk * 2.4)
+      : Math.min(entry - risk * 2.4, (prevL < entry - risk * 1.6 && prevL >= entry - risk * 3.8) ? prevL : entry - risk * 2.4);
+    const tp2 = dir === 'buy' ? Math.min(rawTp2, entry + risk * 3.8) : Math.max(rawTp2, entry - risk * 3.8);
     return {
       dir,
       entry: +entry.toFixed(2),
@@ -363,8 +365,8 @@
           break;
         case 8:
           if (first15m) {
-            if (last.c > first15m.h) { status = 'MATCH'; liveNote = `Phá LÊN High M15 đầu (${_fmtP(first15m.h, sym)})`; }
-            else if (last.c < first15m.l) { status = 'MATCH'; liveNote = `Phá XUỐNG Low M15 đầu (${_fmtP(first15m.l, sym)})`; }
+            if (last.c > first15m.h && last.c > last.o && (last.c - first15m.h) <= atr * 2.5) { status = 'MATCH'; liveNote = `Phá LÊN High M15 đầu (${_fmtP(first15m.h, sym)})`; }
+            else if (last.c < first15m.l && last.c < last.o && (first15m.l - last.c) <= atr * 2.5) { status = 'MATCH'; liveNote = `Phá XUỐNG Low M15 đầu (${_fmtP(first15m.l, sym)})`; }
             else { status = 'WATCH'; liveNote = `Biên 15M đầu [${_fmtP(first15m.l, sym)}–${_fmtP(first15m.h, sym)}]`; }
           }
           break;
@@ -422,6 +424,17 @@
           } else if (hiSlope < 0 && last.c > prevH) { status = 'WATCH'; liveNote = 'Vừa phá TL giảm (cần đồng thuận HTF).'; }
           break;
       }
+      // v258: Lọc nến đảo chiều ngược hướng để giảm SL giả
+      if (status === 'MATCH') {
+        const effDir = item.side === 'both' ? ((first15m && last.c < first15m.l) ? 'sell' : 'buy') : item.side;
+        if (effDir === 'buy' && (candle.isBearEngulf || candle.isShootingStar)) {
+          status = 'WATCH';
+          liveNote = 'Bỏ qua do nến M15 từ chối giảm (tránh SL).';
+        } else if (effDir === 'sell' && (candle.isBullEngulf || candle.isHammer)) {
+          status = 'WATCH';
+          liveNote = 'Bỏ qua do nến M15 từ chối tăng (tránh SL).';
+        }
+      }
       const plan = (status === 'MATCH') ? _buildPaPlan(item, last, prevH, prevL, first15m, atr, px) : null;
       return { ...item, status, liveNote, plan };
     });
@@ -442,12 +455,20 @@
     let list = loadPaHistory();
     let changed = false;
     const existingKeys = new Set(list.map(x => x.key));
+    const _lastSigByCd = {};
+    for (const ex of list) {
+      if (ex.sym !== sym) continue;
+      const ck = `${ex.sym}|${ex.code}|${ex.side}`;
+      if (!_lastSigByCd[ck] || (ex.t || 0) > _lastSigByCd[ck]) _lastSigByCd[ck] = ex.t || 0;
+    }
 
     const addSnap = (snap, origin) => {
       if (!snap || !snap.paResults) return;
       for (const item of snap.paResults) {
         if (item.status !== 'MATCH') continue;
-        const key = `${sym}|${item.code}|${item.side}|${snap.lastTime}`;
+        const pl = item.plan || null;
+        const effSide = pl ? pl.dir : item.side;
+        const key = `${sym}|${item.code}|${effSide}|${snap.lastTime}`;
         if (existingKeys.has(key)) {
           if (origin === 'LIVE') {
             const ex = list.find(x => x.key === key);
@@ -455,8 +476,13 @@
           }
           continue;
         }
+        // Cooldown: bỏ qua nếu cùng mẫu PA + cùng chiều đã XN trong vòng 8 nến M15 (2 giờ)
+        const cdKey = `${sym}|${item.code}|${effSide}`;
+        if (origin !== 'LIVE' && _lastSigByCd[cdKey] && Math.abs(snap.lastTime - _lastSigByCd[cdKey]) < PA_COOLDOWN_MS) {
+          continue;
+        }
+        _lastSigByCd[cdKey] = snap.lastTime;
         existingKeys.add(key);
-        const pl = item.plan || null;
         list.push({
           key,
           id: `PA_${item.code}_${snap.lastTime}`,
@@ -511,13 +537,14 @@
       const isBuy = h.side === 'buy';
       for (const b of m15) {
         if (b.t <= h.t) continue;
-        const hitSl = isBuy ? (b.l <= h.sl) : (b.h >= h.sl);
+        const activeSl = h.tp1Hit ? h.entry : h.sl; // Sau TP1 dời SL về hoà vốn (BE)
+        const hitSl = isBuy ? (b.l <= activeSl) : (b.h >= activeSl);
         const hitTp1 = Number.isFinite(h.tp1) && (isBuy ? (b.h >= h.tp1) : (b.l <= h.tp1));
         const hitTp2 = Number.isFinite(h.tp2) && (isBuy ? (b.h >= h.tp2) : (b.l <= h.tp2));
         if (hitSl) {
           h.outcome = h.tp1Hit ? 'WIN_TP1' : 'LOSS_SL';
           h.exitT = b.t;
-          h.pnlR = h.tp1Hit ? +(0.5 * (h.rr1 || 1.5) - 0.5).toFixed(2) : -1.0;
+          h.pnlR = h.tp1Hit ? +(0.5 * (h.rr1 || 1.2)).toFixed(2) : -1.0;
           changed = true;
           break;
         }
@@ -925,6 +952,70 @@
     `;
   }
 
+
+  function buildPaWinLossTableHtml(hist) {
+    const map = {};
+    for (const it of PA_CATALOG) {
+      map[it.code] = { code: it.code, name: it.name, wins: 0, losses: 0, open: 0, total: 0, netR: 0 };
+    }
+    for (const h of (hist || [])) {
+      if (!map[h.code]) map[h.code] = { code: h.code, name: h.name || h.code, wins: 0, losses: 0, open: 0, total: 0, netR: 0 };
+      const r = map[h.code];
+      r.total += 1;
+      if (h.outcome === 'WIN_TP2' || h.outcome === 'WIN_TP1') {
+        r.wins += 1;
+        r.netR += Number.isFinite(h.pnlR) ? h.pnlR : 0;
+      } else if (h.outcome === 'LOSS_SL') {
+        r.losses += 1;
+        r.netR += Number.isFinite(h.pnlR) ? h.pnlR : -1;
+      } else {
+        r.open += 1;
+      }
+    }
+    const rows = Object.values(map);
+    let tW = 0, tL = 0, tO = 0, tTot = 0, tR = 0;
+    const trs = rows.map(r => {
+      const closed = r.wins + r.losses;
+      const wr = closed > 0 ? (r.wins / closed) * 100 : null;
+      tW += r.wins; tL += r.losses; tO += r.open; tTot += r.total; tR += r.netR;
+      const wrCls = wr === null ? '' : (wr >= 50 ? 'wl-wr-hi' : (wr >= 40 ? 'wl-wr-mid' : 'wl-wr-lo'));
+      const rCls = r.netR > 0 ? 'wl-wr-hi' : (r.netR < 0 ? 'wl-wr-lo' : '');
+      return `<tr class="${r.total === 0 ? 'wl-row-zero' : ''}">
+        <td title="${_esc(r.code + ' ' + r.name)}"><b>${_esc(r.code)}</b> ${_esc(r.name)}</td>
+        <td class="mono">${r.total}</td>
+        <td class="mono">${r.wins}/${r.losses}${r.open ? `/${r.open}` : ''}</td>
+        <td class="mono ${wrCls}">${wr === null ? '—' : wr.toFixed(0) + '%'}</td>
+        <td class="mono ${rCls}">${closed ? (r.netR >= 0 ? '+' : '') + r.netR.toFixed(1) + 'R' : '—'}</td>
+      </tr>`;
+    }).join('');
+    const tClosed = tW + tL;
+    const tWr = tClosed > 0 ? (tW / tClosed) * 100 : null;
+    const tWrCls = tWr === null ? '' : (tWr >= 50 ? 'wl-wr-hi' : (tWr >= 40 ? 'wl-wr-mid' : 'wl-wr-lo'));
+    const tRCls = tR > 0 ? 'wl-wr-hi' : (tR < 0 ? 'wl-wr-lo' : '');
+    return `<div class="wl-sum-wrap">
+      <div class="wl-sum-hd">
+        <span>📊 Tổng kết 19 PA (Win / Loss từng dạng)</span>
+        <span class="wl-sum-sub mono">${tTot} lượt · ${tW}W/${tL}L</span>
+      </div>
+      <div class="wl-sum-scroll">
+        <table class="wl-sum-tbl">
+          <thead><tr><th>Dạng PA</th><th>Tổng</th><th>W/L/O</th><th>WR</th><th>Net R</th></tr></thead>
+          <tbody>
+            ${trs}
+            <tr class="wl-row-tot">
+              <td>Tổng cộng (19 PA)</td>
+              <td class="mono">${tTot}</td>
+              <td class="mono">${tW}/${tL}${tO ? `/${tO}` : ''}</td>
+              <td class="mono ${tWrCls}">${tWr === null ? '—' : tWr.toFixed(1) + '%'}</td>
+              <td class="mono ${tRCls}">${tClosed ? (tR >= 0 ? '+' : '') + tR.toFixed(1) + 'R' : '—'}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="wl-note-bar">Đã tối ưu SL PA (v258): chống spam 8 nến M15 (2h), nới SL buffer 0.5×ATR (min 1.25×ATR), lọc nến đảo chiều ngược hướng, TP1 1.2R &amp; tự dời SL về BE sau TP1.</div>
+    </div>`;
+  }
+
   function renderPaTab(c) {
     const flt = ui.paFilter;
     const hist = c.paHistory || getPaSymbolHistory(c.sym);
@@ -1023,6 +1114,7 @@
         ${filters.map(([k, l]) => `<button type="button" class="spb-flt ${flt === k ? 'active' : ''}" data-spbflt="${k}">${l}</button>`).join('')}
       </div>
       ${bodyListHtml}
+      ${buildPaWinLossTableHtml(hist)}
     `;
   }
 
@@ -1238,6 +1330,17 @@
       _toast('Đã xóa lịch sử xác nhận PA của mã hiện tại.');
       renderPlaybook(true);
     });
+
+    window.__t49SmcPaPushCalc = (e, sl, tp, code) => {
+      const calc = getCalcState();
+      calc.entry = String(e); calc.sl = String(sl); calc.tp = String(tp);
+      saveCalcState(calc);
+      ui.tab = 'journal';
+      renderPlaybook(true);
+      const card = document.getElementById('smcPaPlaybookCard');
+      if (card) card.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      _toast(`Đã đẩy Entry/SL/TP của ${code} sang máy tính Vốn.`);
+    };
 
     _$$('[data-spbpush]', host).forEach(btn => {
       btn.addEventListener('click', () => {
