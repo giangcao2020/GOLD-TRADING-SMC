@@ -503,17 +503,17 @@ async function fetchExnessCandleHistory({ instrument, timeframe, days = 30, limi
   const cacheKey = `${inst}|${exTf}|${safeDays}|${targetLim}`;
   const now = Date.now();
   const hit = candleCache.get(cacheKey);
-  if (hit && (now - hit.ts) < 45000) return hit.payload;
+  if (hit && (now - hit.ts) < 120000) return hit.payload;
 
   const apHost = await getCachedAccessPoint(currentCreds);
   const maxPerReq = await getExnessCandleLimit(apHost, currentCreds);
-  const chunkCount = Math.max(100, Math.min(maxPerReq, 500));
+  const chunkCount = Math.max(200, Math.min(maxPerReq, 1000));
   const fromStartMs = now - safeDays * 86400 * 1000;
   const path = `/v1/market-data/accounts/${encodeURIComponent(accountId)}/candles`;
 
   const byT = new Map();
   let cursorToMs = now;
-  const maxPages = Math.min(12, Math.ceil((safeDays * 86400 * 1000) / (chunkCount * stepMs)) + 2);
+  const maxPages = Math.min(6, Math.ceil((safeDays * 86400 * 1000) / (chunkCount * stepMs)) + 1);
 
   for (let pg = 0; pg < maxPages && cursorToMs > fromStartMs && byT.size < targetLim; pg++) {
     const chunkFromMs = Math.max(fromStartMs, cursorToMs - chunkCount * stepMs);
