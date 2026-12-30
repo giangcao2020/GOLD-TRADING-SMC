@@ -6442,6 +6442,7 @@
                 { k: '1.886',   p: _ne.ext1886, ht: _gHt.m1886, col: '#7c3aed', lw: 1.1 },
                 { k: '2.618',   p: _ne.ext2618, ht: _gHt.m2618, col: '#64748b', lw: 1.0 }
               ].filter(lv => Number.isFinite(Number(lv.p)));
+              const _gLbls = [];
               _lvls.forEach(lv => {
                 const _y = yOf(lv.p);
                 ctx.strokeStyle = lv.col;
@@ -6449,20 +6450,34 @@
                 ctx.setLineDash(lv.k.includes('1.414') ? [] : [4, 3]);
                 ctx.beginPath(); ctx.moveTo(_xS2, _y); ctx.lineTo(xEndExt, _y); ctx.stroke();
                 ctx.setLineDash([]);
-                const _lbl = `${tfLabel} EXT ${lv.k} (${_gp.newSide === 'short' ? '▼' : '▲'}): ${fmtP(lv.p)}${_fmtHitShort(lv.ht)}`;
-                ctx.font = lv.k.includes('1.414') ? 'bold 9.3px monospace' : '8.6px monospace';
-                const _lw = ctx.measureText(_lbl).width;
+                _gLbls.push({
+                  y: _y,
+                  col: lv.col,
+                  is1414: lv.k.includes('1.414'),
+                  text: `${tfLabel} EXT ${lv.k} (${_gp.newSide === 'short' ? '▼' : '▲'}): ${fmtP(lv.p)}${_fmtHitShort(lv.ht)}`
+                });
+              });
+              _gLbls.sort((a, bb) => a.y - bb.y);
+              let _lastGY = -999;
+              _gLbls.forEach(lb => {
+                ctx.font = lb.is1414 ? 'bold 9.1px monospace' : '8.3px monospace';
+                const _lw = ctx.measureText(lb.text).width;
                 const _lx = Math.max(PAD.left + 8, xEndExt - _lw - 10);
-                const _ly = Math.max(PAD.top + 12, Math.min(PAD.top + layout.plotH - 6, _y - 4));
-                if (lv.k.includes('1.414')) {
+                let _ly = Math.max(PAD.top + 12, Math.min(PAD.top + layout.plotH - 6, lb.y - 4));
+                if (_ly - _lastGY < 12.5) _ly = _lastGY + 12.5;
+                if (_ly > PAD.top + layout.plotH + 2) return;
+                _lastGY = _ly;
+                if (lb.is1414) {
                   ctx.fillStyle = '#0284c7';
                   ctx.fillRect(_lx - 4, _ly - 9, _lw + 8, 12);
                   ctx.fillStyle = '#fff';
                 } else {
-                  ctx.fillStyle = lv.col;
+                  ctx.fillStyle = 'rgba(255,255,255,0.88)';
+                  ctx.fillRect(_lx - 3, _ly - 8.5, _lw + 6, 11);
+                  ctx.fillStyle = lb.col;
                 }
                 ctx.textAlign = 'left';
-                ctx.fillText(_lbl, _lx, _ly);
+                ctx.fillText(lb.text, _lx, _ly);
               });
             }
           }
@@ -7423,6 +7438,7 @@
       try { renderSmc18Card(); } catch (e) { console.error('renderSmc18Card error:', e); }
       if (_sb && _st > 0) _sb.scrollTop = _st; }
     try { renderSignalsPanel(); } catch (e) { console.error('renderSignalsPanel error:', e); }
+    if (typeof _syncStopInspectBtns === 'function') _syncStopInspectBtns();
     try { renderFibExtLiveCard(); } catch (e) { console.error('renderFibExtLiveCard error:', e); }
     try { runAutoBots(); } catch (e) { console.error('runAutoBots error:', e); }
     try { renderPaperAllSummary(); } catch (e) { console.error('renderPaperAllSummary error:', e); }
@@ -10775,13 +10791,23 @@
     // V14.3: Lưu lại các sóng đang diễn ra (bao gồm sóng Neo 0.382 / 0.5 / ... trước khi neo theo sóng mới)
     const _FX_MAX_ARCHIVE_PER_TF = 10;
     if (!Array.isArray(rec.waveArchive)) rec.waveArchive = [];
-    // V14.5: Chỉ giữ sóng A→B→C đã neo thật sự (loại bỏ toàn bộ sóng dự phóng kind === 'proj')
-    if (!rec._v250NoProj) {
-      const before = rec.waveArchive.length;
-      rec.waveArchive = rec.waveArchive.filter(it => it && it.kind !== 'proj');
-      if (rec.lastProjSnap) { delete rec.lastProjSnap; dirty = true; }
-      if (rec.waveArchive.length !== before) dirty = true;
-      rec._v250NoProj = true;
+    // V14.4: Tự lọc trùng giờ neo cũ từ bản trước (giữ lại mốc fibRatio cao nhất cho cùng 1 giờ)
+    if (!rec._v249Clean && rec.waveArchive.length) {
+      const byProjT = new Map();
+      const kept = [];
+      for (const it of rec.waveArchive) {
+        if (!it) continue;
+        if (it.kind === 'proj' && it.anchorT) {
+          const prev = byProjT.get(it.anchorT);
+          if (!prev || Number(it.fibRatio || 0) > Number(prev.fibRatio || 0)) {
+            byProjT.set(it.anchorT, it);
+          }
+        } else {
+          kept.push(it);
+        }
+      }
+      rec.waveArchive = [...byProjT.values(), ...kept];
+      rec._v249Clean = true;
       dirty = true;
     }
     if (rec.waveArchive.length > _FX_MAX_ARCHIVE_PER_TF) {
@@ -10815,13 +10841,12 @@
       }
     };
 
-    // 1) Lưu sóng A→B→C đang diễn ra trước khi chuyển sang sóng mới (cùng chiều hoặc ngược chiều)
+    // 1) Lưu sóng A→B→C đang diễn ra trước khi chuyển sang sóng mới
     if (rec.activeSnap && rec.activeSnap.rawKey && rec.activeSnap.rawKey !== wKey) {
-      const _nextDir = ext.side === 'long' ? '▲' : '▼';
       _upsertArchive({
         ...rec.activeSnap,
         status: isBroken ? 'broken_prev' : 'replaced',
-        replacedBy: `${_nextDir} ${ext.pattern || ''}`.trim(),
+        replacedBy: ext.pattern || wKey,
         replacedAt: Date.now()
       });
       dirty = true;
@@ -10857,7 +10882,61 @@
       }
     }
 
-    // 2) V14.5: Không lưu sóng dự phóng (Neo %); chỉ lưu sóng A→B→C đã neo thật sự
+    // 2) Lưu mọi sóng Neo cũ (VD: Neo 38.2%, Neo 50%) trước khi neo sang mức mới (VD: Neo 61.8%)
+    if (proj0618 && proj0618.newExt) {
+      const curNe = proj0618.newExt;
+      const curProjKey = `proj|${wKey}|${curNe.anchorLabel}`;
+      const makeProjArch = (ne, st, repBy = '') => ({
+        key: `proj|${wKey}|${ne.anchorLabel}`,
+        kind: 'proj',
+        tf: tfCfg.tf,
+        label: tfCfg.label,
+        maxBars: tfCfg.maxBars || 0,
+        side: proj0618.newSide,
+        pattern: `Neo ${ne.anchorLabel}`,
+        anchorLabel: `Neo ${ne.anchorLabel}`,
+        fibRatio: ne.fibRatio,
+        anchorC: ne.anchorC,
+        anchorT: ne.anchorT || ext.C?.t || 0,
+        C: { price: ne.anchorC, t: ne.anchorT || ext.C?.t || 0 },
+        sl: proj0618.bPrice,
+        ext0705: ne.ext0705, ext0786: ne.ext0786,
+        ext085: ne.ext085, ext1: ne.ext1, ext1272: ne.ext1272,
+        ext1414: ne.ext1414, ext1886: ne.ext1886, ext2618: ne.ext2618,
+        hitTimes: { ...(ne.hitTimes || {}) },
+        status: st,
+        replacedBy: repBy,
+        savedAt: Date.now()
+      });
+      if (rec.lastProjSnap && rec.lastProjSnap.key && rec.lastProjSnap.key !== curProjKey) {
+        _upsertArchive({
+          ...rec.lastProjSnap,
+          status: 'replaced',
+          replacedBy: `Neo ${curNe.anchorLabel}`,
+          replacedAt: Date.now()
+        });
+      }
+      if (Array.isArray(proj0618.prevAnchors)) {
+        // Loại bỏ các sóng Neo cũ từ cùng wKey không còn khớp timeline theo giờ neo duy nhất
+        const validPrevKeys = new Set(proj0618.prevAnchors.map(pa => `proj|${wKey}|${pa.anchorLabel}`));
+        validPrevKeys.add(curProjKey);
+        const beforeLen = rec.waveArchive.length;
+        rec.waveArchive = rec.waveArchive.filter(it => {
+          if (!it || it.kind !== 'proj') return true;
+          if (!String(it.key || '').startsWith(`proj|${wKey}|`)) return true;
+          return validPrevKeys.has(it.key);
+        });
+        if (rec.waveArchive.length !== beforeLen) dirty = true;
+        proj0618.prevAnchors.forEach(pa => {
+          _upsertArchive(makeProjArch(pa, 'replaced', pa.replacedBy || `Neo ${curNe.anchorLabel}`));
+        });
+      }
+      const nextProjSnap = makeProjArch(curNe, 'active', '');
+      if (!rec.lastProjSnap || rec.lastProjSnap.key !== curProjKey || _mergeHitTimes(rec.lastProjSnap.hitTimes, curNe.hitTimes).changed) {
+        rec.lastProjSnap = nextProjSnap;
+        dirty = true;
+      }
+    }
 
     // 3) Quét ngược các sóng A→B→C trước đó (tối đa 10 sóng / khung) để lịch sử đầy đủ ngay cả khi mới mở app
     if (Array.isArray(ext.prevWaves) && ext.prevWaves.length) {
@@ -11073,13 +11152,15 @@
       if (!ext) {
         return `<tr><td><b>${r.label}</b></td><td>—</td><td>${_fxTblStatusHtml(r)}</td><td class="fx-t-cell">—</td><td class="fx-t-cell">—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td></tr>`;
       }
-      // V14.5: Chỉ hiển thị sóng A→B→C đã neo thật sự (không dùng sóng dự phóng Neo %)
-      const dTxt = ext.side === 'long' ? '<span style="color:#047857;font-weight:800">▲</span>' : '<span style="color:#b91c1c;font-weight:800">▼</span>';
-      const confTxt = ext.confirmT ? _fxFmtT(ext.confirmT) : '—';
-      const lvSrc = ext;
+      // Nếu là C phá A có newExt (VD: H1 đang Neo 61.8%) thì hiển thị luôn các mốc Neo + ngày giờ chạm
+      const useNe = (r.status === 'expired' && ext.proj0618?.newExt) ? ext.proj0618.newExt : null;
+      const sideUse = useNe ? ext.proj0618.newSide : ext.side;
+      const dTxt = sideUse === 'long' ? '<span style="color:#047857;font-weight:800">▲</span>' : '<span style="color:#b91c1c;font-weight:800">▼</span>';
+      const confTxt = useNe ? `Neo ${useNe.anchorLabel}<br>${_fxFmtT(useNe.anchorT || ext.confirmT)}` : (ext.confirmT ? _fxFmtT(ext.confirmT) : '—');
+      const lvSrc = useNe || ext;
       const ht = lvSrc.hitTimes || {};
-      const cPriceShow = ext.C.price;
-      const slPriceShow = ext.sl;
+      const cPriceShow = useNe ? useNe.anchorC : ext.C.price;
+      const slPriceShow = useNe ? ext.proj0618.bPrice : ext.sl;
       return `<tr>
         <td><b>${r.label}</b></td>
         <td>${dTxt}</td>
@@ -11102,7 +11183,7 @@
     host.innerHTML = `
       <div class="fx-live-hd">
         <div>
-          <div class="fx-live-title">📐 Fib Ext Trực Tiếp V14.5 (Sóng thật · 0.705 · 0.786)</div>
+          <div class="fx-live-title">📐 Fib Ext Trực Tiếp V14.6 (Lưu mọi sóng · 0.705–0.786)</div>
           <div class="fx-live-sub">${symMeta().label} · Hồi ≥ <b>${(Math.max(0.1, Math.min(0.786, Number(state.cfg?.fibExtMinRetrace) || 0.236)) * 100).toFixed(1)}%</b> · Nến đóng · ${isFinite(liveDisp) ? `Giá: <b class="mono">${fmtP(liveDisp)}</b>` : 'Đang chờ giá'}</div>
         </div>
         <div class="fx-filter-pills">
@@ -11134,14 +11215,19 @@
           const gId = `${r.tf}${r.maxBars ? '_sw' + r.maxBars : ''}`;
           const seen = new Set();
           const items = [];
+          const curProj = r.waveRec?.lastProjSnap;
+          if (curProj && curProj.key && !seen.has(curProj.key)) {
+            seen.add(curProj.key);
+            items.push({ ...curProj, status: 'active' });
+          }
           const curAct = r.waveRec?.activeSnap;
-          if (curAct && curAct.key && curAct.kind !== 'proj' && !seen.has(curAct.key) && r.status !== 'expired') {
+          if (curAct && curAct.key && !seen.has(curAct.key) && r.status !== 'expired') {
             seen.add(curAct.key);
             items.push({ ...curAct, status: 'active' });
           }
           const arch = Array.isArray(r.waveRec?.waveArchive) ? r.waveRec.waveArchive : [];
           arch.forEach(item => {
-            if (!item || !item.key || item.kind === 'proj' || seen.has(item.key)) return;
+            if (!item || !item.key || seen.has(item.key)) return;
             seen.add(item.key);
             items.push(item);
           });
@@ -11174,12 +11260,19 @@
           const gRows = g.items.map(sw => {
             const isInsp = !!(state.fxInspectWave && state.fxInspectWave.sym === state.sym && state.fxInspectWave.savedKey === sw.key);
             const dTxt = sw.side === 'long' ? '<span style="color:#047857;font-weight:800">▲</span>' : '<span style="color:#b91c1c;font-weight:800">▼</span>';
-            const stHtml = sw.status === 'active'
-              ? '<span class="fx-st-mini valid">ĐANG CHẠY</span>'
-              : (sw.status === 'done1414'
-                ? '<span class="fx-st-mini done">ĐẠT 1.414</span>'
-                : `<span class="fx-st-mini saved">${sw.replacedBy ? `→ ${sw.replacedBy}` : 'ĐÃ LƯU'}</span>`);
             const ht = sw.hitTimes || {};
+            let _hitBadge = '';
+            if (ht.m1414 || sw.status === 'done1414') _hitBadge = '<span class="fx-st-mini done">ĐẠT 1.414</span>';
+            else if (ht.m1272) _hitBadge = '<span class="fx-st-mini ote">CHẠM 1.272</span>';
+            else if (ht.m1) _hitBadge = '<span class="fx-st-mini ote">CHẠM 1.0</span>';
+            else if (ht.m085) _hitBadge = '<span class="fx-st-mini ote">CHẠM 0.85</span>';
+            else if (ht.m0705 && ht.m0786) _hitBadge = '<span class="fx-st-mini ote">CHẠM 0.705–0.786</span>';
+            else if (ht.m0786) _hitBadge = '<span class="fx-st-mini ote">CHẠM 0.786</span>';
+            else if (ht.m0705) _hitBadge = '<span class="fx-st-mini ote">CHẠM 0.705</span>';
+            else if (sw.status === 'active') _hitBadge = '<span class="fx-st-mini valid">ĐANG CHẠY</span>';
+            else _hitBadge = '<span class="fx-st-mini saved">ĐÃ LƯU</span>';
+            const _repHtml = sw.replacedBy ? `<div style="font-size:7.6px;color:#6d28d9;font-weight:700;margin-top:1px">→ ${sw.replacedBy}</div>` : '';
+            const stHtml = `${_hitBadge}${_repHtml}`;
             return `<tr class="fx-arch-row ${isInsp ? 'is-inspecting' : ''}" data-fx-arch="${sw.key}" title="Chạm để vẽ sóng lưu ${g.label} · ${sw.anchorLabel || sw.pattern} lên biểu đồ">
               <td><b>${sw.anchorLabel || sw.pattern || g.label}</b></td>
               <td>${dTxt}</td>
@@ -11205,7 +11298,7 @@
             <div class="fx-tbl-wrap" data-fx-scroll-id="arch-${g.id}">
               <table class="fx-tbl">
                 <thead>
-                  <tr><th>Sóng A→B→C</th><th>Hướng</th><th>Trạng thái</th><th>Giờ C</th><th>C</th><th>SL</th><th style="color:#0d9488">0.705</th><th style="color:#10b981">0.786</th><th>0.85</th><th>1</th><th>1.272</th><th style="color:#0284c7">1.414★</th><th>1.886</th><th>2.618</th></tr>
+                  <tr><th>Sóng / Neo</th><th>Hướng</th><th>Trạng thái</th><th>Giờ neo</th><th>C / Neo</th><th>SL</th><th style="color:#0d9488">0.705</th><th style="color:#10b981">0.786</th><th>0.85</th><th>1</th><th>1.272</th><th style="color:#0284c7">1.414★</th><th>1.886</th><th>2.618</th></tr>
                 </thead>
                 <tbody>${gRows}</tbody>
               </table>
@@ -11215,7 +11308,7 @@
 
         return `<div class="fx-arch-wrap">
           <div class="fx-arch-hd">
-            <span>🗂️ Sóng A→B→C đã neo thật sự (tối đa ${_MAX_TF}/khung)</span>
+            <span>🗂️ Sóng đã lưu & vùng chạm 0.705–0.786 (tối đa ${_MAX_TF}/khung)</span>
             <span class="fx-arch-sub">Chạm hàng để xem trên chart</span>
             <button type="button" class="fx-arch-clear" id="fxClearArchiveBtn">🗑 Xoá lưu cũ</button>
           </div>
@@ -11337,6 +11430,7 @@
         const matchedRow = rows.find(rr => rr.tf === tfTarget && (Number(rr.maxBars) || 0) === maxB);
         const snapExt = (matchedRow?.status === 'expired' && matchedRow?.ext) ? matchedRow.ext : (matchedRow?.waveRec?.lastBroken?.extSnapshot || null);
         state.fxInspectWave = { sym: state.sym, tf: tfTarget, maxBars: maxB, label: lbl || tfTarget.toUpperCase(), ext: snapExt };
+        if (typeof _syncStopInspectBtns === 'function') _syncStopInspectBtns();
         if (tfTarget && state.tf !== tfTarget && typeof switchTf === 'function') {
           switchTf(tfTarget);
         } else {
@@ -11370,6 +11464,7 @@
           savedKey: key,
           savedWave: sw
         };
+        if (typeof _syncStopInspectBtns === 'function') _syncStopInspectBtns();
         if (sw.tf && state.tf !== sw.tf && typeof switchTf === 'function') {
           switchTf(sw.tf);
         } else {
@@ -15477,7 +15572,7 @@
         ext1414: pw.ext1414, ext1886: pw.ext1886, ext2618: pw.ext2618,
         hitTimes: { ...(pw.hitTimes || {}) },
         status: pw.completed1414 ? 'done1414' : 'replaced',
-        replacedBy: nextWaveRef ? `${nextWaveRef.side === 'long' ? '▲' : '▼'} ${nextWaveRef.pattern || ''}`.trim() : '',
+        replacedBy: nextWaveRef?.pattern || '',
         savedAt: nextWaveRef?.confirmT || ancT
       });
       nextWaveRef = pw;
@@ -20830,7 +20925,39 @@
     }
   }
 
+  function _syncStopInspectBtns() {
+    const cur = state.fxInspectWave || null;
+    const active = !!cur;
+    const lbl = cur ? (cur.savedWave?.anchorLabel || cur.label || cur.tf?.toUpperCase() || '') : '';
+    const qb = $('#btnQuickStopInspect');
+    if (qb) {
+      qb.style.display = active ? 'inline-flex' : 'none';
+      qb.textContent = active ? `✕ Tắt soi${lbl ? ' ' + lbl : ''}` : '✕ Tắt soi';
+    }
+    const mb = $('#btnIndStopInspect');
+    if (mb) {
+      mb.disabled = !active;
+      mb.style.opacity = active ? '1' : '0.45';
+      mb.style.background = active ? '#7c3aed' : '';
+      mb.style.color = active ? '#fff' : '#6d28d9';
+      mb.textContent = active ? `✕ Tắt soi sóng (${lbl || 'Cũ'})` : '✕ Tắt soi sóng (đang tắt)';
+    }
+  }
+  function _stopInspectWave() {
+    if (!state.fxInspectWave) {
+      _syncStopInspectBtns();
+      if (typeof toast === 'function') toast('Hiện không có sóng cũ nào đang soi');
+      return;
+    }
+    const oldLbl = state.fxInspectWave.savedWave?.anchorLabel || state.fxInspectWave.label || '';
+    state.fxInspectWave = null;
+    _syncStopInspectBtns();
+    renderChart();
+    if (typeof renderFibExtLiveCard === 'function') renderFibExtLiveCard(true);
+    if (typeof toast === 'function') toast(`Đã tắt soi sóng cũ${oldLbl ? ' ' + oldLbl : ''}`);
+  }
   function renderIndModal() {
+    _syncStopInspectBtns();
     if ($('#cfgSwingLen')) $('#cfgSwingLen').value = state.cfg?.swingLen || 5;
     if ($('#cfgFibLen')) $('#cfgFibLen').value = state.cfg?.fibLen || 5;
     if ($('#cfgIobLen')) $('#cfgIobLen').value = state.cfg?.iobLen || 3;
@@ -21258,6 +21385,8 @@
     });
   }
   if ($('#btnQuickInd')) $('#btnQuickInd').addEventListener('click', () => { renderIndModal(); openModal('modalInd'); });
+  if ($('#btnQuickStopInspect')) $('#btnQuickStopInspect').addEventListener('click', () => _stopInspectWave());
+  if ($('#btnIndStopInspect')) $('#btnIndStopInspect').addEventListener('click', () => { _stopInspectWave(); closeModal('modalInd'); });
   ['cfgSwingLen', 'cfgFibLen', 'cfgIobLen', 'cfgSwingFibBars', 'cfgFibExtMinRetrace', 'cfgPivotM15', 'cfgPivotH1', 'cfgPivotH4', 'cfgPivotD1'].forEach(id => {
     const el = $('#' + id);
     if (!el) return;
