@@ -19,7 +19,7 @@
   const JOURNAL_KEY = 't49_smc_pa_journal_v1';
   const CALC_KEY = 't49_smc_pa_calc_v1';
   const NOTES_KEY = 't49_smc_pa_notes_v1';
-  const PA_HISTORY_KEY = 't49_smc_pa_history_v1';
+  const PA_HISTORY_KEY = 't49_smc_pa_history_v2';
   const _paReplayStamp = {};
 
   const ui = {
@@ -212,6 +212,40 @@
     return map;
   }
 
+  function _buildPaPlan(item, last, prevH, prevL, first15m, atr, px) {
+    let dir = item.side;
+    if (dir === 'both') dir = (first15m && last.c < first15m.l) ? 'sell' : 'buy';
+    const entry = last.c;
+    const buf = Math.max(atr * 0.25, px * 0.0003);
+    const minRisk = Math.max(atr * 0.8, px * 0.0008);
+    const maxRisk = Math.max(atr * 3.5, minRisk * 1.5);
+    let sl;
+    if (dir === 'buy') {
+      const rawSl = Math.min(last.l, prevL) - buf;
+      const rawR = entry - rawSl;
+      sl = (rawR >= minRisk && rawR <= maxRisk) ? rawSl : (entry - Math.min(Math.max(rawR, minRisk), maxRisk));
+    } else {
+      const rawSl = Math.max(last.h, prevH) + buf;
+      const rawR = rawSl - entry;
+      sl = (rawR >= minRisk && rawR <= maxRisk) ? rawSl : (entry + Math.min(Math.max(rawR, minRisk), maxRisk));
+    }
+    const risk = Math.max(Math.abs(entry - sl), minRisk * 0.5);
+    const tp1 = dir === 'buy' ? (entry + risk * 1.5) : (entry - risk * 1.5);
+    const rawTp2 = dir === 'buy'
+      ? Math.max(entry + risk * 2.5, (prevH > entry + risk * 1.8 && prevH <= entry + risk * 4.0) ? prevH : entry + risk * 2.5)
+      : Math.min(entry - risk * 2.5, (prevL < entry - risk * 1.8 && prevL >= entry - risk * 4.0) ? prevL : entry - risk * 2.5);
+    const tp2 = dir === 'buy' ? Math.min(rawTp2, entry + risk * 4.0) : Math.max(rawTp2, entry - risk * 4.0);
+    return {
+      dir,
+      entry: +entry.toFixed(2),
+      sl: +sl.toFixed(2),
+      tp1: +tp1.toFixed(2),
+      tp2: +tp2.toFixed(2),
+      rr1: +(Math.abs(tp1 - entry) / risk).toFixed(1),
+      rr2: +(Math.abs(tp2 - entry) / risk).toFixed(1)
+    };
+  }
+
   function _evalPaSnapshot(sym, m15, h1, livePrice, smc18) {
     if (!m15 || m15.length < 30) return null;
     const lastIdx = m15.length - 1;
@@ -388,7 +422,8 @@
           } else if (hiSlope < 0 && last.c > prevH) { status = 'WATCH'; liveNote = 'Vừa phá TL giảm (cần đồng thuận HTF).'; }
           break;
       }
-      return { ...item, status, liveNote };
+      const plan = (status === 'MATCH') ? _buildPaPlan(item, last, prevH, prevL, first15m, atr, px) : null;
+      return { ...item, status, liveNote, plan };
     });
 
     return {
@@ -421,6 +456,7 @@
           continue;
         }
         existingKeys.add(key);
+        const pl = item.plan || null;
         list.push({
           key,
           id: `PA_${item.code}_${snap.lastTime}`,
@@ -428,11 +464,21 @@
           code: item.code,
           num: item.num,
           name: item.name,
-          side: item.side,
+          side: pl ? pl.dir : item.side,
           cat: item.cat,
           smc: item.smc,
           t: snap.lastTime,
           price: snap.last.c,
+          entry: pl ? pl.entry : snap.last.c,
+          sl: pl ? pl.sl : null,
+          tp1: pl ? pl.tp1 : null,
+          tp2: pl ? pl.tp2 : null,
+          rr1: pl ? pl.rr1 : 1.5,
+          rr2: pl ? pl.rr2 : 2.5,
+          outcome: 'OPEN',
+          tp1Hit: false,
+          exitT: 0,
+          pnlR: null,
           zone: snap.zoneLabel,
           rsi: Number.isFinite(snap.lastRsi) ? +snap.lastRsi.toFixed(1) : null,
           candle: snap.candle && snap.candle.primary ? snap.candle.primary.label : '',
@@ -457,6 +503,37 @@
     } else {
       const snap = _evalPaSnapshot(sym, m15, h1, livePrice, smc18);
       addSnap(snap, 'LIVE');
+    }
+
+    // Evaluate OPEN PA setups against subsequent closed M15 bars (SL-first)
+    for (const h of list) {
+      if (h.sym !== sym || !Number.isFinite(h.sl) || h.outcome !== 'OPEN') continue;
+      const isBuy = h.side === 'buy';
+      for (const b of m15) {
+        if (b.t <= h.t) continue;
+        const hitSl = isBuy ? (b.l <= h.sl) : (b.h >= h.sl);
+        const hitTp1 = Number.isFinite(h.tp1) && (isBuy ? (b.h >= h.tp1) : (b.l <= h.tp1));
+        const hitTp2 = Number.isFinite(h.tp2) && (isBuy ? (b.h >= h.tp2) : (b.l <= h.tp2));
+        if (hitSl) {
+          h.outcome = h.tp1Hit ? 'WIN_TP1' : 'LOSS_SL';
+          h.exitT = b.t;
+          h.pnlR = h.tp1Hit ? +(0.5 * (h.rr1 || 1.5) - 0.5).toFixed(2) : -1.0;
+          changed = true;
+          break;
+        }
+        if (hitTp2) {
+          h.tp1Hit = true;
+          h.outcome = 'WIN_TP2';
+          h.exitT = b.t;
+          h.pnlR = +(0.5 * (h.rr1 || 1.5) + 0.5 * (h.rr2 || 2.5)).toFixed(2);
+          changed = true;
+          break;
+        }
+        if (hitTp1 && !h.tp1Hit) {
+          h.tp1Hit = true;
+          changed = true;
+        }
+      }
     }
 
     if (changed) savePaHistory(list);
@@ -667,7 +744,8 @@
           } else if (hiSlope < 0 && last.c > prevH) { status = 'WATCH'; liveNote = 'Vừa phá TL giảm (cần đồng thuận HTF).'; }
           break;
       }
-      return { ...item, status, liveNote };
+      const plan = (status === 'MATCH') ? _buildPaPlan(item, last, prevH, prevL, first15m, atr, px) : null;
+      return { ...item, status, liveNote, plan };
     });
 
     const paMatches = paResults.filter(x => x.status === 'MATCH');
@@ -874,15 +952,23 @@
       const hRows = hist.slice(0, 100).map(h => {
         const isLive = h.origin === 'LIVE';
         const sideBadge = h.side === 'buy' ? '<span class="spb-side buy">BUY</span>' : (h.side === 'sell' ? '<span class="spb-side sell">SELL</span>' : '<span class="spb-side both">2 CHIỀU</span>');
-        const oTag = isLive ? '<span class="spb-origin-live">LIVE</span>' : '<span class="spb-origin-past">LỊCH SỬ</span>';
-        return `<div class="spb-pa-row ${isLive ? 'is-match' : 'is-watch'}">
+        let oTag = isLive ? '<span class="spb-origin-live">LIVE</span>' : '<span class="spb-origin-past">OPEN</span>';
+        if (h.outcome === 'WIN_TP2') oTag = `<span class="spb-pill buy">TP2 +${Number(h.pnlR).toFixed(2)}R</span>`;
+        else if (h.outcome === 'WIN_TP1') oTag = `<span class="spb-pill buy">TP1 ${Number(h.pnlR) >= 0 ? '+' : ''}${Number(h.pnlR).toFixed(2)}R</span>`;
+        else if (h.outcome === 'LOSS_SL') oTag = `<span class="spb-pill sell">SL ${Number(h.pnlR).toFixed(2)}R</span>`;
+        else if (h.tp1Hit) oTag = '<span class="spb-pill buy">OPEN · TP1✓</span>';
+        const planLine = Number.isFinite(h.sl)
+          ? `<div class="spb-plan-line mono">E:<b>${_fmtP(h.entry, c.sym)}</b> · SL:<b class="down">${_fmtP(h.sl, c.sym)}</b> · TP1:<b class="up">${_fmtP(h.tp1, c.sym)}</b> (${h.rr1 || 1.5}R) · TP2:<b class="up">${_fmtP(h.tp2, c.sym)}</b> (${h.rr2 || 2.5}R) <button type="button" class="spb-mini-btn spb-send-pa" data-spbpush="${h.entry}|${h.sl}|${h.tp2}|${_esc(h.code)}">Vốn</button></div>`
+          : '';
+        return `<div class="spb-pa-row ${isLive ? 'is-match' : (h.outcome === 'WIN_TP2' || h.outcome === 'WIN_TP1' ? 'is-match' : 'is-watch')}">
           <div class="spb-pa-top">
             <span class="spb-pa-name">${sideBadge} <b>${_esc(h.code)}</b> ${_esc(h.name)}</span>
             ${oTag}
           </div>
           <div class="spb-pa-meta" style="margin-top:2px">
-            <span><b>${_fmtTimeVn(h.t)}</b> (UTC+7)</span> · Giá: <b>${_fmtP(h.price, c.sym)}</b> · ${_esc(h.zone || '—')}${h.rsi !== null && h.rsi !== undefined ? ` · RSI <b>${h.rsi}</b>` : ''}
+            <span><b>${_fmtTimeVn(h.t)}</b> (UTC+7)</span> · ${_esc(h.zone || '—')}${h.rsi !== null && h.rsi !== undefined ? ` · RSI <b>${h.rsi}</b>` : ''}${h.exitT ? ` · Thoát: ${_fmtTimeVn(h.exitT)}` : ''}
           </div>
+          ${planLine}
           <div class="spb-pa-meta">
             <span class="spb-bridge-tag">↔ SMC: ${_esc(h.smc)}</span>
             ${h.candle ? `<span>• 🕯 ${_esc(h.candle)}</span>` : ''}
@@ -917,6 +1003,7 @@
             <span class="spb-pill ${sCls}">${sTxt}</span>
           </div>
           <div class="spb-pa-rule">${_esc(it.rule)}</div>
+          ${it.plan ? `<div class="spb-plan-line mono">E:<b>${_fmtP(it.plan.entry, c.sym)}</b> · SL:<b class="down">${_fmtP(it.plan.sl, c.sym)}</b> · TP1:<b class="up">${_fmtP(it.plan.tp1, c.sym)}</b> (${it.plan.rr1}R) · TP2:<b class="up">${_fmtP(it.plan.tp2, c.sym)}</b> (${it.plan.rr2}R) <button type="button" class="spb-mini-btn spb-send-pa" data-spbpush="${it.plan.entry}|${it.plan.sl}|${it.plan.tp2}|${_esc(it.code)}">Vốn</button></div>` : ''}
           <div class="spb-pa-meta">
             <span class="spb-bridge-tag">↔ SMC: ${_esc(it.smc)}</span>
             ${it.liveNote ? `<span class="spb-live-note">• ${_esc(it.liveNote)}</span>` : ''}
@@ -1150,6 +1237,18 @@
       clearPaSymbolHistory(c.sym);
       _toast('Đã xóa lịch sử xác nhận PA của mã hiện tại.');
       renderPlaybook(true);
+    });
+
+    _$$('[data-spbpush]', host).forEach(btn => {
+      btn.addEventListener('click', () => {
+        const [e, sl, tp, code] = btn.dataset.spbpush.split('|');
+        const calc = getCalcState();
+        calc.entry = e; calc.sl = sl; calc.tp = tp;
+        saveCalcState(calc);
+        ui.tab = 'journal';
+        renderPlaybook(true);
+        _toast(`Đã đẩy Entry/SL/TP của ${code} sang máy tính Vốn.`);
+      });
     });
 
     _$$('[data-spbcalc]', host).forEach(inp => {
