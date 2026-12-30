@@ -507,15 +507,18 @@ async function fetchExnessCandleHistory({ instrument, timeframe, days = 30, limi
 
   const apHost = await getCachedAccessPoint(currentCreds);
   const maxPerReq = await getExnessCandleLimit(apHost, currentCreds);
-  const chunkCount = Math.max(200, Math.min(maxPerReq, 1000));
+  // v264: Giữ chunkCount an toàn (<= 450) tránh REQUEST_INVALID_TIME_RANGE / COUNT với M15
+  let chunkCount = Math.max(100, Math.min(maxPerReq, 450));
   const fromStartMs = now - safeDays * 86400 * 1000;
   const path = `/v1/market-data/accounts/${encodeURIComponent(accountId)}/candles`;
 
   const byT = new Map();
   let cursorToMs = now;
-  const maxPages = Math.min(6, Math.ceil((safeDays * 86400 * 1000) / (chunkCount * stepMs)) + 1);
+  const maxPages = Math.min(8, Math.ceil((safeDays * 86400 * 1000) / (chunkCount * stepMs)) + 1);
+  const deadline = now + 18000;
 
   for (let pg = 0; pg < maxPages && cursorToMs > fromStartMs && byT.size < targetLim; pg++) {
+    if (Date.now() > deadline && byT.size >= 80) break;
     const chunkFromMs = Math.max(fromStartMs, cursorToMs - chunkCount * stepMs);
     if (chunkFromMs >= cursorToMs) break;
     const fromIso = new Date(chunkFromMs).toISOString();
@@ -528,6 +531,13 @@ async function fetchExnessCandleHistory({ instrument, timeframe, days = 30, limi
     const res = await fetch(`https://${apHost}${path}?${query}`, { method: 'GET', headers });
     const text = await res.text();
     if (!res.ok) {
+      // Nếu lỗi do chunk quá lớn thì tự giảm một nửa và thử lại; nếu đã có >= 80 nến thì trả ngay phần đã tải!
+      if ((res.status === 400 || text.includes('TIME_RANGE') || text.includes('COUNT')) && chunkCount > 150) {
+        chunkCount = Math.max(120, Math.floor(chunkCount / 2));
+        pg--;
+        continue;
+      }
+      if (byT.size >= 80) break;
       throw new Error(`Exness candles HTTP ${res.status}: ${text.slice(0, 220)}`);
     }
     let data = {};
@@ -538,7 +548,8 @@ async function fetchExnessCandleHistory({ instrument, timeframe, days = 30, limi
       if (nc) byT.set(nc.t, nc);
     }
     cursorToMs = chunkFromMs;
-    if (arr.length === 0 && pg >= 1) break;
+    if (arr.length === 0 && pg >= 2) break;
+    if (pg + 1 < maxPages) await new Promise(r => setTimeout(r, 60));
   }
 
   const candles = Array.from(byT.values()).sort((a, b) => a.t - b.t).slice(-targetLim);
