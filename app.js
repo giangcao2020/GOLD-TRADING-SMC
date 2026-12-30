@@ -10747,13 +10747,18 @@
     }
 
     // V14.3: Lưu lại các sóng đang diễn ra (bao gồm sóng Neo 0.382 / 0.5 / ... trước khi neo theo sóng mới)
+    const _FX_MAX_ARCHIVE_PER_TF = 10;
     if (!Array.isArray(rec.waveArchive)) rec.waveArchive = [];
+    if (rec.waveArchive.length > _FX_MAX_ARCHIVE_PER_TF) {
+      rec.waveArchive.length = _FX_MAX_ARCHIVE_PER_TF;
+      dirty = true;
+    }
     const _upsertArchive = (item) => {
       if (!item || !item.key) return;
       const idx = rec.waveArchive.findIndex(x => x && x.key === item.key);
       if (idx === -1) {
         rec.waveArchive.unshift(item);
-        if (rec.waveArchive.length > 25) rec.waveArchive.length = 25;
+        if (rec.waveArchive.length > _FX_MAX_ARCHIVE_PER_TF) rec.waveArchive.length = _FX_MAX_ARCHIVE_PER_TF;
         dirty = true;
       } else {
         const prev = rec.waveArchive[idx];
@@ -10883,9 +10888,45 @@
     return { ...tfCfg, ext, waveKey: wKey, price: curPrice, status: 'wait', statusLbl: 'CHỜ / ĐANG CHẠY', reason: `Đang chạy về 1.414 (${fmtP(ext.ext1414)})`, pct, waveRec: rec, trend };
   }
 
-  function renderFibExtLiveCard() {
+  function renderFibExtLiveCard(force = false) {
     const host = $('#fibExtLiveCard');
     if (!host) return;
+    if (!window.__fxScrollLeftMap) window.__fxScrollLeftMap = {};
+    if (!host._fxScrollGuardAttached) {
+      host._fxScrollGuardAttached = true;
+      const _markInteract = () => { window.__fxLastInteractAt = Date.now(); };
+      host.addEventListener('touchstart', _markInteract, { passive: true });
+      host.addEventListener('touchmove', _markInteract, { passive: true });
+      host.addEventListener('pointerdown', _markInteract, { passive: true });
+      host.addEventListener('wheel', _markInteract, { passive: true });
+      host.addEventListener('scroll', (e) => {
+        window.__fxLastInteractAt = Date.now();
+        const el = e.target;
+        if (el && el.dataset && el.dataset.fxScrollId) {
+          window.__fxScrollLeftMap[el.dataset.fxScrollId] = el.scrollLeft || 0;
+        }
+      }, true);
+    }
+    // Chống tự kéo về sau ~2s khi tick live cập nhật lúc người dùng đang vuốt/xem bảng
+    if (!force && host.innerHTML && window.__fxLastInteractAt && (Date.now() - window.__fxLastInteractAt < 2600)) {
+      if (!window.__fxDeferredRenderTimer) {
+        window.__fxDeferredRenderTimer = setTimeout(() => {
+          window.__fxDeferredRenderTimer = null;
+          renderFibExtLiveCard(false);
+        }, 2700);
+      }
+      return;
+    }
+    if (window.__fxDeferredRenderTimer) {
+      clearTimeout(window.__fxDeferredRenderTimer);
+      window.__fxDeferredRenderTimer = null;
+    }
+    // Lưu lại vị trí cuộn ngang của từng bảng theo scrollId cố định trước khi render lại
+    Array.from(host.querySelectorAll('.fx-tbl-wrap[data-fx-scroll-id]')).forEach(el => {
+      window.__fxScrollLeftMap[el.dataset.fxScrollId] = el.scrollLeft || 0;
+    });
+    const _sideBodyEl = document.querySelector ? document.querySelector('.side-body') : null;
+    const _prevSideScrollTop = _sideBodyEl ? (_sideBodyEl.scrollTop || 0) : 0;
     const _swBarsCard = Math.max(15, Math.min(300, Math.floor(Number(state.cfg?.swingFibBars) || 50)));
     const tfs = [
       { tf: '4h',  label: 'H4', indKey: 'fibext_h4' },
@@ -11055,7 +11096,6 @@
       </tr>`;
     }).join('');
 
-    const _prevFxScrollLefts = Array.from(host.querySelectorAll('.fx-tbl-wrap')).map(el => el.scrollLeft || 0);
     host.innerHTML = `
       <div class="fx-live-hd">
         <div>
@@ -11074,7 +11114,7 @@
         </div>
       </div>
       <div class="fx-frame-list">${cardsHtml}</div>
-      <div class="fx-tbl-wrap">
+      <div class="fx-tbl-wrap" data-fx-scroll-id="main">
         <table class="fx-tbl">
           <thead>
             <tr><th>Khung</th><th>Hướng</th><th>Trạng thái</th><th>XN / Neo</th><th>HT / Phá</th><th>C / Neo</th><th>SL</th><th style="color:#0d9488">0.705</th><th style="color:#10b981">0.786</th><th>0.85</th><th>1</th><th>1.272</th><th style="color:#0284c7">1.414★</th><th>1.886</th><th>2.618</th></tr>
@@ -11083,78 +11123,106 @@
         </table>
       </div>
       ${(() => {
-        const _savedList = [];
-        const _seenKey = new Set();
+        const _MAX_TF = 10;
+        const _groups = [];
+        const _savedMap = {};
+        let _totalSaved = 0;
         rows.forEach(r => {
+          const gId = `${r.tf}${r.maxBars ? '_sw' + r.maxBars : ''}`;
+          const seen = new Set();
+          const items = [];
+          const curProj = r.waveRec?.lastProjSnap;
+          if (curProj && curProj.key && !seen.has(curProj.key)) {
+            seen.add(curProj.key);
+            items.push({ ...curProj, status: 'active' });
+          }
+          const curAct = r.waveRec?.activeSnap;
+          if (curAct && curAct.key && !seen.has(curAct.key) && r.status !== 'expired') {
+            seen.add(curAct.key);
+            items.push({ ...curAct, status: 'active' });
+          }
           const arch = Array.isArray(r.waveRec?.waveArchive) ? r.waveRec.waveArchive : [];
           arch.forEach(item => {
-            if (!item || !item.key || _seenKey.has(item.key)) return;
-            _seenKey.add(item.key);
-            _savedList.push(item);
+            if (!item || !item.key || seen.has(item.key)) return;
+            seen.add(item.key);
+            items.push(item);
           });
-          // Hiện thêm sóng đang diễn ra hiện tại của H1/H4/M15 để dễ đối chiếu
-          const curAct = r.waveRec?.activeSnap;
-          if (curAct && curAct.key && !_seenKey.has(curAct.key) && r.status !== 'expired') {
-            _seenKey.add(curAct.key);
-            _savedList.push({ ...curAct, status: 'active' });
-          }
-          const curProj = r.waveRec?.lastProjSnap;
-          if (curProj && curProj.key && !_seenKey.has(curProj.key)) {
-            _seenKey.add(curProj.key);
-            _savedList.push({ ...curProj, status: 'active' });
-          }
+          // Sắp xếp: Đang chạy lên đầu, sau đó mới nhất trước, tối đa 10 sóng / khung
+          items.sort((a, b) => {
+            const aAct = a.status === 'active' ? 1 : 0;
+            const bAct = b.status === 'active' ? 1 : 0;
+            if (aAct !== bAct) return bAct - aAct;
+            return Number(b.anchorT || b.savedAt || 0) - Number(a.anchorT || a.savedAt || 0);
+          });
+          const capped = items.slice(0, _MAX_TF);
+          if (!capped.length) return;
+          capped.forEach(sw => { _savedMap[sw.key] = sw; });
+          _totalSaved += capped.length;
+          _groups.push({ id: gId, label: r.label, tf: r.tf, maxBars: r.maxBars || 0, items: capped });
         });
-        // Ưu tiên sóng H1 lên đầu, sau đó mới nhất trước
-        _savedList.sort((a, b) => {
-          const aH1 = a.tf === '1h' && !a.maxBars ? 1 : 0;
-          const bH1 = b.tf === '1h' && !b.maxBars ? 1 : 0;
-          if (aH1 !== bH1) return bH1 - aH1;
-          return Number(b.savedAt || b.anchorT || 0) - Number(a.savedAt || a.anchorT || 0);
-        });
-        const shownSaved = _savedList.slice(0, 20);
-        window.__fxSavedWavesMap = {};
-        shownSaved.forEach(sw => { window.__fxSavedWavesMap[sw.key] = sw; });
-        if (!shownSaved.length) return '';
-        const archRows = shownSaved.map(sw => {
-          const isInsp = !!(state.fxInspectWave && state.fxInspectWave.sym === state.sym && state.fxInspectWave.savedKey === sw.key);
-          const dTxt = sw.side === 'long' ? '<span style="color:#047857;font-weight:800">▲</span>' : '<span style="color:#b91c1c;font-weight:800">▼</span>';
-          const stHtml = sw.status === 'active'
-            ? '<span class="fx-st-mini valid">ĐANG CHẠY</span>'
-            : (sw.status === 'done1414'
-              ? '<span class="fx-st-mini done">ĐẠT 1.414</span>'
-              : `<span class="fx-st-mini saved">${sw.replacedBy ? `→ ${sw.replacedBy}` : 'ĐÃ LƯU'}</span>`);
-          const ht = sw.hitTimes || {};
-          return `<tr class="fx-arch-row ${isInsp ? 'is-inspecting' : ''}" data-fx-arch="${sw.key}" title="Chạm để vẽ sóng lưu ${sw.label || sw.tf.toUpperCase()} · ${sw.anchorLabel || sw.pattern} lên biểu đồ">
-            <td><b>${sw.label || sw.tf.toUpperCase()}</b><div style="font-size:8.2px;color:#6d28d9;font-weight:700">${sw.anchorLabel || sw.pattern || ''}</div></td>
-            <td>${dTxt}</td>
-            <td>${stHtml}</td>
-            <td class="fx-t-cell mono">${sw.anchorT ? _fxFmtT(sw.anchorT) : '—'}</td>
-            <td class="mono">${fmtP(Number(sw.anchorC ?? sw.C?.price ?? sw.C))}</td>
-            <td class="mono fx-c-sl">${Number.isFinite(Number(sw.sl)) ? fmtP(Number(sw.sl)) : '—'}</td>
-            ${_fxTpCell(sw.ext0705, ht.m0705, ' style="color:#0d9488;font-weight:700"')}
-            ${_fxTpCell(sw.ext0786, ht.m0786, ' style="color:#10b981;font-weight:700"')}
-            ${_fxTpCell(sw.ext085,  ht.m085)}
-            ${_fxTpCell(sw.ext1,    ht.m1)}
-            ${_fxTpCell(sw.ext1272, ht.m1272)}
-            ${_fxTpCell(sw.ext1414, ht.m1414, ' style="color:#0284c7;font-weight:800"')}
-            ${_fxTpCell(sw.ext1886, ht.m1886)}
-            ${_fxTpCell(sw.ext2618, ht.m2618)}
-          </tr>`;
+        window.__fxSavedWavesMap = _savedMap;
+        if (!_groups.length) return '';
+
+        const _archFilter = state.fxArchTfFilter || 'all';
+        const _shownGroups = _archFilter === 'all' ? _groups : _groups.filter(g => g.id === _archFilter);
+        const _finalGroups = _shownGroups.length ? _shownGroups : _groups;
+
+        const _filterBarHtml = `<div class="fx-tf-filter-bar">
+          <button type="button" class="fx-pill ${_archFilter === 'all' ? 'active' : ''}" data-fx-arch-tf="all">Tất cả (${_totalSaved})</button>
+          ${_groups.map(g => `<button type="button" class="fx-pill ${_archFilter === g.id ? 'active' : ''}" data-fx-arch-tf="${g.id}">${g.label} (${g.items.length}/${_MAX_TF})</button>`).join('')}
+        </div>`;
+
+        const _groupsHtml = _finalGroups.map(g => {
+          const gRows = g.items.map(sw => {
+            const isInsp = !!(state.fxInspectWave && state.fxInspectWave.sym === state.sym && state.fxInspectWave.savedKey === sw.key);
+            const dTxt = sw.side === 'long' ? '<span style="color:#047857;font-weight:800">▲</span>' : '<span style="color:#b91c1c;font-weight:800">▼</span>';
+            const stHtml = sw.status === 'active'
+              ? '<span class="fx-st-mini valid">ĐANG CHẠY</span>'
+              : (sw.status === 'done1414'
+                ? '<span class="fx-st-mini done">ĐẠT 1.414</span>'
+                : `<span class="fx-st-mini saved">${sw.replacedBy ? `→ ${sw.replacedBy}` : 'ĐÃ LƯU'}</span>`);
+            const ht = sw.hitTimes || {};
+            return `<tr class="fx-arch-row ${isInsp ? 'is-inspecting' : ''}" data-fx-arch="${sw.key}" title="Chạm để vẽ sóng lưu ${g.label} · ${sw.anchorLabel || sw.pattern} lên biểu đồ">
+              <td><b>${sw.anchorLabel || sw.pattern || g.label}</b></td>
+              <td>${dTxt}</td>
+              <td>${stHtml}</td>
+              <td class="fx-t-cell mono">${sw.anchorT ? _fxFmtT(sw.anchorT) : '—'}</td>
+              <td class="mono">${fmtP(Number(sw.anchorC ?? sw.C?.price ?? sw.C))}</td>
+              <td class="mono fx-c-sl">${Number.isFinite(Number(sw.sl)) ? fmtP(Number(sw.sl)) : '—'}</td>
+              ${_fxTpCell(sw.ext0705, ht.m0705, ' style="color:#0d9488;font-weight:700"')}
+              ${_fxTpCell(sw.ext0786, ht.m0786, ' style="color:#10b981;font-weight:700"')}
+              ${_fxTpCell(sw.ext085,  ht.m085)}
+              ${_fxTpCell(sw.ext1,    ht.m1)}
+              ${_fxTpCell(sw.ext1272, ht.m1272)}
+              ${_fxTpCell(sw.ext1414, ht.m1414, ' style="color:#0284c7;font-weight:800"')}
+              ${_fxTpCell(sw.ext1886, ht.m1886)}
+              ${_fxTpCell(sw.ext2618, ht.m2618)}
+            </tr>`;
+          }).join('');
+          return `<div class="fx-arch-tf-grp">
+            <div class="fx-arch-tf-hd">
+              <span>📌 Khung ${g.label}</span>
+              <span class="fx-arch-tf-cnt">${g.items.length}/${_MAX_TF} sóng</span>
+            </div>
+            <div class="fx-tbl-wrap" data-fx-scroll-id="arch-${g.id}">
+              <table class="fx-tbl">
+                <thead>
+                  <tr><th>Sóng / Neo</th><th>Hướng</th><th>Trạng thái</th><th>Giờ neo</th><th>C / Neo</th><th>SL</th><th style="color:#0d9488">0.705</th><th style="color:#10b981">0.786</th><th>0.85</th><th>1</th><th>1.272</th><th style="color:#0284c7">1.414★</th><th>1.886</th><th>2.618</th></tr>
+                </thead>
+                <tbody>${gRows}</tbody>
+              </table>
+            </div>
+          </div>`;
         }).join('');
+
         return `<div class="fx-arch-wrap">
           <div class="fx-arch-hd">
-            <span>🗂️ Sóng đã lưu & sóng cũ Neo (${shownSaved.length})</span>
+            <span>🗂️ Sóng đã lưu theo khung (tối đa ${_MAX_TF}/khung)</span>
             <span class="fx-arch-sub">Chạm hàng để xem trên chart</span>
             <button type="button" class="fx-arch-clear" id="fxClearArchiveBtn">🗑 Xoá lưu cũ</button>
           </div>
-          <div class="fx-tbl-wrap">
-            <table class="fx-tbl">
-              <thead>
-                <tr><th>Khung / Neo</th><th>Hướng</th><th>Trạng thái</th><th>Giờ neo</th><th>C / Neo</th><th>SL</th><th style="color:#0d9488">0.705</th><th style="color:#10b981">0.786</th><th>0.85</th><th>1</th><th>1.272</th><th style="color:#0284c7">1.414★</th><th>1.886</th><th>2.618</th></tr>
-              </thead>
-              <tbody>${archRows}</tbody>
-            </table>
-          </div>
+          ${_filterBarHtml}
+          ${_groupsHtml}
         </div>`;
       })()}
       ${(() => {
@@ -11189,7 +11257,7 @@
             <span>⚠️ Tóm tắt sóng vừa phá qua (× BOS / CHoCH)</span>
             <span class="fx-brk-sub">Chạm hàng để soi sóng cũ trên chart</span>
           </div>
-          <div class="fx-tbl-wrap">
+          <div class="fx-tbl-wrap" data-fx-scroll-id="brk">
             <table class="fx-tbl">
               <thead>
                 <tr><th>Khung</th><th style="text-align:left">A → B → C (% hồi)</th><th>Kiểu / Giờ phá</th><th style="text-align:center">SMC</th><th>Xu hướng</th></tr>
@@ -11201,12 +11269,26 @@
       })()}
     `;
 
-    Array.from(host.querySelectorAll('.fx-tbl-wrap')).forEach((el, idx) => { if (_prevFxScrollLefts[idx] > 0) el.scrollLeft = _prevFxScrollLefts[idx]; });
+    const _restoreScrolls = () => {
+      Array.from(host.querySelectorAll('.fx-tbl-wrap[data-fx-scroll-id]')).forEach(el => {
+        const savedX = window.__fxScrollLeftMap[el.dataset.fxScrollId] || 0;
+        if (savedX > 0) el.scrollLeft = savedX;
+      });
+      if (_sideBodyEl && _prevSideScrollTop > 0) _sideBodyEl.scrollTop = _prevSideScrollTop;
+    };
+    _restoreScrolls();
+    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(_restoreScrolls);
 
     host.querySelectorAll('[data-fx-filter]').forEach(btn => {
       btn.addEventListener('click', () => {
         state.fibExtLiveFilter = btn.dataset.fxFilter;
-        renderFibExtLiveCard();
+        renderFibExtLiveCard(true);
+      });
+    });
+    host.querySelectorAll('[data-fx-arch-tf]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        state.fxArchTfFilter = btn.dataset.fxArchTf;
+        renderFibExtLiveCard(true);
       });
     });
     host.querySelectorAll('[data-fx-solo]').forEach(btn => {
@@ -11278,7 +11360,7 @@
         if (cur && cur.sym === state.sym && cur.savedKey === key) {
           state.fxInspectWave = null;
           renderChart();
-          renderFibExtLiveCard();
+          renderFibExtLiveCard(true);
           if (typeof toast === 'function') toast(`Đã ẩn sóng lưu ${sw.anchorLabel || ''}`);
           return;
         }
@@ -11295,7 +11377,7 @@
         } else {
           renderChart();
         }
-        renderFibExtLiveCard();
+        renderFibExtLiveCard(true);
         if (typeof toast === 'function') toast(`Đang xem sóng lưu ${sw.label || sw.tf.toUpperCase()} · ${sw.anchorLabel || ''} — bấm lại để ẩn`);
       });
     });
@@ -11304,14 +11386,18 @@
     if (_clrArchBtn) {
       _clrArchBtn.addEventListener('click', () => {
         const h = _fxLoadHist();
+        const tfFilt = state.fxArchTfFilter || 'all';
         Object.keys(h).forEach(k => {
-          if (k.startsWith(state.sym + '_') && h[k]) h[k].waveArchive = [];
+          if (!k.startsWith(state.sym + '_') || !h[k]) return;
+          if (tfFilt === 'all' || k === `${state.sym}_${tfFilt}`) {
+            h[k].waveArchive = [];
+          }
         });
         _fxSaveHist(h);
         if (state.fxInspectWave?.savedKey) state.fxInspectWave = null;
         renderChart();
-        renderFibExtLiveCard();
-        if (typeof toast === 'function') toast('Đã xoá lịch sử sóng lưu cũ');
+        renderFibExtLiveCard(true);
+        if (typeof toast === 'function') toast(tfFilt === 'all' ? 'Đã xoá lịch sử sóng lưu cũ' : `Đã xoá lịch sử sóng khung ${tfFilt}`);
       });
     }
 

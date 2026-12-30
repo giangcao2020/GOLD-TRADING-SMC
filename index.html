@@ -172,7 +172,7 @@
   .fx-dot.expired { background:#94a3b8; box-shadow:none; }
   .fx-ticks-lbl { display:flex; justify-content:space-between; font-size:8.5px; color:var(--text-3, #64748b); margin-top:3px; font-variant-numeric:tabular-nums; }
   .fx-fc-meta { display:flex; justify-content:space-between; align-items:center; gap:6px; font-size:9.2px; color:var(--text-2, #475569); margin-top:4px; flex-wrap:wrap; }
-  .fx-tbl-wrap { overflow-x:auto; border:1px solid var(--border, #e2e8f0); border-radius:8px; }
+  .fx-tbl-wrap { overflow-x:auto; -webkit-overflow-scrolling:touch; overscroll-behavior-x:contain; border:1px solid var(--border, #e2e8f0); border-radius:8px; }
   .fx-tbl { width:100%; border-collapse:collapse; font-size:9.2px; font-variant-numeric:tabular-nums; }
   .fx-tbl th {
     text-align:right; padding:4px 5px; font-weight:700; color:var(--text-3, #64748b);
@@ -247,6 +247,16 @@
   .fx-arch-row:hover { background:rgba(14,165,233,.06); }
   .fx-arch-row.is-inspecting { background:rgba(2,132,199,.13) !important; box-shadow:inset 3px 0 0 #0284c7; }
   .fx-st-mini.saved { background:rgba(124,58,237,.13); color:#6d28d9; }
+  .fx-tf-filter-bar { display:flex; gap:4px; flex-wrap:wrap; margin:0 0 6px; }
+  .fx-arch-tf-grp { margin-bottom:7px; }
+  .fx-arch-tf-grp:last-child { margin-bottom:0; }
+  .fx-arch-tf-hd {
+    display:flex; align-items:center; justify-content:space-between; gap:6px;
+    font-size:9.5px; font-weight:800; color:var(--text, #0f172a);
+    padding:3px 6px; margin-bottom:3px; border-radius:6px;
+    background:rgba(148,163,184,.12);
+  }
+  .fx-arch-tf-cnt { font-size:8.6px; font-weight:700; color:var(--text-3, #64748b); }
   .fx-brk-sub { font-size:8.8px; font-weight:600; color:var(--text-3, #64748b); }
   .fx-tr-pill { display:inline-block; padding:1.5px 5px; border-radius:99px; font-size:8.6px; font-weight:800; white-space:nowrap; }
   .fx-tr-pill.up { background:rgba(16,185,129,.15); color:#047857; }
@@ -961,7 +971,7 @@
 
 <div id="toast"></div>
 
-<script src="app.js?v=247"></script>
+<script src="app.js?v=248"></script>
 <script src="macro_dxy.js?v=1"></script>
 <script src="ai_analyzer.js?v=9"></script>
 </body>
