@@ -7301,7 +7301,7 @@
     try { renderAutoBots(); } catch (e) { console.error('renderAutoBots error:', e); }
     if (window.XAUPRO_MACRO?.render) try { window.XAUPRO_MACRO.render(); } catch (e) { console.error('macro render error:', e); }
     try { renderAeKeyLevelsCard(); renderStructuralPivotCard(); renderHtfFibRetraceCard(); } catch (e) { console.error('renderAe/Struct error:', e); }
-    try { renderSignalHistoryCard(); } catch (e) { console.error('renderSignalHistoryCard error:', e); }
+    try { renderSignalHistoryCard(); if (typeof renderReversalListCard === 'function') renderReversalListCard(); } catch (e) { console.error('renderSignalHistoryCard error:', e); }
     try { saveDraws(); } catch (e) {}
     if ($('#indCount')) $('#indCount').textContent = `(${Object.values(state.indicators).filter(Boolean).length})`;
     if ($('#ptSym')) $('#ptSym').textContent = symMeta().label;
@@ -9897,17 +9897,103 @@
     const body = $('#revListBody');
     const cntEl = $('#revListCnt');
     if (!body || !cntEl) return;
+    const sym = state.sym || 'PAXGUSDT';
+    const isXau = sym === 'PAXGUSDT';
+    const nowTs = Date.now();
+    const curPx = Number(state.ticker[sym]?.price || ((state.candles[keyOf(sym, '15m')] || []).slice(-1)[0]?.c) || 0);
+    const fmtAgo = (ts) => {
+      const diffSec = Math.max(0, Math.floor((nowTs - Number(ts || 0)) / 1000));
+      if (diffSec < 60) return `${diffSec}s trước`;
+      const diffMin = Math.floor(diffSec / 60);
+      if (diffMin < 60) return `${diffMin}p trước`;
+      const diffHr = Math.floor(diffMin / 60);
+      if (diffHr < 24) return `${diffHr}g ${diffMin % 60}p trước`;
+      return `${Math.floor(diffHr / 24)}n trước`;
+    };
+    const zones = (typeof getKeyLevelsForSym === 'function' ? getKeyLevelsForSym(sym) : []) || [];
+    const zoneTol = isXau ? 2.5 : Math.max(10, curPx * 0.0018);
+    const matchZone = (lo, hi) => {
+      for (const z of zones) {
+        if (hi >= z.lo - zoneTol && lo <= z.hi + zoneTol) return z;
+      }
+      return null;
+    };
+    const nearestZone = (() => {
+      if (!zones.length || !curPx) return null;
+      let best = null, bestDist = Infinity;
+      for (const z of zones) {
+        const mid = (Number(z.lo) + Number(z.hi)) / 2;
+        const dist = Math.abs(curPx - mid);
+        const inside = curPx >= z.lo - zoneTol && curPx <= z.hi + zoneTol;
+        if (inside) return { z, dist: mid - curPx, inside: true };
+        if (dist < bestDist) { bestDist = dist; best = { z, dist: mid - curPx, inside: false }; }
+      }
+      return best;
+    })();
+
+    // Panel trạng thái live của nến M15 tại các vùng điểm xoay (luôn cập nhật theo thời gian thực)
+    const rawM15 = state.candles[keyOf(sym, '15m')] || [];
+    const closedM15 = (typeof _aeGetClosedBars === 'function') ? _aeGetClosedBars(sym, '15m') : (rawM15.length > 1 ? rawM15.slice(0, -1) : rawM15);
+    const liveM15 = rawM15.length ? rawM15[rawM15.length - 1] : null;
+    const prevLiveM15 = rawM15.length >= 2 ? rawM15[rawM15.length - 2] : null;
+    const lastClosedM15 = closedM15.length ? closedM15[closedM15.length - 1] : null;
+    const prevClosedM15 = closedM15.length >= 2 ? closedM15[closedM15.length - 2] : null;
+    let m15LiveHtml = '';
+    if (liveM15) {
+      const barStart = Number(liveM15.t) || 0;
+      const isStillOpen = (nowTs - barStart) < 15 * 60000;
+      const remainSec = Math.max(0, Math.ceil((barStart + 15 * 60000 - nowTs) / 1000));
+      const remTxt = isStillOpen ? `${String(Math.floor(remainSec / 60)).padStart(2, '0')}:${String(remainSec % 60).padStart(2, '0')}` : 'Sắp đóng';
+      const liveDesc = (typeof _aeDescribeClosedCandle === 'function') ? _aeDescribeClosedCandle(liveM15, prevLiveM15, 'M15') : null;
+      const closedDesc = (typeof _aeDescribeClosedCandle === 'function' && lastClosedM15) ? _aeDescribeClosedCandle(lastClosedM15, prevClosedM15, 'M15') : null;
+      const liveHitZ = matchZone(Number(liveM15.l), Number(liveM15.h));
+      const closedHitZ = lastClosedM15 ? matchZone(Number(lastClosedM15.l), Number(lastClosedM15.h)) : null;
+      const zLine = nearestZone
+        ? (nearestZone.inside
+          ? `<span style="color:var(--gold);font-weight:700">● ĐANG CHẠM ${nearestZone.z.short || nearestZone.z.name}</span> (${fmtP(nearestZone.z.lo, sym)}–${fmtP(nearestZone.z.hi, sym)})`
+          : `Gần nhất: <b>${nearestZone.z.short || nearestZone.z.name}</b> (${fmtP(nearestZone.z.lo, sym)}–${fmtP(nearestZone.z.hi, sym)}, ${nearestZone.dist >= 0 ? '+' : ''}${fmtP(nearestZone.dist, sym)} giá)`)
+        : 'Chưa xác định vùng điểm xoay';
+      const liveStColor = liveHitZ ? 'var(--gold)' : 'var(--text-2)';
+      const nowTxt = fmtTimeUtc7(nowTs).slice(-8);
+      m15LiveHtml = `<div style="margin-bottom:6px;padding:6px 8px;border:1px solid ${liveHitZ || nearestZone?.inside ? 'rgba(234,179,8,0.45)' : 'var(--border)'};border-radius:8px;background:${liveHitZ || nearestZone?.inside ? 'rgba(234,179,8,0.08)' : 'var(--surface-2,rgba(148,163,184,0.07))'};font-size:9px;line-height:1.45">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
+          <b>⚡ Trạng thái M15 Live (${nowTxt})</b>
+          <span style="font-size:8.2px;font-weight:700;padding:1px 6px;border-radius:999px;background:rgba(59,130,246,0.14);color:var(--text-1)">Còn ${remTxt}</span>
+        </div>
+        <div style="margin-top:2px;color:${liveStColor}">${zLine}</div>
+        ${liveDesc ? `<div style="margin-top:2px;color:var(--text-2)">Đang chạy: <b>${liveDesc.pattern}</b> (O:${fmtP(liveDesc.o, sym)} · C:<b>${fmtP(liveDesc.c, sym)}</b> · râu trên ${liveDesc.upWickPct}% / dưới ${liveDesc.dnWickPct}%)${liveHitZ ? ` · <span style="color:var(--gold)"><b>Chạm ${liveHitZ.short || liveHitZ.name}</b></span>` : ''}</div>` : ''}
+        ${closedDesc ? `<div style="margin-top:2px;color:var(--text-3)">Vừa đóng (${fmtTimeUtc7(closedDesc.t).slice(-5)}): <b>${closedDesc.pattern}</b> (${fmtAgo(closedDesc.t)})${closedHitZ ? ` · <b style="color:${closedDesc.isBull ? 'var(--up)' : (closedDesc.isBear ? 'var(--down)' : 'var(--gold)')}">Tại ${closedHitZ.short || closedHitZ.name}</b>` : ''}</div>` : ''}
+      </div>`;
+    }
+
     const tfOrder = ['1w', '1d', '4h', '2h', '1h', '45m', '30m', '15m'];
     const rows = [];
     for (const tf of tfOrder) {
-      const arr = state.candles[keyOf(state.sym, tf)] || [];
+      const arr = state.candles[keyOf(sym, tf)] || [];
       if (arr.length < 5) continue;
       const revs = detectReversalCandles(arr);
       const minIdx = Math.max(0, arr.length - 18);
       const recent = revs.filter(r => r.idx >= minIdx).slice(-4);
       for (const r of recent) {
         const bar = arr[r.idx];
+        const isLive = r.idx === arr.length - 1;
         const sc = scoreReversalCandle(arr, r.idx, r.dir, tf);
+        // Kiểm tra hiệu lực đến thời điểm hiện tại (bị phá đỉnh/đáy cực trị của nến đảo chiều = mất hiệu lực)
+        let valid = true;
+        let invReason = '';
+        if (!isLive) {
+          for (let j = r.idx + 1; j < arr.length; j++) {
+            const nb = arr[j];
+            if (r.dir === 'bull' && Number(nb.c) < Number(bar.l)) { valid = false; invReason = `Phá đáy ${fmtP(bar.l, sym)}`; break; }
+            if (r.dir === 'bear' && Number(nb.c) > Number(bar.h)) { valid = false; invReason = `Phá đỉnh ${fmtP(bar.h, sym)}`; break; }
+            if (r.dir === 'flat' && (Number(nb.c) > Number(bar.h) || Number(nb.c) < Number(bar.l))) { valid = false; invReason = 'Đã phá biên Doji'; break; }
+          }
+          if (valid && curPx > 0) {
+            if (r.dir === 'bull' && curPx < Number(bar.l)) { valid = false; invReason = `Giá hiện tại thủng ${fmtP(bar.l, sym)}`; }
+            else if (r.dir === 'bear' && curPx > Number(bar.h)) { valid = false; invReason = `Giá hiện tại vượt ${fmtP(bar.h, sym)}`; }
+          }
+        }
+        const hitZone = matchZone(Number(bar.l), Number(bar.h));
         rows.push({
           tf,
           isHtf: tf === '1w' || tf === '1d' || tf === '4h' || tf === '2h',
@@ -9916,32 +10002,51 @@
           name: r.name,
           close: bar.c,
           time: bar.t,
+          ago: fmtAgo(bar.t),
           pct: sc.pct,
           grade: sc.grade,
-          gCls: sc.gCls
+          gCls: sc.gCls,
+          isLive,
+          valid,
+          invReason,
+          hitZone
         });
       }
     }
-    // Sắp xếp theo thời gian hình thành gần hiện tại nhất trước
-    rows.sort((a, b) => (b.time || 0) - (a.time || 0));
+    // Ưu tiên nến còn hiệu lực và mới nhất lên trước
+    rows.sort((a, b) => {
+      if (a.valid !== b.valid) return a.valid ? -1 : 1;
+      return (b.time || 0) - (a.time || 0);
+    });
     $$('.rev-flt-btn').forEach(b => b.classList.toggle('active', b.dataset.revflt === state.revFilter));
     const filtered = rows.filter(x => state.revFilter === 'all' ? true : x.dir === state.revFilter);
-    cntEl.textContent = String(filtered.length);
+    const validCnt = filtered.filter(x => x.valid).length;
+    cntEl.textContent = filtered.length ? `${validCnt}/${filtered.length}` : '0';
     if (!filtered.length) {
-      body.innerHTML = '<div class="liq-tag" style="text-align:center;padding:8px">Chưa phát hiện nến đảo chiều mới (≥ M15).</div>';
+      body.innerHTML = m15LiveHtml + '<div class="liq-tag" style="text-align:center;padding:8px">Chưa phát hiện nến đảo chiều mới (≥ M15).</div>';
       return;
     }
-    body.innerHTML = filtered.map(r => {
+    body.innerHTML = m15LiveHtml + filtered.map(r => {
       const dirTxt = r.dir === 'bull' ? 'TĂNG ▲' : (r.dir === 'bear' ? 'GIẢM ▼' : 'LƯỠNG LỰ');
       const dirCls = r.dir === 'bull' ? 'up' : (r.dir === 'bear' ? 'down' : 'gold');
-      return `<div class="rev-row ${r.dir}" data-rev-tf="${r.tf}">
+      const stPill = r.isLive
+        ? `<span style="font-size:8px;font-weight:700;padding:1px 5px;border-radius:999px;background:#fef3c7;color:#92400e">● ĐANG CHẠY</span>`
+        : (r.valid
+          ? `<span style="font-size:8px;font-weight:700;padding:1px 5px;border-radius:999px;background:#dcfce7;color:#166534">✓ CÒN HIỆU LỰC</span>`
+          : `<span style="font-size:8px;font-weight:700;padding:1px 5px;border-radius:999px;background:#fee2e2;color:#991b1b">✕ HẾT HIỆU LỰC</span>`);
+      const zoneBadge = r.hitZone
+        ? ` <span style="font-size:7.8px;font-weight:700;padding:1px 5px;border-radius:999px;background:rgba(234,179,8,0.16);color:#b45309">Tại ${r.hitZone.short || r.hitZone.name}</span>`
+        : '';
+      return `<div class="rev-row ${r.dir}" data-rev-tf="${r.tf}" style="${r.valid ? '' : 'opacity:0.62'}">
         <div class="rev-top">
-          <span><span class="rev-tf ${r.isHtf ? 'htf' : ''}">${TF_LBL[r.tf]}</span><b>${r.name}</b> <span class="rev-score ${r.gCls}">${r.pct}% · ${r.grade}</span></span>
+          <span><span class="rev-tf ${r.isHtf ? 'htf' : ''}">${TF_LBL[r.tf]}</span><b>${r.name}</b> <span class="rev-score ${r.gCls}">${r.pct}% · ${r.grade}</span>${zoneBadge}</span>
           <b class="${dirCls}">${dirTxt}</b>
         </div>
-        <div class="rev-meta">
-          <span>🕒 ${fmtTimeUtc7(r.time)}</span>
-          <span>Đóng cửa: <b>${fmtP(r.close)}</b></span>
+        <div class="rev-meta" style="flex-wrap:wrap;gap:4px">
+          <span>🕒 ${fmtTimeUtc7(r.time)} (${r.ago})</span>
+          <span>${r.isLive ? 'Giá hiện tại' : 'Đóng cửa'}: <b>${fmtP(r.close)}</b></span>
+          ${stPill}
+          ${!r.valid && r.invReason ? `<span style="color:var(--down);font-size:8.4px">(${r.invReason})</span>` : ''}
         </div>
       </div>`;
     }).join('');
@@ -20350,7 +20455,7 @@
     const pad = (n) => String(n).padStart(2, '0');
     $('#clockUtc7').textContent = `${pad(utc7.getUTCHours())}:${pad(utc7.getUTCMinutes())}:${pad(utc7.getUTCSeconds())} UTC+7`;
   }
-  setInterval(() => { tickClock(); if (checkNewDayOrKillzoneRefresh(false)) { if (typeof renderSignalsPanel === 'function') renderSignalsPanel(); renderSignalHistoryCard(); if (typeof renderAeKeyLevelsCard === 'function') renderAeKeyLevelsCard(); renderPaperAllSummary(); } }, 1000); tickClock(); checkNewDayOrKillzoneRefresh(true);
+  let _revTickCnt = 0; setInterval(() => { tickClock(); _revTickCnt++; const _kzChanged = checkNewDayOrKillzoneRefresh(false); if (_kzChanged) { if (typeof renderSignalsPanel === 'function') renderSignalsPanel(); renderSignalHistoryCard(); if (typeof renderAeKeyLevelsCard === 'function') renderAeKeyLevelsCard(); renderPaperAllSummary(); } if (_kzChanged || _revTickCnt % 5 === 0) { if (typeof renderReversalListCard === 'function') renderReversalListCard(); } }, 1000); tickClock(); checkNewDayOrKillzoneRefresh(true);
 
   // Resize observer
   new ResizeObserver(() => renderChart()).observe($('#mainArea'));
@@ -20552,6 +20657,7 @@
         renderPaper();
         renderAutoBots();
         renderSignalHistoryCard();
+        if (typeof renderReversalListCard === 'function') renderReversalListCard();
       }
     }
   }
