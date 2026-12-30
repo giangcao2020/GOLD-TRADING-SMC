@@ -9709,7 +9709,33 @@
     </div>`;
   }
 
+  window.__t49Smc18GetData = (symArg) => {
+    try {
+      const s = symArg || state.sym;
+      const res = _smc18EvalModels(s);
+      const bt = _smc18RunBacktest(s);
+      const confHist = _smc18SyncConfHist(s, res, bt);
+      return { res, bt, confHist };
+    } catch (_) {
+      return { res: null, bt: null, confHist: [] };
+    }
+  };
+  window.__t49Smc18ClearHist = (symArg) => {
+    try {
+      const s = symArg || state.sym;
+      _smc18SaveConfHist(_smc18LoadConfHist().filter(x => x.sym !== s));
+      return true;
+    } catch (_) {
+      return false;
+    }
+  };
+
   function renderSmc18Card() {
+    // v259: 18 Setup SMC đã được gộp sạch vào tab riêng trong #smcPaPlaybookCard
+    if (window.SMC_PA_PLAYBOOK && typeof window.SMC_PA_PLAYBOOK.refresh === 'function') {
+      try { window.SMC_PA_PLAYBOOK.refresh(); } catch (_) {}
+    }
+    return;
     const host = $('#smc18Body');
     const badge = $('#smc18Badge');
     if (!host || !badge) return;

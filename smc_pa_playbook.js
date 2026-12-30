@@ -25,7 +25,8 @@
 
   const ui = {
     tab: 'checklist', // 'checklist' | 'pa' | 'journal'
-    paFilter: 'hist',  // 'all' | 'match' | 'hist' | 'buy' | 'sell' | 'trap' | 'break' | 'rev'
+    paFilter: 'hist',
+    smcFilter: 'hist',  // 'all' | 'match' | 'hist' | 'buy' | 'sell' | 'trap' | 'break' | 'rev'
     lastRenderSig: ''
   };
 
@@ -1049,7 +1050,7 @@
         else if (h.outcome === 'LOSS_SL') oTag = `<span class="spb-pill sell">SL ${Number(h.pnlR).toFixed(2)}R</span>`;
         else if (h.tp1Hit) oTag = '<span class="spb-pill buy">OPEN · TP1✓</span>';
         const planLine = Number.isFinite(h.sl)
-          ? `<div class="spb-plan-line mono">E:<b>${_fmtP(h.entry, c.sym)}</b> · SL:<b class="down">${_fmtP(h.sl, c.sym)}</b> · TP1:<b class="up">${_fmtP(h.tp1, c.sym)}</b> (${h.rr1 || 1.5}R) · TP2:<b class="up">${_fmtP(h.tp2, c.sym)}</b> (${h.rr2 || 2.5}R) <button type="button" class="spb-mini-btn spb-send-pa" data-spbpush="${h.entry}|${h.sl}|${h.tp2}|${_esc(h.code)}">Vốn</button></div>`
+          ? `<div class="spb-plan-line mono">E:<b>${_fmtP(h.entry, c.sym)}</b> · SL:<b class="down">${_fmtP(h.sl, c.sym)}</b> · TP1:<b class="up">${_fmtP(h.tp1, c.sym)}</b> (${h.rr1 || 1.5}R) · TP2:<b class="up">${_fmtP(h.tp2, c.sym)}</b> (${h.rr2 || 2.5}R)</div>`
           : '';
         return `<div class="spb-pa-row ${isLive ? 'is-match' : (h.outcome === 'WIN_TP2' || h.outcome === 'WIN_TP1' ? 'is-match' : 'is-watch')}">
           <div class="spb-pa-top">
@@ -1094,7 +1095,7 @@
             <span class="spb-pill ${sCls}">${sTxt}</span>
           </div>
           <div class="spb-pa-rule">${_esc(it.rule)}</div>
-          ${it.plan ? `<div class="spb-plan-line mono">E:<b>${_fmtP(it.plan.entry, c.sym)}</b> · SL:<b class="down">${_fmtP(it.plan.sl, c.sym)}</b> · TP1:<b class="up">${_fmtP(it.plan.tp1, c.sym)}</b> (${it.plan.rr1}R) · TP2:<b class="up">${_fmtP(it.plan.tp2, c.sym)}</b> (${it.plan.rr2}R) <button type="button" class="spb-mini-btn spb-send-pa" data-spbpush="${it.plan.entry}|${it.plan.sl}|${it.plan.tp2}|${_esc(it.code)}">Vốn</button></div>` : ''}
+          ${it.plan ? `<div class="spb-plan-line mono">E:<b>${_fmtP(it.plan.entry, c.sym)}</b> · SL:<b class="down">${_fmtP(it.plan.sl, c.sym)}</b> · TP1:<b class="up">${_fmtP(it.plan.tp1, c.sym)}</b> (${it.plan.rr1}R) · TP2:<b class="up">${_fmtP(it.plan.tp2, c.sym)}</b> (${it.plan.rr2}R)</div>` : ''}
           <div class="spb-pa-meta">
             <span class="spb-bridge-tag">↔ SMC: ${_esc(it.smc)}</span>
             ${it.liveNote ? `<span class="spb-live-note">• ${_esc(it.liveNote)}</span>` : ''}
@@ -1115,6 +1116,199 @@
       </div>
       ${bodyListHtml}
       ${buildPaWinLossTableHtml(hist)}
+    `;
+  }
+
+
+  function buildSmc18WinLossTableHtml(models, confHist, bt) {
+    const map = {};
+    for (const m of (models || [])) {
+      map[m.num] = { num: m.num, name: m.name, wins: 0, losses: 0, open: 0, total: 0, netR: 0 };
+    }
+    const sourceArr = (confHist && confHist.length) ? confHist : ((bt && Array.isArray(bt.trades)) ? bt.trades : []);
+    for (const h of sourceArr) {
+      const n = h.modelNum;
+      if (!map[n]) map[n] = { num: n, name: h.modelName || ('#' + n), wins: 0, losses: 0, open: 0, total: 0, netR: 0 };
+      const r = map[n];
+      r.total += 1;
+      const isWin = (h.status === 'WIN_TP2' || h.status === 'WIN_TP1' || h.status === 'WIN' || (Number.isFinite(h.pnlR) && h.pnlR > 0));
+      const isLoss = (h.status === 'LOSS_SL' || h.status === 'LOSS' || (Number.isFinite(h.pnlR) && h.pnlR < 0));
+      if (isWin) {
+        r.wins += 1;
+        r.netR += Number.isFinite(h.pnlR) ? h.pnlR : 0;
+      } else if (isLoss) {
+        r.losses += 1;
+        r.netR += Number.isFinite(h.pnlR) ? h.pnlR : -1;
+      } else {
+        r.open += 1;
+      }
+    }
+    const rows = Object.values(map).sort((a, b) => a.num - b.num);
+    let tW = 0, tL = 0, tO = 0, tTot = 0, tR = 0;
+    const trs = rows.map(r => {
+      const closed = r.wins + r.losses;
+      const wr = closed > 0 ? (r.wins / closed) * 100 : null;
+      tW += r.wins; tL += r.losses; tO += r.open; tTot += r.total; tR += r.netR;
+      const wrCls = wr === null ? '' : (wr >= 50 ? 'wl-wr-hi' : (wr >= 40 ? 'wl-wr-mid' : 'wl-wr-lo'));
+      const rCls = r.netR > 0 ? 'wl-wr-hi' : (r.netR < 0 ? 'wl-wr-lo' : '');
+      return `<tr class="${r.total === 0 ? 'wl-row-zero' : ''}">
+        <td title="SMC-${String(r.num).padStart(2, '0')} ${r.name}"><b>SMC-${String(r.num).padStart(2, '0')}</b> ${_esc(r.name)}</td>
+        <td class="mono">${r.total}</td>
+        <td class="mono">${r.wins}/${r.losses}${r.open ? `/${r.open}` : ''}</td>
+        <td class="mono ${wrCls}">${wr === null ? '—' : wr.toFixed(0) + '%'}</td>
+        <td class="mono ${rCls}">${closed ? (r.netR >= 0 ? '+' : '') + r.netR.toFixed(1) + 'R' : '—'}</td>
+      </tr>`;
+    }).join('');
+    const tClosed = tW + tL;
+    const tWr = tClosed > 0 ? (tW / tClosed) * 100 : null;
+    const tWrCls = tWr === null ? '' : (tWr >= 50 ? 'wl-wr-hi' : (tWr >= 40 ? 'wl-wr-mid' : 'wl-wr-lo'));
+    const tRCls = tR > 0 ? 'wl-wr-hi' : (tR < 0 ? 'wl-wr-lo' : '');
+    return `<div class="wl-sum-wrap">
+      <div class="wl-sum-hd">
+        <span>📊 Tổng kết 18 dạng SMC (Win / Loss từng dạng)</span>
+        <span class="wl-sum-sub mono">${tTot} lượt · ${tW}W/${tL}L</span>
+      </div>
+      <div class="wl-sum-scroll">
+        <table class="wl-sum-tbl">
+          <thead><tr><th>Dạng SMC</th><th>Tổng</th><th>W/L/O</th><th>WR</th><th>Net R</th></tr></thead>
+          <tbody>
+            ${trs}
+            <tr class="wl-row-tot">
+              <td>Tổng cộng (18 SMC)</td>
+              <td class="mono">${tTot}</td>
+              <td class="mono">${tW}/${tL}${tO ? `/${tO}` : ''}</td>
+              <td class="mono ${tWrCls}">${tWr === null ? '—' : tWr.toFixed(1) + '%'}</td>
+              <td class="mono ${tRCls}">${tClosed ? (tR >= 0 ? '+' : '') + tR.toFixed(1) + 'R' : '—'}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>`;
+  }
+
+  function renderSmc18Tab(c) {
+    const flt = ui.smcFilter || 'hist';
+    const data = (typeof window.__t49Smc18GetData === 'function')
+      ? window.__t49Smc18GetData(c.sym)
+      : { res: c.smc18 || null, bt: null, confHist: [] };
+    const res = data.res;
+    const confHist = Array.isArray(data.confHist) ? data.confHist : [];
+    const bt = data.bt;
+
+    if (!res || !res.ok) {
+      return `<div class="spb-empty">Đang chờ đủ dữ liệu nến đóng M15/H1 để đánh giá 18 dạng SMC…</div>`;
+    }
+
+    const models = Array.isArray(res.models) ? res.models : [];
+    const histByNum = {};
+    for (const h of confHist) {
+      if (!histByNum[h.modelNum]) histByNum[h.modelNum] = { count: 0, lastT: 0 };
+      histByNum[h.modelNum].count += 1;
+      if ((h.entryT || 0) > histByNum[h.modelNum].lastT) histByNum[h.modelNum].lastT = h.entryT || 0;
+    }
+
+    const stripClass = res.conflict ? 'sell' : (res.isConfirmed ? (res.dominant === 'long' ? 'buy' : 'sell') : 'flat');
+    const stripStatus = res.conflict
+      ? 'Mâu thuẫn LONG/SHORT — đứng ngoài'
+      : (res.isConfirmed ? `CONFIRMED ${res.dominant === 'long' ? 'BUY' : 'SELL'}` : 'Đang chờ nến xác nhận');
+    const famTxt = (res.independentFamilies || []).join(', ') || '—';
+
+    const filters = [
+      ['all', 'Tất cả (18)'],
+      ['match', `Khớp live (${res.confirmedCount || 0})`],
+      ['hist', `Lịch sử XN (${confHist.length})`],
+      ['buy', 'BUY'],
+      ['sell', 'SELL'],
+      ['A', 'A'],
+      ['B', 'B'],
+      ['C', 'C'],
+      ['D', 'D']
+    ];
+
+    let bodyListHtml = '';
+    if (flt === 'hist') {
+      const hRows = confHist.slice(0, 100).map(h => {
+        const isLive = h.origin === 'LIVE';
+        const isBuy = h.side === 'long' || h.side === 'buy';
+        const sideBadge = isBuy ? '<span class="spb-side buy">BUY</span>' : '<span class="spb-side sell">SELL</span>';
+        let oTag = isLive ? '<span class="spb-origin-live">LIVE</span>' : '<span class="spb-origin-past">OPEN</span>';
+        if (h.status === 'WIN_TP2' || (Number.isFinite(h.pnlR) && h.pnlR >= 1.5)) oTag = `<span class="spb-pill buy">TP2 +${Number(h.pnlR).toFixed(2)}R</span>`;
+        else if (h.status === 'WIN_TP1' || (Number.isFinite(h.pnlR) && h.pnlR > 0)) oTag = `<span class="spb-pill buy">TP1 +${Number(h.pnlR).toFixed(2)}R</span>`;
+        else if (h.status === 'LOSS_SL' || (Number.isFinite(h.pnlR) && h.pnlR < 0)) oTag = `<span class="spb-pill sell">SL ${Number(h.pnlR).toFixed(2)}R</span>`;
+        const rr1 = Number.isFinite(h.rr1) ? h.rr1.toFixed(1) : '1.5';
+        const rr2 = Number.isFinite(h.rr2) ? h.rr2.toFixed(1) : '2.5';
+        const planLine = Number.isFinite(h.entry) && Number.isFinite(h.sl)
+          ? `<div class="spb-plan-line mono">E:<b>${_fmtP(h.entry, c.sym)}</b> · SL:<b class="down">${_fmtP(h.sl, c.sym)}</b> · TP1:<b class="up">${_fmtP(h.tp1, c.sym)}</b> (${rr1}R) · TP2:<b class="up">${_fmtP(h.tp2, c.sym)}</b> (${rr2}R)</div>`
+          : '';
+        return `<div class="spb-pa-row ${isLive || (Number.isFinite(h.pnlR) && h.pnlR > 0) ? 'is-match' : 'is-watch'}">
+          <div class="spb-pa-top">
+            <span class="spb-pa-name">${sideBadge} <b>SMC-${String(h.modelNum).padStart(2, '0')}</b> ${_esc(h.modelName || '')}</span>
+            ${oTag}
+          </div>
+          <div class="spb-pa-meta" style="margin-top:2px">
+            <span><b>${_fmtTimeVn(h.entryT)}</b> (UTC+7)</span>${h.grp ? ` · Nhóm <b>${_esc(h.grp)}</b>` : ''}${h.exitT ? ` · Thoát: ${_fmtTimeVn(h.exitT)}` : ''}
+          </div>
+          ${planLine}
+          <div class="spb-pa-meta">
+            ${h.revName ? `<span>🕯 ${_esc(h.revName)}</span>` : ''}
+          </div>
+        </div>`;
+      }).join('');
+      bodyListHtml = `
+        <div class="spb-hist-hd">
+          <span>Đã lưu <b>${confHist.length}</b> lượt xác nhận SMC (live + đã qua)</span>
+          <button type="button" class="spb-mini-btn" id="spbBtnClearSmcHist">Xóa lịch sử</button>
+        </div>
+        <div class="spb-pa-list">${hRows || '<div class="spb-empty">Chưa có mô hình SMC nào được xác nhận trong lịch sử nến hiện tải.</div>'}</div>
+      `;
+    } else {
+      const list = models.filter(m => {
+        if (flt === 'all') return true;
+        if (flt === 'match') return !!m.confirmed;
+        if (flt === 'buy') return m.side === 'long' || m.side === 'buy';
+        if (flt === 'sell') return m.side === 'short' || m.side === 'sell';
+        return m.grp === flt;
+      });
+      const rows = list.map(m => {
+        const isBuy = m.side === 'long' || m.side === 'buy';
+        const isSell = m.side === 'short' || m.side === 'sell';
+        const sCls = m.confirmed ? (isSell ? 'sell' : 'buy') : (m.active ? 'wait' : 'idle');
+        const sTxt = m.confirmed ? 'KHỚP M15' : (m.state === 'WAIT_CONFIRM' || m.state === 'CANDIDATE' ? 'THEO DÕI' : 'CHỜ');
+        const sideBadge = isBuy ? '<span class="spb-side buy">BUY</span>' : (isSell ? '<span class="spb-side sell">SELL</span>' : '<span class="spb-side both">2 CHIỀU</span>');
+        const hs = histByNum[m.num];
+        const histTag = hs ? `<span class="spb-hist-tag">✓ ${hs.count} lần · ${_fmtTimeVn(hs.lastT)}</span>` : '';
+        const planLine = m.plan
+          ? `<div class="spb-plan-line mono">E:<b>${_fmtP(m.plan.entry, c.sym)}</b> · SL:<b class="down">${_fmtP(m.plan.sl, c.sym)}</b> · TP1:<b class="up">${_fmtP(m.plan.tp1, c.sym)}</b> (${Number(m.plan.rr1 || 1.5).toFixed(1)}R) · TP2:<b class="up">${_fmtP(m.plan.tp2, c.sym)}</b> (${Number(m.plan.rr2 || 2.5).toFixed(1)}R)</div>`
+          : '';
+        const zStr = Number.isFinite(m.zoneLow) ? `Vùng [${_fmtP(m.zoneLow, c.sym)}–${_fmtP(m.zoneHigh, c.sym)}]` : '';
+        return `<div class="spb-pa-row ${m.confirmed ? 'is-match' : (m.active ? 'is-watch' : '')}">
+          <div class="spb-pa-top">
+            <span class="spb-pa-name">${sideBadge} <b>SMC-${String(m.num).padStart(2, '0')}</b> ${_esc(m.name)} <em class="spb-pg">Nhóm ${m.grp}</em>${histTag}</span>
+            <span class="spb-pill ${sCls}">${sTxt}</span>
+          </div>
+          <div class="spb-pa-rule">${_esc(m.note || '')}</div>
+          ${planLine}
+          <div class="spb-pa-meta">
+            <span class="spb-bridge-tag">Family: ${_esc(m.family || '—')}</span>
+            ${zStr ? `<span>• ${zStr}</span>` : ''}
+            ${m.rev ? `<span>• 🕯 ${_esc(m.rev.name)} (${_esc(m.rev.tf)})</span>` : ''}
+          </div>
+        </div>`;
+      }).join('');
+      bodyListHtml = `<div class="spb-pa-list">${rows || '<div class="spb-empty">Không có mô hình SMC nào khớp bộ lọc này.</div>'}</div>`;
+    }
+
+    return `
+      <div class="spb-cd-strip">
+        <div class="spb-cd-lbl">Trạng thái 18 dạng SMC (V15):</div>
+        <div class="spb-cd-tags"><span class="spb-cd-pill ${stripClass}">${stripStatus}</span></div>
+        <div class="spb-cd-info">Khớp <b>${res.matchedCount || 0}/18</b> (${(res.independentFamilies || []).length} family: ${_esc(famTxt)})${res.bestRev ? ` · Trigger: <b>${_esc(res.bestRev.name)} (${_fmtTimeVn(res.bestRev.t)})</b>` : ''}</div>
+      </div>
+      <div class="spb-flt-row">
+        ${filters.map(([k, l]) => `<button type="button" class="spb-flt ${flt === k ? 'active' : ''}" data-spbsmcflt="${k}">${l}</button>`).join('')}
+      </div>
+      ${bodyListHtml}
+      ${buildSmc18WinLossTableHtml(models, confHist, bt)}
     `;
   }
 
@@ -1324,6 +1518,16 @@
     const btnCsv = _$('#spbBtnExportCsv', host);
     if (btnCsv) btnCsv.addEventListener('click', exportCsv);
 
+    _$$('[data-spbsmcflt]', host).forEach(btn => {
+      btn.addEventListener('click', () => { ui.smcFilter = btn.dataset.spbsmcflt; renderPlaybook(true); });
+    });
+    const btnClrSmcHist = _$('#spbBtnClearSmcHist', host);
+    if (btnClrSmcHist) btnClrSmcHist.addEventListener('click', () => {
+      if (typeof window.__t49Smc18ClearHist === 'function') window.__t49Smc18ClearHist(c.sym);
+      _toast('Đã xóa lịch sử xác nhận 18 SMC của mã hiện tại.');
+      renderPlaybook(true);
+    });
+
     const btnClrPaHist = _$('#spbBtnClearPaHist', host);
     if (btnClrPaHist) btnClrPaHist.addEventListener('click', () => {
       clearPaSymbolHistory(c.sym);
@@ -1427,15 +1631,18 @@
       badge.textContent = c.ok ? `${c.zoneLabel} · ${paCnt} live · ${paHistCnt} XN` : 'Chờ nến…';
     }
 
+    const _s18d = (typeof window.__t49Smc18GetData === 'function') ? window.__t49Smc18GetData(sym) : { confHist: [] };
+    const smcHistCnt = Array.isArray(_s18d.confHist) ? _s18d.confHist.length : 0;
+    const activeTab = (ui.tab === 'journal') ? 'smc18' : ui.tab;
     const tabBar = `<div class="spb-tabs">
-      <button type="button" class="spb-tab ${ui.tab === 'checklist' ? 'active' : ''}" data-spbtab="checklist">Pre-Chart (14)</button>
-      <button type="button" class="spb-tab ${ui.tab === 'pa' ? 'active' : ''}" data-spbtab="pa">19 Setup PA (${paHistCnt})</button>
-      <button type="button" class="spb-tab ${ui.tab === 'journal' ? 'active' : ''}" data-spbtab="journal">Vốn &amp; NK (${jCnt})</button>
+      <button type="button" class="spb-tab ${activeTab === 'checklist' ? 'active' : ''}" data-spbtab="checklist">Pre-Chart (14)</button>
+      <button type="button" class="spb-tab ${activeTab === 'pa' ? 'active' : ''}" data-spbtab="pa">19 Setup PA (${paHistCnt})</button>
+      <button type="button" class="spb-tab ${activeTab === 'smc18' ? 'active' : ''}" data-spbtab="smc18">18 Setup SMC (${smcHistCnt})</button>
     </div>`;
 
-    const content = ui.tab === 'checklist'
+    const content = activeTab === 'checklist'
       ? renderChecklistTab(c)
-      : (ui.tab === 'pa' ? renderPaTab(c) : renderJournalTab(c));
+      : (activeTab === 'pa' ? renderPaTab(c) : renderSmc18Tab(c));
 
     const prevPaScroll = _$('.spb-pa-list', host)?.scrollTop || 0;
     const prevJScroll = _$('.spb-j-list', host)?.scrollTop || 0;
