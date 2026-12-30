@@ -3,8 +3,8 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-<title>XAUUSD / BTCUSDT SMC PRO V14.9 AI — Vĩ mô · DXY · Lạm phát · Chỉ báo · Fibo · Pivot</title>
-<link rel="stylesheet" href="style.css?v=113" />
+<title>XAUUSD / BTCUSDT SMC PRO V15.1 (v265) — Exness API · 18 SMC · 19 PA · Vĩ mô</title>
+<link rel="stylesheet" href="style.css?v=114" />
 
 
 
@@ -319,7 +319,7 @@
   <header class="topbar">
     <div class="brand">
       <div class="brand-badge">XP</div>
-      <span id="brandTitle">XAUUSD SMC PRO</span><span style="font-size:9.5px;font-weight:700;color:var(--gold);background:var(--gold-soft);padding:1px 5px;border-radius:4px">V14.2</span>
+      <span id="brandTitle">XAUUSD SMC PRO</span><span style="font-size:9.5px;font-weight:700;color:var(--gold);background:var(--gold-soft);padding:1px 5px;border-radius:4px">V15.1</span>
     </div>
     <div class="sep"></div>
 
@@ -475,13 +475,13 @@
     <div id="tvContainer">
       <div class="tv-subbar">
         <b style="color:var(--gold)">TradingView Live:</b>
-        <span id="tvSymReadout" style="font-weight:700;color:var(--text)">OANDA:XAUUSD · 1H</span>
+        <span id="tvSymReadout" style="font-weight:700;color:var(--text)">XAUUSD · 1H</span>
         <span style="font-size:10.5px;color:var(--text-3);white-space:nowrap">· Vẽ trực tiếp bằng thanh công cụ TradingView</span>
       </div>
       <div id="tvWidgetBox"></div>
     </div>
     <div class="chart-hud">
-      <span class="hud-sym" id="hudSym">OANDA:XAUUSD · 1H</span>
+      <span class="hud-sym" id="hudSym">XAUUSD · 1H</span>
       <span class="hud-ohlc" id="hudOhlc">Đang nạp dữ liệu…</span>
       <div class="hud-ind" id="hudInd"></div>
     </div>
@@ -721,11 +721,11 @@
             </div>
             <div class="field" style="margin-bottom:5px">
               <label>Exness API Key (tự điền, lưu local)</label>
-              <input id="exnessApiKey" type="password" placeholder="Để trống nếu đã cấu hình trong .env của bridge..." />
+              <input id="exnessApiKey" type="password" placeholder="Khuyến nghị chỉ đặt trên Render .env (không lưu trình duyệt)" />
             </div>
             <div class="field" style="margin-bottom:5px">
               <label>Exness Secret / Private Key Ed25519 (tự điền, lưu local)</label>
-              <input id="exnessSecretKey" type="password" placeholder="Để trống nếu đã cấu hình trong .env của bridge..." />
+              <input id="exnessSecretKey" type="password" placeholder="Khuyến nghị chỉ đặt trên Render .env (không lưu trình duyệt)" />
             </div>
             <div class="field" style="margin-bottom:5px">
               <label>Mã Vàng (Instrument XAU)</label>
@@ -985,9 +985,9 @@
 
 <div id="toast"></div>
 
-<script src="app.js?v=263"></script>
-<script src="macro_dxy.js?v=1"></script>
-<script src="smc_pa_playbook.js?v=9"></script>
+<script src="app.js?v=265"></script>
+<script src="macro_dxy.js?v=2"></script>
+<script src="smc_pa_playbook.js?v=10"></script>
 <script src="ai_analyzer.js?v=9"></script>
 </body>
 </html>

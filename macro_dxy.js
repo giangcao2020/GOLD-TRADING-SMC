@@ -8,7 +8,7 @@
   const DEFAULT_MACRO = {
     updatedLabel: '29/12/2026',
     dxy: 106.15,
-    dxySource: 'Tham chiếu 27/12/2026',
+    dxySource: 'Placeholder/tham chiếu 27/12/2026 (chưa live)',
     dxyPrev: 106.06,
     dxyMonthLow: 104.64,
     dxyMonthHigh: 106.65,
@@ -131,9 +131,9 @@
         });
         state.dxyPrev = state.dxy;
         state.dxy = Number(dxyCalc.toFixed(2));
-        state.dxySource = `Live ICE (FX Spot · ${nowStr})`;
+        state.dxySource = `DXY-derived proxy (open.er-api · ${nowStr})`;
         state.dxyTrend = state.dxy >= 105.5 ? 'bull' : (state.dxy <= 102.5 ? 'bear' : 'sideway');
-        lastFetchNote = `Đã cập nhật DXY ≈ ${fmt(state.dxy, 2)} từ rổ 6 đồng tiền ICE`;
+        lastFetchNote = `Đã cập nhật DXY-derived proxy ≈ ${fmt(state.dxy, 2)} (tính từ tỷ giá open.er-api)`;
         try {
           localStorage.setItem(DXY_CACHE_KEY, JSON.stringify({
             dxy: state.dxy,
@@ -147,7 +147,7 @@
         throw new Error('Giá trị DXY tính được không hợp lệ');
       }
     } catch (err) {
-      lastFetchNote = 'Không lấy được tỷ giá live, đang dùng DXY tham chiếu/chỉnh tay.';
+      lastFetchNote = 'Không lấy được tỷ giá live, đang dùng DXY placeholder/nhập tay.';
       if (!silent) toast(lastFetchNote);
     } finally {
       isFetchingDxy = false;

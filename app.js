@@ -12,18 +12,18 @@
     '1h': 3600000, '2h': 7200000, '4h': 14400000, '6h': 21600000, '8h': 28800000, '12h': 43200000,
     '1d': 86400000, '3d': 259200000, '1w': 604800000, '1M': 2592000000
   };
-  // V14.4 (P0-01): Cấu hình khung thời gian trung tâm duy nhất (M5/M15/H1 vào lệnh trực tiếp; H2/H4/D1/W1 chỉ định hướng)
+  // V15.1 (Build v265 · Audit P0-01): Cấu hình TF duy nhất (CHỈ vào lệnh M15/H1; M5/H2/H4/D1/W1 chỉ quan sát/định hướng)
   const SIGNAL_TF_POLICY = Object.freeze({
-    directEntry: ['5m', '15m', '1h'],
-    contextOnly: ['2h', '4h', '1d', '1w'],
-    directEntrySet: new Set(['5m', '15m', '1h']),
-    contextOnlySet: new Set(['2h', '4h', '1d', '1w']),
-    allowM5: true,
-    label: 'M5 / M15 / H1 (H2/H4/D1/W1 chỉ định hướng)'
+    directEntry: ['15m', '1h'],
+    contextOnly: ['5m', '2h', '4h', '1d', '1w'],
+    directEntrySet: new Set(['15m', '1h']),
+    contextOnlySet: new Set(['5m', '2h', '4h', '1d', '1w']),
+    allowM5: false,
+    label: 'M15 / H1 (M5/H2/H4/D1/W1 chỉ quan sát)'
   });
   const SIGNAL_FILTER_CONFIG_V144 = Object.freeze({
-    version: '14.4.0',
-    mode: 'shadow',                   // 'shadow' (gắn nhãn & audit, chưa chặn) | 'enforce' (chặn cứng)
+    version: '15.1.0',
+    mode: 'enforce',                  // V15.1 Audit: chặn cứng tín hiệu xung đột / ngược chiều
     conflictWindowMs: 90 * 60 * 1000, // Kế thừa ngưỡng 90 phút hiện có
     h1M15WindowMs: 4 * 3600 * 1000,   // Kế thừa ngưỡng 4 giờ hiện có
     dedupWindowMs: 15 * 60 * 1000,    // Kế thừa ngưỡng 15 phút hiện có
@@ -1220,13 +1220,25 @@
     });
     if (window._v10AuditLog.length > 500) window._v10AuditLog.splice(0, window._v10AuditLog.length - 500);
   }
-  function getXauFeedHealth(tf = '15m', maxAgeMs = 30 * 60000) {
+  function getXauFeedHealth(tf = '15m', maxAgeMs = null) {
     const k = keyOf('PAXGUSDT', tf);
+    const tfMax = maxAgeMs || ({ '5m': 15 * 60000, '15m': 35 * 60000, '1h': 90 * 60000, '4h': 5 * 3600000, '1d': 30 * 3600000 }[tf] || 45 * 60000);
     const lastOk = state.lastSuccessfulFetch?.[k] || 0;
     const lastBarT = state.candleLastTimestamp?.[k] || 0;
-    const ageMs = lastOk ? (Date.now() - lastOk) : Infinity;
-    const stale = Boolean(state.feedStale?.[k] || !lastOk || ageMs > maxAgeMs);
-    return { stale, status: stale ? (lastOk ? 'STALE/DELAYED' : 'NO_DATA') : 'FRESH', lastSuccessfulFetch: lastOk || null, candleLastTimestamp: lastBarT || null, staleAgeSec: Number.isFinite(ageMs) ? Math.round(ageMs / 1000) : null };
+    const now = Date.now();
+    const fetchAgeMs = lastOk ? (now - lastOk) : Infinity;
+    const barAgeMs = lastBarT ? (now - lastBarT) : Infinity;
+    const effAgeMs = lastBarT ? barAgeMs : fetchAgeMs;
+    const stale = Boolean(state.feedStale?.[k] || !lastOk || !lastBarT || barAgeMs > tfMax);
+    return {
+      stale,
+      status: stale ? ((lastOk || lastBarT) ? 'STALE/DELAYED' : 'NO_DATA') : 'FRESH',
+      provider: state.candleSource?.[k] || 'exness',
+      lastSuccessfulFetch: lastOk || null,
+      candleLastTimestamp: lastBarT || null,
+      staleAgeSec: Number.isFinite(effAgeMs) ? Math.round(effAgeMs / 1000) : null,
+      fetchAgeSec: Number.isFinite(fetchAgeMs) ? Math.round(fetchAgeMs / 1000) : null
+    };
   }
 
   async function fetchTwelveDataXau(tf, limit = 500) { return null; // v262: Đã bỏ Twelve Data
@@ -5670,15 +5682,15 @@
       }
     );
 
-    const rrOk7 = (rr1 >= 1.0 && rr2 >= 1.5) || (htfOk && rr1 >= 0.85);
+    const rrOk7 = (rr1 >= 1.2 && rr2 >= 2.0) || (htfOk && rr1 >= 1.0);
     const checks = [
       { label: '1. Thuận xu hướng MTF (4H/D)', ok: htfOk, detail: `4H ${mtf['4h'].toUpperCase()} · 1H ${mtf['1h'].toUpperCase()}` },
       { label: '2. Cấu trúc BOS / CHoCH / MSS', ok: structOk, detail: structInfo.lastEvent ? `${structInfo.lastEvent.tag} ${structInfo.lastEvent.dir === 'up' ? 'Tăng ↑' : 'Giảm ↓'}` : (isLong ? (bosBull ? 'BOS Tăng' : 'Chưa phá đỉnh') : (bosBear ? 'BOS Giảm' : 'Chưa phá đáy')) },
       { label: '3. Vùng OB / FVG / OTE', ok: zoneOk, detail: zoneRef ? zoneRef.name : (inOte ? 'Đang trong OTE' : 'Giá chưa hồi vùng') },
       { label: '4. Thanh khoản (Sweep / EQH-L)', ok: liqOk, detail: (isLong ? sweepLow : sweepHigh) ? 'Đã quét SL' : (liqOk ? 'Sát vùng TK' : 'Chưa quét') },
-      { label: '5. Động lượng RSI14 (mềm)', ok: SIGNAL_FILTER_CONFIG_V144.rsiMode === 'soft_only' ? true : momOk, detail: rsiExt ? `RSI ${rsi.toFixed(1)} (${rsiSoftDelta}đ mềm · không khóa)` : `RSI ${rsi.toFixed(1)} (+${rsiSoftDelta}đ mềm)` },
+      { label: '5. Động lượng RSI14 (SOFT)', ok: momOk, soft: SIGNAL_FILTER_CONFIG_V144.rsiMode === 'soft_only', detail: rsiExt ? `RSI ${rsi.toFixed(1)} (${rsiSoftDelta}đ SOFT · ${momOk ? 'PASS' : 'WARN'})` : `RSI ${rsi.toFixed(1)} (+${rsiSoftDelta}đ ${momOk ? 'PASS' : 'SOFT'})` },
       { label: '6. Khung nhỏ phản ứng OB / Xác nhận', ok: confirmOk, detail: matchOb ? ltfObRx.detail : (confirmOk ? 'Có nến xác nhận đóng cửa' : 'Chưa có nến xác nhận') },
-      { label: '7. Risk/Reward (TP2 ≥ 1.5R / TP3 ≥ 2R)', ok: rrOk7, detail: `TP1 ${rr1.toFixed(1)}R · TP2 ${rr2.toFixed(1)}R · TP3 ${rr3.toFixed(1)}R` }
+      { label: '7. Risk/Reward (TP1 ≥ 1.2R / TP2 ≥ 2.0R)', ok: rrOk7, detail: `TP1 ${rr1.toFixed(1)}R · TP2 ${rr2.toFixed(1)}R · TP3 ${rr3.toFixed(1)}R` }
     ];
     const score = checks.filter(c => c.ok).length;
 
@@ -22240,8 +22252,8 @@
         exness: {
           bridgeUrl: ($('#exnessBridgeUrl')?.value || '').trim() || 'ws://localhost:8787',
           accountId: ($('#exnessAccountId')?.value || '').trim(),
-          apiKey: ($('#exnessApiKey')?.value || '').trim(),
-          secretKey: ($('#exnessSecretKey')?.value || '').trim(),
+          apiKey: '', // V15.1 Audit P0: Không lưu API Key vào localStorage — đặt trong biến môi trường Render!
+          secretKey: '', // V15.1 Audit P0: Không lưu Private Key vào localStorage!
           instrument: ($('#exnessInstrument')?.value || 'XAUUSD').trim().toUpperCase() || 'XAUUSD',
           btcInstrument: ($('#exnessBtcInstrument')?.value || 'BTCUSD').trim().toUpperCase() || 'BTCUSD'
         }
@@ -22780,7 +22792,7 @@
     }, []);
 
     return {
-      version: 'XAUPRO_V14.9_AI',
+      version: 'XAUPRO_V15.1_v265',
       macroDxy: (window.XAUPRO_MACRO?.getSnapshot ? _aiSafe(() => window.XAUPRO_MACRO.getSnapshot(sym), null) : null),
       symbol: sym,
       label: meta?.label || sym,
