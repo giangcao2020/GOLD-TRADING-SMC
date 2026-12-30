@@ -16618,6 +16618,9 @@
     };
   }
 
+  function _aeDayKeyUtc7(ts) {
+    return new Date((Number(ts) || Date.now()) + 7 * 3600000).toISOString().slice(0, 10);
+  }
   function _aeLoadLocked() {
     try { return JSON.parse(localStorage.getItem('t49_ae_locked_v1') || '{}') || {}; } catch (e) { return {}; }
   }
@@ -16794,16 +16797,25 @@
       mkPlan('buy_sp1', 'long', 'MUA (BUY) tại hỗ trợ cấu trúc / p1D Low (SP1)', sp1Lo, sp1Hi, sp1Lo - slBuf, pivotR, round((rs1Lo + rs1Hi) / 2), 'Khi có nến đóng cửa xác nhận tăng tại hỗ trợ cấu trúc và đáy ngày hôm trước (p1D Low).')
     ];
 
-    // AUTO-LOCK ("CHỐT LUÔN") nếu phát hiện nến ĐÃ ĐÓNG phản ứng tại bất kỳ vùng quan trọng nào
+    // AUTO-LOCK ("CHỐT LUÔN") theo ngày (UTC+7): tự reset lệnh khóa cũ khi sang ngày mới
+    const todayDayKey = _aeDayKeyUtc7(Date.now());
     const lockedMap = _aeLoadLocked();
-    const confirmedHit = plans.find(p => p.confirmed && p.triggerTime);
+    if (lockedMap[sym]) {
+      const lkDay = lockedMap[sym].dayKey || _aeDayKeyUtc7(lockedMap[sym].lockedAt || 0);
+      if (lkDay !== todayDayKey) {
+        delete lockedMap[sym];
+        _aeSaveLocked(lockedMap);
+      }
+    }
+    const confirmedHit = plans.find(p => p.confirmed && p.triggerTime && _aeDayKeyUtc7(p.triggerTime) === todayDayKey);
     if (confirmedHit) {
-      const lockKey = `${sym}_${confirmedHit.id}_${confirmedHit.triggerTime}`;
+      const lockKey = `${sym}_${todayDayKey}_${confirmedHit.id}_${confirmedHit.triggerTime}`;
       if (!lockedMap[sym] || lockedMap[sym].lockKey !== lockKey) {
         const entryPx = confirmedHit.triggerPrice || confirmedHit.mid;
         const r = Math.max(1e-6, Math.abs(entryPx - confirmedHit.sl));
         lockedMap[sym] = {
           lockKey,
+          dayKey: todayDayKey,
           sym,
           planId: confirmedHit.id,
           side: confirmedHit.side,
