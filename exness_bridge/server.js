@@ -418,7 +418,136 @@ async function resolveAccessPoint({ accountId, apiKey, secretKey }) {
   return String(ap).replace(/^https?:\/\//i, '').replace(/^wss?:\/\//i, '').split('/')[0].trim();
 }
 
-// ==================== HTTP SERVER (/health + /api/ai-*) + WS SERVER ====================
+
+// ==================== HISTORICAL CANDLES (EXNESS OPENAPI 3.1.1) ====================
+const EXNESS_TF_MAP = {
+  '1m': 'M1', 'm1': 'M1', 'M1': 'M1',
+  '3m': 'M3', 'm3': 'M3', 'M3': 'M3',
+  '5m': 'M5', 'm5': 'M5', 'M5': 'M5',
+  '10m': 'M10', 'm10': 'M10', 'M10': 'M10',
+  '15m': 'M15', 'm15': 'M15', 'M15': 'M15',
+  '30m': 'M30', 'm30': 'M30', 'M30': 'M30',
+  '1h': 'H1', 'h1': 'H1', 'H1': 'H1',
+  '2h': 'H2', 'h2': 'H2', 'H2': 'H2',
+  '4h': 'H4', 'h4': 'H4', 'H4': 'H4',
+  '1d': 'D1', 'd1': 'D1', 'D1': 'D1',
+  '1w': 'W1', 'w1': 'W1', 'W1': 'W1',
+  '1M': 'MN', 'mn': 'MN', 'MN': 'MN',
+};
+const EXNESS_TF_MS = {
+  M1: 60000, M3: 180000, M5: 300000, M10: 600000, M15: 900000, M30: 1800000,
+  H1: 3600000, H2: 7200000, H4: 14400000, D1: 86400000, W1: 604800000, MN: 2592000000,
+};
+let cachedApHost = { host: '', accountId: '', ts: 0 };
+let cachedCandleLimit = { max: 500, accountId: '', ts: 0 };
+const candleCache = new Map(); // key -> { ts, payload }
+
+async function getCachedAccessPoint(creds) {
+  const now = Date.now();
+  if (cachedApHost.host && cachedApHost.accountId === creds.accountId && (now - cachedApHost.ts) < 30 * 60000) {
+    return cachedApHost.host;
+  }
+  const ap = await resolveAccessPoint(creds);
+  cachedApHost = { host: ap, accountId: creds.accountId, ts: now };
+  return ap;
+}
+
+async function getExnessCandleLimit(apHost, creds) {
+  const now = Date.now();
+  if (cachedCandleLimit.accountId === creds.accountId && (now - cachedCandleLimit.ts) < 10 * 60000) {
+    return cachedCandleLimit.max;
+  }
+  const path = `/v1/configuration/accounts/${encodeURIComponent(creds.accountId)}/limits`;
+  try {
+    const headers = signExnessRequest({
+      method: 'GET', path, query: '', body: '',
+      apiKey: creds.apiKey, privateKey: creds.secretKey, idempotencyKey: '',
+    });
+    const res = await fetch(`https://${apHost}${path}`, { method: 'GET', headers });
+    if (res.ok) {
+      const data = await res.json();
+      const cand = Number(
+        data?.candles?.max_count ?? data?.market_data?.max_candles ?? data?.candle_limit ??
+        data?.limits?.candles_max_count ?? data?.max_candles ?? 0
+      );
+      if (Number.isFinite(cand) && cand >= 50) {
+        cachedCandleLimit = { max: Math.min(cand, 2000), accountId: creds.accountId, ts: now };
+        return cachedCandleLimit.max;
+      }
+    }
+  } catch (_) {}
+  cachedCandleLimit = { max: 500, accountId: creds.accountId, ts: now };
+  return 500;
+}
+
+function normalizeExnessCandle(c) {
+  if (!c) return null;
+  const t = typeof c.time === 'number' ? (c.time < 1e12 ? c.time * 1000 : c.time) : Date.parse(c.time);
+  if (!Number.isFinite(t)) return null;
+  const src = (c.bid && typeof c.bid === 'object') ? c.bid : c;
+  const o = Number(src.open), h = Number(src.high), l = Number(src.low), cl = Number(src.close);
+  if (!Number.isFinite(o) || !Number.isFinite(h) || !Number.isFinite(l) || !Number.isFinite(cl)) return null;
+  return { t, o, h, l, c: cl, v: Number(c.volume) || 0 };
+}
+
+async function fetchExnessCandleHistory({ instrument, timeframe, days = 30, limit = 3000 }) {
+  const { accountId, apiKey, secretKey } = currentCreds;
+  if (!accountId || !apiKey || !secretKey) {
+    throw new Error('Bridge chưa có đủ EXNESS_ACCOUNT_ID / EXNESS_API_KEY / EXNESS_PRIVATE_KEY');
+  }
+  const exTf = EXNESS_TF_MAP[timeframe] || 'M15';
+  const stepMs = EXNESS_TF_MS[exTf] || 900000;
+  const inst = String(instrument || 'XAUUSD').trim().toUpperCase();
+  const safeDays = Math.max(1, Math.min(365, Number(days) || 30));
+  const targetLim = Math.max(50, Math.min(5000, Number(limit) || 3000));
+  const cacheKey = `${inst}|${exTf}|${safeDays}|${targetLim}`;
+  const now = Date.now();
+  const hit = candleCache.get(cacheKey);
+  if (hit && (now - hit.ts) < 45000) return hit.payload;
+
+  const apHost = await getCachedAccessPoint(currentCreds);
+  const maxPerReq = await getExnessCandleLimit(apHost, currentCreds);
+  const chunkCount = Math.max(100, Math.min(maxPerReq, 500));
+  const fromStartMs = now - safeDays * 86400 * 1000;
+  const path = `/v1/market-data/accounts/${encodeURIComponent(accountId)}/candles`;
+
+  const byT = new Map();
+  let cursorToMs = now;
+  const maxPages = Math.min(12, Math.ceil((safeDays * 86400 * 1000) / (chunkCount * stepMs)) + 2);
+
+  for (let pg = 0; pg < maxPages && cursorToMs > fromStartMs && byT.size < targetLim; pg++) {
+    const chunkFromMs = Math.max(fromStartMs, cursorToMs - chunkCount * stepMs);
+    if (chunkFromMs >= cursorToMs) break;
+    const fromIso = new Date(chunkFromMs).toISOString();
+    const toIso = new Date(cursorToMs).toISOString();
+    const query = `instrument=${encodeURIComponent(inst)}&price_type=bid&timeframe=${encodeURIComponent(exTf)}&from=${encodeURIComponent(fromIso)}&to=${encodeURIComponent(toIso)}`;
+    const headers = signExnessRequest({
+      method: 'GET', path, query, body: '',
+      apiKey, privateKey: secretKey, idempotencyKey: '',
+    });
+    const res = await fetch(`https://${apHost}${path}?${query}`, { method: 'GET', headers });
+    const text = await res.text();
+    if (!res.ok) {
+      throw new Error(`Exness candles HTTP ${res.status}: ${text.slice(0, 220)}`);
+    }
+    let data = {};
+    try { data = JSON.parse(text); } catch (_) {}
+    const arr = Array.isArray(data?.candles) ? data.candles : [];
+    for (const rawC of arr) {
+      const nc = normalizeExnessCandle(rawC);
+      if (nc) byT.set(nc.t, nc);
+    }
+    cursorToMs = chunkFromMs;
+    if (arr.length === 0 && pg >= 1) break;
+  }
+
+  const candles = Array.from(byT.values()).sort((a, b) => a.t - b.t).slice(-targetLim);
+  const payload = { ok: true, source: 'exness', instrument: inst, timeframe: exTf, days: safeDays, count: candles.length, maxPerReq, candles };
+  candleCache.set(cacheKey, { ts: now, payload });
+  return payload;
+}
+
+// ==================== HTTP SERVER (/health + /api/candles + /api/ai-*) + WS SERVER ====================
 const server = http.createServer(async (req, res) => {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS');
@@ -456,6 +585,22 @@ const server = http.createServer(async (req, res) => {
       lastTicks,
       diag,
     }));
+    return;
+  }
+
+  if (pathname === '/api/candles' && req.method === 'GET') {
+    const inst = parsedUrl.searchParams.get('instrument') || 'XAUUSD';
+    const tf = parsedUrl.searchParams.get('tf') || parsedUrl.searchParams.get('timeframe') || 'M15';
+    const days = Number(parsedUrl.searchParams.get('days')) || (tf === '15m' || tf === 'M15' ? 30 : 60);
+    const limit = Number(parsedUrl.searchParams.get('limit')) || 3000;
+    try {
+      const payload = await fetchExnessCandleHistory({ instrument: inst, timeframe: tf, days, limit });
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify(payload));
+    } catch (err) {
+      res.writeHead(502, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ ok: false, error: err?.message || 'Lỗi lấy nến lịch sử Exness' }));
+    }
     return;
   }
 
