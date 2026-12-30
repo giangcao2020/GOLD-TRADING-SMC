@@ -12040,6 +12040,21 @@
     const isNewDay = state._lastDayKey && state._lastDayKey !== dayKey;
     state._lastDayKey = dayKey;
     state._lastKzStamp = stamp;
+    if (isNewDay) {
+      state.shConfirmFilter = 'all';
+      try {
+        const lk = _aeLoadLocked();
+        let changed = false;
+        for (const k of Object.keys(lk)) {
+          const lkDay = lk[k]?.dayKey || _aeDayKeyUtc7(lk[k]?.lockedAt || 0);
+          if (lkDay !== dayKey) { delete lk[k]; changed = true; }
+        }
+        if (changed) _aeSaveLocked(lk);
+      } catch (e) {}
+      if (typeof scanAllDataUnified === 'function') {
+        setTimeout(() => { try { scanAllDataUnified(); } catch (e) {} }, 400);
+      }
+    }
     const reason = isNewDay ? `Ngày mới · ${kz.label}` : `Mở ${kz.label}`;
     state._lastKzRefreshMsg = `Đã quét lại: ${reason} (${fmtTimeUtc7(now).slice(-11)})`;
     return true;
@@ -16486,15 +16501,15 @@
     return Math.max(1e-6, cnt ? sum / cnt : 1);
   }
 
-  function _aeCalcPrevDayRange(h1Bars) {
+  function _aeCalcPrevDayRange(h1Bars, todayDayKey) {
     if (!h1Bars || h1Bars.length < 10) return null;
     const toDayKey = (ts) => new Date((Number(ts) || 0) + 7 * 3600000).toISOString().slice(0, 10);
-    const lastDay = toDayKey(h1Bars[h1Bars.length - 1].t);
+    const anchorDay = todayDayKey || toDayKey(Date.now());
     let prevDay = null, hi = -Infinity, lo = Infinity, cl = null;
     for (let i = h1Bars.length - 1; i >= 0; i--) {
       const b = h1Bars[i];
       const dk = toDayKey(b.t);
-      if (dk === lastDay) continue;
+      if (dk >= anchorDay) continue;
       if (prevDay === null) { prevDay = dk; cl = Number(b.c); }
       if (dk !== prevDay) break;
       if (Number(b.h) > hi) hi = Number(b.h);
@@ -16549,17 +16564,24 @@
     return { label, t: Number(bar.t), o, h, l, c, bodyPct, upWickPct, dnWickPct, isBull, isBear, pattern };
   }
 
-  function _aeCheckClosedReaction(bars, lo, hi, side, tfLbl) {
-    // V14.2: chỉ dùng nến M15 đã đóng; không fallback sang H1 và không dùng nến đang chạy.
+  function _aeCheckClosedReaction(bars, lo, hi, side, tfLbl, dayKey) {
+    // V14.3: chỉ dùng nến M15 đã đóng TRONG NGÀY (UTC+7); quét toàn bộ nến đã đóng của ngày mới để không sót rejection sớm và không lẫn nến hôm qua.
     if (!Array.isArray(bars) || !bars.length) {
       return { confirmed: false, accepted: false, status: 'waiting', note: `Chưa có nến ${tfLbl} đóng`, bar: null };
+    }
+    const activeDay = dayKey || _aeDayKeyUtc7(Date.now());
+    const hasDayBar = bars.some(b => b && Number.isFinite(Number(b.t)) && _aeDayKeyUtc7(b.t) === activeDay);
+    if (!hasDayBar) {
+      return { confirmed: false, accepted: false, status: 'waiting', note: `Chưa có nến ${tfLbl} đóng trong ngày mới (${activeDay})`, bar: null };
     }
     const zoneLo = Math.min(Number(lo), Number(hi));
     const zoneHi = Math.max(Number(lo), Number(hi));
     const tol = Math.max((zoneHi - zoneLo) * 0.08, Math.abs(zoneHi) * 0.00005);
-    // Quét các nến đóng gần nhất để không bỏ lỡ phản ứng nếu lần render bị trễ.
-    const tailStart = Math.max(0, bars.length - 8);
-    for (let i = bars.length - 1; i >= tailStart; i--) {
+    for (let i = bars.length - 1; i >= 0; i--) {
+      if (_aeDayKeyUtc7(bars[i]?.t) !== activeDay) {
+        if (bars[i] && Number(bars[i].t) < Date.now() - 86400000 * 2) break;
+        continue;
+      }
       const b = bars[i];
       const prev = bars[i - 1] || null;
       if (![b?.t, b?.o, b?.h, b?.l, b?.c].every(v => Number.isFinite(Number(v)))) continue;
@@ -16693,7 +16715,9 @@
     const zoneHalf = isXau ? Math.max(1.8, Math.min(3.0, atrM15 * 0.35)) : Math.max(cur * 0.0012, atrM15 * 0.35);
     const slBuf = isXau ? Math.max(6.5, Math.min(10.0, atrH1 * 0.68)) : Math.max(cur * 0.0035, atrH1 * 0.65);
 
-    const pdr = _aeCalcPrevDayRange(h1);
+    const todayDayKey = _aeDayKeyUtc7(Date.now());
+    const todayM15Count = m15.filter(b => b && _aeDayKeyUtc7(b.t) === todayDayKey).length;
+    const pdr = _aeCalcPrevDayRange(h1, todayDayKey);
     const recH1 = h1.slice(-72);
     const sw = _aeFindSwings(recH1, 2);
 
@@ -16726,11 +16750,11 @@
       if (d < bestDist && Math.abs(sp - cur) <= atrH1 * 1.8) { bestDist = d; pivot = sp; }
     }
 
-    const upCandidates = sw.highs.map(x => x.p).filter(p => p > Math.max(pivot, cur - atrH1 * 0.15)).sort((a, b) => a - b);
+    const upCandidates = sw.highs.map(x => x.p).filter(p => p > pivot + atrH1 * 0.25).sort((a, b) => a - b);
     const p1DH = pdr ? pdr.p1DHigh : Math.max(...recH1.slice(-36).map(b => b.h));
-    const rs2Center = Math.max(p1DH, upCandidates.find(p => p > cur + atrH1 * 0.8) || (cur + atrH1 * 1.8));
-    const rs1Raw = upCandidates.find(p => p > cur + atrH1 * 0.25 && p < rs2Center - atrH1 * 0.35);
-    const rs1Center = rs1Raw != null ? rs1Raw : (cur + (rs2Center - cur) * 0.48);
+    const rs2Center = Math.max(p1DH, upCandidates.find(p => p >= p1DH) || (pivot + atrH1 * 1.8));
+    const rs1Raw = upCandidates.find(p => p > pivot + atrH1 * 0.35 && p < rs2Center - atrH1 * 0.35);
+    const rs1Center = rs1Raw != null ? rs1Raw : (pivot + (rs2Center - pivot) * 0.5);
 
     let fvgLo = round(rs2Center + zoneHalf * 1.8), fvgHi = round(rs2Center + zoneHalf * 2.8);
     let hasLiveFvg = false;
@@ -16774,8 +16798,8 @@
       const rr1 = Number((Math.abs(tp1 - mid) / risk).toFixed(2));
       const rr2 = Number((Math.abs(tp2 - mid) / risk).toFixed(2));
       const active = inZone(lo, hi);
-      // V14.2: M15 là khung xác nhận duy nhất; chỉ nến đã đóng mới được xét.
-      const rx = _aeCheckClosedReaction(m15, lo, hi, side, 'M15');
+      // V14.3: M15 là khung xác nhận duy nhất; chỉ xét nến đã đóng TRONG NGÀY (UTC+7).
+      const rx = _aeCheckClosedReaction(m15, lo, hi, side, 'M15', todayDayKey);
       const dist = mid - cur;
       const distLbl = active ? '● ĐANG TRONG VÙNG' : `${dist >= 0 ? '+' : ''}${round(dist)} giá`;
       return {
@@ -16798,7 +16822,6 @@
     ];
 
     // AUTO-LOCK ("CHỐT LUÔN") theo ngày (UTC+7): tự reset lệnh khóa cũ khi sang ngày mới
-    const todayDayKey = _aeDayKeyUtc7(Date.now());
     const lockedMap = _aeLoadLocked();
     if (lockedMap[sym]) {
       const lkDay = lockedMap[sym].dayKey || _aeDayKeyUtc7(lockedMap[sym].lockedAt || 0);
@@ -16843,18 +16866,28 @@
       _aeSaveLocked(lockedMap);
     }
 
+    const mkLvl = (lbl, lo, hi, side) => {
+      const hasRange = hi != null && Math.abs(Number(hi) - Number(lo)) > 1e-6;
+      const rx = side ? _aeCheckClosedReaction(m15, hasRange ? lo : (lo - zoneHalf * 0.45), hasRange ? hi : (lo + zoneHalf * 0.45), side, 'M15', todayDayKey) : null;
+      return {
+        lbl,
+        val: hasRange ? `${fmtP(lo, sym)}–${fmtP(hi, sym)}` : `${fmtP(lo, sym)}`,
+        lo: round(lo), hi: hasRange ? round(hi) : round(lo),
+        rx
+      };
+    };
     const levels = {
       res: [
-        { lbl: 'RS1 (Hỗ trợ cũ vỡ)', val: `${fmtP(rs1Lo, sym)}–${fmtP(rs1Hi, sym)}` },
-        { lbl: 'RS2 (p1D High / Swing High)', val: `${fmtP(rs2Lo, sym)}–${fmtP(rs2Hi, sym)}` },
-        { lbl: hasLiveFvg ? 'FVG H1 chưa lấp' : 'Vùng FVG dự kiến', val: `${fmtP(fvgLo, sym)}–${fmtP(fvgHi, sym)}` },
-        { lbl: 'Equal Highs (Thanh khoản)', val: `${fmtP(eqhPrice, sym)}` }
+        mkLvl('RS1 (Hỗ trợ cũ vỡ)', rs1Lo, rs1Hi, 'short'),
+        mkLvl('RS2 (p1D High / Swing High)', rs2Lo, rs2Hi, 'short'),
+        mkLvl(hasLiveFvg ? 'FVG H1 chưa lấp' : 'Vùng FVG dự kiến', fvgLo, fvgHi, 'short'),
+        mkLvl('Equal Highs (Thanh khoản)', eqhPrice, null, 'short')
       ],
       sup: [
-        { lbl: 'Pivot Point (Điểm xoay)', val: `${fmtP(pivotR, sym)}` },
-        { lbl: 'SP1 (p1D Low / Swing Low)', val: `${fmtP(sp1Lo, sym)}–${fmtP(sp1Hi, sym)}` },
-        { lbl: 'SP2 (Hỗ trợ cấu trúc)', val: `${fmtP(sp2Price, sym)}` },
-        { lbl: 'Strong Low (Đáy mạnh)', val: `${fmtP(strongLow, sym)}` }
+        mkLvl('Pivot Point (Điểm xoay)', pivotR, null, 'long'),
+        mkLvl('SP1 (p1D Low / Swing Low)', sp1Lo, sp1Hi, 'long'),
+        mkLvl('SP2 (Hỗ trợ cấu trúc)', sp2Price, null, 'long'),
+        mkLvl('Strong Low (Đáy mạnh)', strongLow, null, 'long')
       ]
     };
 
@@ -16864,10 +16897,12 @@
       m15Desc ? `<b>M15 đóng (${fmtTimeUtc7(m15Desc.t)}):</b> ${m15Desc.pattern} (thân ${m15Desc.bodyPct}% · râu trên ${m15Desc.upWickPct}% / dưới ${m15Desc.dnWickPct}%) — đóng tại <b>${fmtP(m15Desc.c, sym)}</b>.` : ''
     ].filter(Boolean).join('<br/>');
 
-    const dateStr = new Date().toLocaleDateString('vi-VN', { day: '2-digit', month: '2-digit', year: 'numeric' });
+    const _dParts = todayDayKey.split('-');
+    const dateStr = `${_dParts[2]}/${_dParts[1]}/${_dParts[0]}`;
     return {
       sym, dec, cur: round(cur), h1Bias, pivot: pivotR, abovePivot,
       h1ClosedBelowPivot, h1RetestFailed, chasingWarn, plans, levels,
+      dayKey: todayDayKey, pdr, todayM15Count,
       dateStr, hasLiveFvg, h1Desc, m15Desc, candleComment, lockedNow
     };
   }
@@ -16952,6 +16987,9 @@
           <button type="button" id="btnCopyAePlan" style="font-size:8.8px;padding:2px 6px;border-radius:5px;border:1px solid var(--border);background:var(--bg-1);color:var(--text-1);cursor:pointer;font-weight:700">📋 Copy</button>
         </div>
       </div>
+      <div style="margin-top:2px;font-size:8.7px;color:var(--text-3)">
+        Kế hoạch ngày <b>${plan.dateStr}</b> (UTC+7) · Nến M15 đã đóng hôm nay: <b>${plan.todayM15Count || 0}</b>${plan.pdr ? ` · p1D (${plan.pdr.prevDay}): <b>${fmtP(plan.pdr.p1DLow, sym)}–${fmtP(plan.pdr.p1DHigh, sym)}</b>` : ''}
+      </div>
       <div style="margin-top:3px;color:var(--text-2)">
         Pivot: <b>${fmtP(plan.pivot, sym)}</b> — <b style="color:${plan.abovePivot ? 'var(--up)' : 'var(--down)'}">${plan.abovePivot ? 'TRÊN PIVOT (canh hồi lên kháng cự)' : 'DƯỚI PIVOT (ưu tiên SELL khi retest lỗi)'}</b>
       </div>
@@ -16994,14 +17032,26 @@
     $$('.sh-flt-btn').forEach(b => b.classList.toggle('active', b.dataset.shflt === fltMode));
 
     if (fltMode === 'levels') {
+      const renderLvlRow = (r, isRes) => {
+        const st = r.rx?.status || 'waiting';
+        const pill = st === 'rejection'
+          ? `<span style="font-size:8px;font-weight:700;padding:1px 5px;border-radius:999px;background:${isRes ? '#fee2e2' : '#dcfce7'};color:${isRes ? '#991b1b' : '#166534'}">✓ REJECTION</span>`
+          : (st === 'acceptance' ? `<span style="font-size:8px;font-weight:700;padding:1px 5px;border-radius:999px;background:#fef3c7;color:#92400e">⚠ VÔ HIỆU</span>` : '');
+        const sub = r.rx?.note ? `<div style="font-size:8.4px;color:${st === 'rejection' ? (isRes ? 'var(--down)' : 'var(--up)') : (st === 'acceptance' ? '#b45309' : 'var(--text-3)')};margin-top:1px">${r.rx.note}${r.rx.triggerTime ? ` (${fmtTimeUtc7(r.rx.triggerTime)})` : ''}</div>` : '';
+        return `<div style="padding:3px 0;border-bottom:1px dashed var(--border)">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;font-size:9.5px"><span>${r.lbl} ${pill}</span><b>${r.val}</b></div>
+          ${sub}
+        </div>`;
+      };
       listBox.innerHTML = `<div style="display:grid;gap:6px;margin-top:6px">
+        <div style="font-size:8.8px;color:var(--text-3);padding:0 2px">Cập nhật theo ngày mới <b>${plan.dateStr}</b> (UTC+7)${plan.pdr ? ` · Dữ liệu phiên trước: <b>${plan.pdr.prevDay}</b>` : ''}</div>
         <div style="padding:7px 8px;border:1px solid rgba(220,38,38,0.28);border-radius:8px;background:rgba(220,38,38,0.05)">
           <div style="font-size:9.6px;font-weight:700;color:var(--down);margin-bottom:4px">🔴 Các vùng Kháng cự (Resistance)</div>
-          ${plan.levels.res.map(r => `<div style="display:flex;justify-content:space-between;font-size:9.5px;padding:2px 0;border-bottom:1px dashed var(--border)"><span>${r.lbl}</span><b>${r.val}</b></div>`).join('')}
+          ${plan.levels.res.map(r => renderLvlRow(r, true)).join('')}
         </div>
         <div style="padding:7px 8px;border:1px solid rgba(22,163,74,0.28);border-radius:8px;background:rgba(22,163,74,0.05)">
           <div style="font-size:9.6px;font-weight:700;color:var(--up);margin-bottom:4px">🟢 Các vùng Hỗ trợ (Support)</div>
-          ${plan.levels.sup.map(r => `<div style="display:flex;justify-content:space-between;font-size:9.5px;padding:2px 0;border-bottom:1px dashed var(--border)"><span>${r.lbl}</span><b>${r.val}</b></div>`).join('')}
+          ${plan.levels.sup.map(r => renderLvlRow(r, false)).join('')}
         </div>
       </div>`;
       return;
@@ -17515,14 +17565,24 @@
   function getKeyLevelsForSym(sym) {
     const isXau = sym === 'PAXGUSDT';
     const cur = state.ticker[sym]?.price || ((state.candles[keyOf(sym, '15m')] || []).slice(-1)[0]?.c) || 0;
-    if (isXau) {
-      return [
-        { type: 'sell',  name: 'BÁN 2 · Đỉnh cấu trúc gần', short: 'KL BÁN 2', lo: 3712, hi: 3715, sl: 3725, note: 'Từ chối giảm tại đỉnh 3715' },
-        { type: 'sell',  name: 'BÁN 1 · Kháng cự & FVG trên', short: 'KL BÁN 1', lo: 3691, hi: 3695, sl: 3704, note: 'Bearish rejection trong FVG' },
-        { type: 'pivot', name: 'XOAY CẤU TRÚC · Structural Pivot', short: 'PIVOT 3660', lo: 3659, hi: 3661, sl: null, note: 'Giữ trên→Tăng H1 · Gãy dưới→canh FVG sâu' },
-        { type: 'buy',   name: 'MUA 1 · FVG + Retest Trendline', short: 'KL MUA 1', lo: 3650, hi: 3653, sl: 3645, note: 'Phản ứng tăng sau phá trendline giảm' },
-        { type: 'buy',   name: 'MUA 2 · Hỗ trợ cấu trúc sâu (FVG)', short: 'KL MUA 2', lo: 3635, hi: 3638, sl: 3625, note: 'Đợi xác nhận đảo chiều tại FVG sâu' }
-      ];
+    if (typeof buildAeTradingDailyPlan === 'function') {
+      const aePlan = buildAeTradingDailyPlan(sym);
+      if (aePlan && Array.isArray(aePlan.plans) && aePlan.plans.length >= 4) {
+        const rs1 = aePlan.plans.find(p => p.id === 'sell_rs1');
+        const rs2 = aePlan.plans.find(p => p.id === 'sell_rs2');
+        const piv = aePlan.plans.find(p => p.id === 'buy_pivot');
+        const sp1 = aePlan.plans.find(p => p.id === 'buy_sp1');
+        const sp2 = aePlan.levels?.sup?.[2];
+        const sp2Val = sp2 && Number.isFinite(Number(sp2.lo)) ? Number(sp2.lo) : (sp1 ? sp1.lo - Math.abs(sp1.hi - sp1.lo) * 2.5 : null);
+        const pad = isXau ? 1.8 : Math.max(10, cur * 0.0012);
+        const out = [];
+        if (rs2) out.push({ type: 'sell', name: 'BÁN 2 · Đỉnh ngày / Swing High (RS2)', short: 'KL BÁN 2', lo: rs2.lo, hi: rs2.hi, sl: rs2.sl, note: rs2.rxNote || 'Từ chối giảm tại đỉnh ngày p1D High' });
+        if (rs1) out.push({ type: 'sell', name: 'BÁN 1 · Kháng cự cấu trúc (RS1)', short: 'KL BÁN 1', lo: rs1.lo, hi: rs1.hi, sl: rs1.sl, note: rs1.rxNote || 'Bearish rejection tại RS1' });
+        if (piv) out.push({ type: 'pivot', name: 'XOAY CẤU TRÚC · Pivot ngày', short: `PIVOT ${fmtP(aePlan.pivot, sym)}`, lo: piv.lo, hi: piv.hi, sl: null, note: `Ngày ${aePlan.dateStr} · Giữ trên→Tăng H1 · Gãy dưới→ưu tiên SELL` });
+        if (sp1) out.push({ type: 'buy', name: 'MUA 1 · Hỗ trợ / p1D Low (SP1)', short: 'KL MUA 1', lo: sp1.lo, hi: sp1.hi, sl: sp1.sl, note: sp1.rxNote || 'Phản ứng tăng tại p1D Low' });
+        if (sp2Val != null) out.push({ type: 'buy', name: 'MUA 2 · Hỗ trợ cấu trúc sâu (SP2)', short: 'KL MUA 2', lo: Number((sp2Val - pad).toFixed(aePlan.dec)), hi: Number((sp2Val + pad).toFixed(aePlan.dec)), sl: Number((sp2Val - pad * 3.2).toFixed(aePlan.dec)), note: 'Đợi nến M15 đóng cửa xác nhận đảo chiều' });
+        if (out.length >= 4) return out;
+      }
     }
     const h1 = state.candles[keyOf(sym, '1h')] || [];
     const h4 = state.candles[keyOf(sym, '4h')] || h1;
@@ -20290,7 +20350,7 @@
     const pad = (n) => String(n).padStart(2, '0');
     $('#clockUtc7').textContent = `${pad(utc7.getUTCHours())}:${pad(utc7.getUTCMinutes())}:${pad(utc7.getUTCSeconds())} UTC+7`;
   }
-  setInterval(() => { tickClock(); if (checkNewDayOrKillzoneRefresh(false)) { if (typeof renderSignalsPanel === 'function') renderSignalsPanel(); renderSignalHistoryCard(); renderPaperAllSummary(); } }, 1000); tickClock(); checkNewDayOrKillzoneRefresh(true);
+  setInterval(() => { tickClock(); if (checkNewDayOrKillzoneRefresh(false)) { if (typeof renderSignalsPanel === 'function') renderSignalsPanel(); renderSignalHistoryCard(); if (typeof renderAeKeyLevelsCard === 'function') renderAeKeyLevelsCard(); renderPaperAllSummary(); } }, 1000); tickClock(); checkNewDayOrKillzoneRefresh(true);
 
   // Resize observer
   new ResizeObserver(() => renderChart()).observe($('#mainArea'));
