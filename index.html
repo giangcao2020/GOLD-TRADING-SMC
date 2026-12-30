@@ -4,7 +4,7 @@
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
 <title>XAUUSD / BTCUSDT SMC PRO V14.9 AI — Vĩ mô · DXY · Lạm phát · Chỉ báo · Fibo · Pivot</title>
-<link rel="stylesheet" href="style.css?v=108" />
+<link rel="stylesheet" href="style.css?v=109" />
 
 
 
@@ -554,6 +554,7 @@
       <section class="side-pane active" id="pane-signals">
         <button class="btn-primary btn-scan-all" style="width:100%;margin-bottom:8px" data-scan-all>🔄 Quét toàn bộ dữ liệu</button>
         <div id="activeSignalCard"></div>
+        <div class="card" id="playbookQuickStrip" title="Chạm để mở Danh sách giao dịch SMC &amp; 19 Setup Price Action"></div>
         <div class="card macro-quick-strip" id="macroQuickStrip" title="Chạm để mở tab Vĩ mô · Lạm phát &amp; DXY"></div>
         <div class="card" id="aiAnalyzerCard" style="margin-bottom:8px"></div>
         <div class="card" id="indicatorConfluenceCard" style="margin-bottom:8px">
@@ -647,6 +648,13 @@
             <span id="mtfStatus" style="color:var(--gold)">--</span>
           </div>
           <div class="mtf-grid" id="mtfGrid"></div>
+        </div>
+        <div class="card" id="smcPaPlaybookCard">
+          <div class="card-hd">
+            <span>📋 Danh sách SMC &amp; 19 Setup Price Action</span>
+            <span id="smcPaPlaybookBadge" class="acc-pill mid" style="font-size:9px">Đang tính…</span>
+          </div>
+          <div id="smcPaPlaybookBody"></div>
         </div>
         <div class="card" id="smc18Card">
           <div class="card-hd">
@@ -983,8 +991,9 @@
 
 <div id="toast"></div>
 
-<script src="app.js?v=253"></script>
+<script src="app.js?v=254"></script>
 <script src="macro_dxy.js?v=1"></script>
+<script src="smc_pa_playbook.js?v=1"></script>
 <script src="ai_analyzer.js?v=9"></script>
 </body>
 </html>

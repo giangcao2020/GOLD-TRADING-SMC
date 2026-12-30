@@ -22575,4 +22575,42 @@
     }, null)
   };
 
+
+  window.XAUPRO_PLAYBOOK_BRIDGE = {
+    getActiveSymbol: () => state.sym || 'PAXGUSDT',
+    fmtP: (v, sym) => _aiSafe(() => fmtP(v, sym || state.sym), Number.isFinite(v) ? v.toFixed(2) : '—'),
+    toast: (msg) => _aiSafe(() => toast(msg), null),
+    getContext: (symOverride = null) => _aiSafe(() => {
+      const sym = symOverride || state.sym || 'PAXGUSDT';
+      const nowRef = Date.now();
+      const m15 = getClosedCandles(state.candles[keyOf(sym, '15m')] || [], '15m', nowRef);
+      const h1 = getClosedCandles(state.candles[keyOf(sym, '1h')] || [], '1h', nowRef);
+      const h4 = getClosedCandles(state.candles[keyOf(sym, '4h')] || [], '4h', nowRef);
+      const d1 = getClosedCandles(state.candles[keyOf(sym, '1d')] || [], '1d', nowRef);
+      const tp = Number(state.ticker?.[sym]?.price);
+      const livePrice = (Number.isFinite(tp) && tp > 0) ? tp : (m15.length ? Number(m15[m15.length - 1].c) : null);
+      const smc18 = (typeof _smc18EvalModels === 'function') ? _aiSafe(() => _smc18EvalModels(sym), null) : null;
+      const kz = (typeof getActiveKillzoneUtc7 === 'function') ? _aiSafe(() => getActiveKillzoneUtc7(nowRef), null) : null;
+      return {
+        sym,
+        tf: state.tf || '15m',
+        dataSource: state.dataSource || (sym === 'PAXGUSDT' ? 'Exness/TwelveData' : 'Binance'),
+        livePrice,
+        m15, h1, h4, d1,
+        smc18: smc18 && smc18.ok ? {
+          status: smc18.status,
+          dominant: smc18.dominant,
+          conflict: smc18.conflict,
+          isConfirmed: smc18.isConfirmed,
+          matchedCount: smc18.matchedCount,
+          confirmedCount: smc18.confirmedCount,
+          independentFamilies: smc18.independentFamilies,
+          topModel: smc18.topModel ? { num: smc18.topModel.num, name: smc18.topModel.name, score: smc18.topModel.score } : null,
+          topPlan: smc18.topPlan || null
+        } : null,
+        killzone: kz
+      };
+    }, null)
+  };
+
 })();

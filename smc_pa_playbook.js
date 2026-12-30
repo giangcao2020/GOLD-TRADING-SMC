@@ -1,0 +1,945 @@
+/* smc_pa_playbook.js — v1.0
+ * Bộ Danh Sách Giao Dịch SMC & Price Action (tích hợp trực tiếp 2 tài liệu PDF):
+ *   1) SMC Master Guide Part 1 (The Trading iCon Academy, 48 tr.)
+ *      - Pre-Chart Checklist 14 bước (CONTEXT 7 + EXECUTION & TESTING 7, tr.45)
+ *      - Chống đếm trùng 4 nhóm Confluence: Location · Event · Trigger · Feasibility (tr.38)
+ *      - Close-confirmed BOS vs Wick-only breach · CHoCH vs MSS · Sweep-to-Shift (tr.13–15, 40–41)
+ *      - Premium / Discount / Equilibrium 50% · Strong/Weak · Protected Swing (tr.10, 17–18, 37)
+ *      - Position Sizing & Net Expectancy (R) + Trade Research Journal đầy đủ (tr.43, 46)
+ *   2) Price Action Setup Ebook (The Trading Adda, 72 tr.)
+ *      - Đầy đủ 19 Setup Price Action khung M15 (PA-01 → PA-19, tr.3–52)
+ *      - Quét tự động nến M15 đã đóng: Hammer, Shooting Star, Bull/Bear Engulfing, Doji (tr.67–71)
+ *      - Cảnh báo bẫy giá (Trap) & phân kỳ RSI (RSI Divergence)
+ */
+(function () {
+  'use strict';
+
+  const VN_SHIFT_MS = 7 * 3600 * 1000;
+  const CHECKLIST_KEY = 't49_smc_pa_checklist_v1';
+  const JOURNAL_KEY = 't49_smc_pa_journal_v1';
+  const CALC_KEY = 't49_smc_pa_calc_v1';
+  const NOTES_KEY = 't49_smc_pa_notes_v1';
+
+  const ui = {
+    tab: 'checklist', // 'checklist' | 'pa' | 'journal'
+    paFilter: 'all',  // 'all' | 'match' | 'buy' | 'sell' | 'trap' | 'break' | 'rev'
+    lastRenderSig: ''
+  };
+
+  function _$(sel, root = document) { return root.querySelector(sel); }
+  function _$$(sel, root = document) { return Array.from(root.querySelectorAll(sel)); }
+  function _safe(fn, fb) { try { return fn(); } catch (_) { return fb; } }
+  function _loadJson(key, fb) {
+    try { const raw = localStorage.getItem(key); return raw ? JSON.parse(raw) : fb; } catch (_) { return fb; }
+  }
+  function _saveJson(key, val) {
+    try { localStorage.setItem(key, JSON.stringify(val)); } catch (_) {}
+  }
+  function _esc(s) {
+    return String(s ?? '').replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
+  }
+  function _fmtTimeVn(ts) {
+    if (!Number.isFinite(ts) || ts <= 0) return '—';
+    const d = new Date(ts + VN_SHIFT_MS);
+    const dd = String(d.getUTCDate()).padStart(2, '0');
+    const mm = String(d.getUTCMonth() + 1).padStart(2, '0');
+    const hh = String(d.getUTCHours()).padStart(2, '0');
+    const mi = String(d.getUTCMinutes()).padStart(2, '0');
+    return `${dd}/${mm} ${hh}:${mi}`;
+  }
+  function _dayKeyVn(ts) {
+    return new Date(ts + VN_SHIFT_MS).toISOString().slice(0, 10);
+  }
+  function _bridge() {
+    return window.XAUPRO_PLAYBOOK_BRIDGE || null;
+  }
+  function _fmtP(v, sym) {
+    const b = _bridge();
+    if (b && typeof b.fmtP === 'function' && Number.isFinite(v)) return b.fmtP(v, sym);
+    if (!Number.isFinite(v)) return '—';
+    return v.toFixed(2);
+  }
+  function _toast(msg) {
+    const b = _bridge();
+    if (b && typeof b.toast === 'function') b.toast(msg);
+  }
+
+  // ===== Technical helpers (pure, zero lookahead) =====
+  function calcRsi(bars, period = 14) {
+    const out = new Array(bars.length).fill(null);
+    if (!bars || bars.length <= period) return out;
+    let gain = 0, loss = 0;
+    for (let i = 1; i <= period; i++) {
+      const diff = bars[i].c - bars[i - 1].c;
+      if (diff >= 0) gain += diff; else loss -= diff;
+    }
+    let avgG = gain / period;
+    let avgL = loss / period;
+    out[period] = avgL === 0 ? 100 : (100 - 100 / (1 + avgG / avgL));
+    for (let i = period + 1; i < bars.length; i++) {
+      const diff = bars[i].c - bars[i - 1].c;
+      avgG = (avgG * (period - 1) + (diff > 0 ? diff : 0)) / period;
+      avgL = (avgL * (period - 1) + (diff < 0 ? -diff : 0)) / period;
+      out[i] = avgL === 0 ? 100 : (100 - 100 / (1 + avgG / avgL));
+    }
+    return out;
+  }
+
+  function calcAtr(bars, period = 14) {
+    if (!bars || bars.length < period + 1) return null;
+    let sum = 0;
+    const start = Math.max(1, bars.length - period);
+    for (let i = start; i < bars.length; i++) {
+      const b = bars[i], p = bars[i - 1];
+      sum += Math.max(b.h - b.l, Math.abs(b.h - p.c), Math.abs(b.l - p.c));
+    }
+    return sum / (bars.length - start);
+  }
+
+  function findSwings(bars, win = 2) {
+    const highs = [], lows = [];
+    if (!bars || bars.length < win * 2 + 1) return { highs, lows };
+    for (let i = win; i < bars.length - win; i++) {
+      let isH = true, isL = true;
+      for (let j = 1; j <= win; j++) {
+        if (bars[i].h <= bars[i - j].h || bars[i].h < bars[i + j].h) isH = false;
+        if (bars[i].l >= bars[i - j].l || bars[i].l > bars[i + j].l) isL = false;
+      }
+      if (isH) highs.push({ idx: i, price: bars[i].h, t: bars[i].t });
+      if (isL) lows.push({ idx: i, price: bars[i].l, t: bars[i].t });
+    }
+    return { highs, lows };
+  }
+
+  // Candlestick patterns per Trading Adda PDF p.67–71
+  function detectCandlestick(bars) {
+    const n = bars ? bars.length : 0;
+    if (n < 2) return { tags: [], primary: null };
+    const b = bars[n - 1];
+    const p = bars[n - 2];
+    const body = Math.abs(b.c - b.o);
+    const range = Math.max(b.h - b.l, 1e-9);
+    const upWick = b.h - Math.max(b.o, b.c);
+    const dnWick = Math.min(b.o, b.c) - b.l;
+    const pBody = Math.abs(p.c - p.o);
+    const tags = [];
+
+    const isDoji = body <= range * 0.12;
+    const isHammer = body > 0 && dnWick >= body * 2 && upWick <= Math.max(body * 0.6, range * 0.15);
+    const isShootingStar = body > 0 && upWick >= body * 2 && dnWick <= Math.max(body * 0.6, range * 0.15);
+    const isBullEngulf = p.c < p.o && b.c > b.o && b.o <= p.c && b.c >= p.o && body > pBody * 1.02;
+    const isBearEngulf = p.c > p.o && b.c < b.o && b.o >= p.c && b.c <= p.o && body > pBody * 1.02;
+
+    if (isBullEngulf) tags.push({ id: 'bull_engulf', label: 'Bullish Engulfing', side: 'buy', desc: 'Nhấn chìm tăng (tr.69)' });
+    if (isBearEngulf) tags.push({ id: 'bear_engulf', label: 'Bearish Engulfing', side: 'sell', desc: 'Nhấn chìm giảm (tr.70)' });
+    if (isHammer) tags.push({ id: 'hammer', label: b.c >= b.o ? 'Hammer (Xanh)' : 'Hammer (Đỏ)', side: 'buy', desc: 'Râu dưới ≥ 2× thân (tr.67)' });
+    if (isShootingStar) tags.push({ id: 'shooting_star', label: b.c < b.o ? 'Shooting Star (Đỏ)' : 'Shooting Star (Xanh)', side: 'sell', desc: 'Râu trên ≥ 2× thân (tr.68)' });
+    if (isDoji) tags.push({ id: 'doji', label: 'Doji', side: 'flat', desc: 'Lưỡng lự / cảnh báo đảo chiều (tr.71)' });
+
+    return {
+      tags,
+      primary: tags[0] || null,
+      body, range, upWick, dnWick,
+      wickRatio: +(Math.max(upWick, dnWick) / range * 100).toFixed(0),
+      isBullEngulf, isBearEngulf, isHammer, isShootingStar, isDoji,
+      closeTime: b.t
+    };
+  }
+
+  // Linear regression slope helper for trendline/channel detection
+  function slopeOf(pts) {
+    if (!pts || pts.length < 2) return 0;
+    const n = pts.length;
+    let sx = 0, sy = 0, sxy = 0, sxx = 0;
+    for (const pt of pts) {
+      sx += pt.idx; sy += pt.price;
+      sxy += pt.idx * pt.price; sxx += pt.idx * pt.idx;
+    }
+    const den = n * sxx - sx * sx;
+    return Math.abs(den) < 1e-9 ? 0 : (n * sxy - sx * sy) / den;
+  }
+
+  // 19 Price Action Setups catalog (Trading Adda PDF p.3–52)
+  const PA_CATALOG = [
+    { num: 1, code: 'PA-01', side: 'buy', cat: 'trap', page: 'p.3–4', name: 'Bullish Channel + Selling Trap', smc: 'SSL Sweep + Channel Break', rule: 'Kênh giảm bị phá đáy giả (Selling Trap). BUY khi nến M15 đóng cửa trên trendline trên. SL dưới đáy trap.' },
+    { num: 2, code: 'PA-02', side: 'buy', cat: 'break', page: 'p.5–6', name: 'Box Range Higher High Breakout', smc: 'External Range BOS', rule: 'Giá đi ngang trong hộp, xuất hiện chuỗi Higher High/Higher Low. BUY khi phá đỉnh hộp trước đó, SL ngắn dưới HL.' },
+    { num: 3, code: 'PA-03', side: 'buy', cat: 'rev', page: 'p.7–8', name: 'Break & Retest Support + Bullish Engulfing', smc: 'Breaker / Flip Retest', rule: 'Sau khi phá kháng cự, không đuổi giá. Chờ giá hồi về hỗ trợ cũ + nến Bullish Engulfing & cấu trúc HH mới BUY.' },
+    { num: 4, code: 'PA-04', side: 'sell', cat: 'trap', page: 'p.9–12', name: 'Rising Neckline Pullback + Bearish RSI Div', smc: 'HTF Bearish + IDM Sweep', rule: 'Trong xu hướng giảm, giá hồi lên chạm đường viền cổ nhưng RSI hạ dần. SELL khi gãy neckline, TP đáy cũ.' },
+    { num: 5, code: 'PA-05', side: 'sell', cat: 'trap', page: 'p.13–16', name: 'Breakout Trap (Fakeout) + Bearish RSI Div', smc: 'BSL Sweep / Failed Break', rule: 'Giá phá đỉnh khiến phe mua FOMO nhưng RSI phân kỳ giảm. Tìm cơ hội SELL khi đóng ngược lại vào biên.' },
+    { num: 6, code: 'PA-06', side: 'sell', cat: 'rev', page: 'p.17–18', name: 'Double Top Breakdown', smc: 'EQH Sweep + MSS', rule: 'Hai đỉnh ngang nhau kèm đường viền cổ ngang hoặc dốc lên. SELL ngay khi nến đóng gãy neckline.' },
+    { num: 7, code: 'PA-07', side: 'buy', cat: 'trap', page: 'p.19–21', name: 'Support Liquidity Grab (Selling Trap)', smc: 'SSL Sweep + Return Close', rule: 'Quét râu phá giả dưới hỗ trợ (bẫy bán) rồi đóng ngược lại lên trên. BUY, SL dưới râu thấp nhất, TP đỉnh cũ.' },
+    { num: 8, code: 'PA-08', side: 'both', cat: 'break', page: 'p.22–24', name: 'Morning 1st 15M Candle Breakout (ORB)', smc: 'Session Range Break', rule: 'Đánh dấu High/Low nến M15 đầu phiên. Chờ nến đóng phá lên/xuống biên đầu tiên để theo hướng momentum về mức cũ.' },
+    { num: 9, code: 'PA-09', side: 'buy', cat: 'trap', page: 'p.25–26', name: 'Demand Zone + Selling Trap', smc: 'Demand OB + Sweep', rule: 'Giá quay lại vùng cầu (Demand), tạo cú phá giả xuống dưới (Selling Trap). BUY khi phục hồi, SL dưới đáy trap.' },
+    { num: 10, code: 'PA-10', side: 'buy', cat: 'rev', page: 'p.27–29', name: 'Inverse Head & Shoulders', smc: 'SSL Sweep + CHoCH→BOS', rule: 'Vai trái → Đầu thấp hơn → Vai phải cao hơn. BUY khi phá neckline. T1: SL dưới vai phải; T2: SL dưới đầu.' },
+    { num: 11, code: 'PA-11', side: 'buy', cat: 'break', page: 'p.30–32', name: 'Trendline Break (Wait for Retest)', smc: 'Internal → External Shift', rule: 'Không bắt đáy ngay cú bật đầu. Chờ nến đóng trên trendline giảm + retest giữ vững/tạo HL mới BUY.' },
+    { num: 12, code: 'PA-12', side: 'sell', cat: 'trap', page: 'p.33–35', name: 'Double Top at Resistance + Bearish RSI Div', smc: 'Premium BSL + Divergence', rule: 'Sau nhịp tăng mạnh đừng mua breakout ngay. Khi xuất hiện Double Top + phân kỳ giảm RSI tại kháng cự → SELL.' },
+    { num: 13, code: 'PA-13', side: 'buy', cat: 'trap', page: 'p.36–38', name: 'Symmetrical Triangle Shakeout', smc: 'SSL Inducement + Expansion', rule: 'Tam giác cân nén giá, rũ bỏ phá giả cạnh dưới (đừng bán!) rồi bật phá cạnh trên → BUY về đỉnh tam giác.' },
+    { num: 14, code: 'PA-14', side: 'buy', cat: 'rev', page: 'p.39–41', name: 'HH/HL Reversal & Double Bottom Break', smc: 'Bullish CHoCH + BOS', rule: 'Từ chuỗi LH/LL chuyển sang tạo Higher Low & 2 đáy. BUY khi nến đóng phá đỉnh ngang (neckline).' },
+    { num: 15, code: 'PA-15', side: 'buy', cat: 'break', page: 'p.42–43', name: 'Long Descending Trendline Breakout', smc: 'Trendline Liquidity Break', rule: 'Đường xu hướng giảm chạm nhiều lần bị phá dứt khoát bởi nến xanh mạnh. BUY, SL dưới nến phá vỡ/đáy gần.' },
+    { num: 16, code: 'PA-16', side: 'buy', cat: 'break', page: 'p.44–45', name: 'Consolidation Range Breakout', smc: 'Range Expansion', rule: 'Giá tích lũy ngang giữ chắc 2 biên trên/dưới. BUY khi đóng nến & retest thành công phía trên kháng cự hộp.' },
+    { num: 17, code: 'PA-17', side: 'sell', cat: 'rev', page: 'p.46–48', name: 'Resistance Bearish Engulfing Rejection', smc: 'Supply / Rejection Block', rule: 'Giá chạm kháng cự mạnh xuất hiện nến Bearish Engulfing rõ rệt. SELL sau khi xác nhận, SL trên đỉnh cặp nến.' },
+    { num: 18, code: 'PA-18', side: 'buy', cat: 'break', page: 'p.49–50', name: 'Resistance Break & Support Retest Flip', smc: 'BOS + Mitigation Retest', rule: 'Nến đóng phá kháng cự ngang, sau đó giá pullback retest sạch không gãy hỗ trợ mới → BUY theo nhịp tiếp diễn.' },
+    { num: 19, code: 'PA-19', side: 'buy', cat: 'break', page: 'p.51–52', name: 'Major Falling Trendline Continuation', smc: 'HTF Structure Align', rule: 'Phá vỡ đường giảm dài hạn sau giai đoạn cạn lực bán. BUY khi xác nhận đóng nến trên trendline, SL dưới đáy gần.' }
+  ];
+
+  // Live M15 context & 19 PA pattern evaluation
+  function evaluateContext(sym) {
+    const b = _bridge();
+    const ctx = b && typeof b.getContext === 'function' ? b.getContext(sym) : null;
+    if (!ctx || !ctx.m15 || ctx.m15.length < 30) {
+      return { ok: false, sym, reason: 'Thiếu nến M15 đã đóng (cần ≥ 30 nến).' };
+    }
+    const m15 = ctx.m15;
+    const h1 = ctx.h1 || [];
+    const h4 = ctx.h4 || [];
+    const d1 = ctx.d1 || [];
+    const lastIdx = m15.length - 1;
+    const last = m15[lastIdx];
+    const px = Number.isFinite(ctx.livePrice) && ctx.livePrice > 0 ? ctx.livePrice : last.c;
+    const atr = calcAtr(m15, 14) || Math.max(px * 0.002, 0.5);
+    const rsi = calcRsi(m15, 14);
+    const lastRsi = rsi[lastIdx];
+    const candle = detectCandlestick(m15);
+
+    // Context range: prefer H1 closed (last 60), else M15 (last 96)
+    const rangeBars = h1.length >= 24 ? h1.slice(-60) : m15.slice(-96);
+    const extHi = Math.max(...rangeBars.map(x => x.h));
+    const extLo = Math.min(...rangeBars.map(x => x.l));
+    const eq = (extHi + extLo) / 2;
+    const posPct = extHi > extLo ? (px - extLo) / (extHi - extLo) : 0.5;
+    const zoneLabel = posPct >= 0.55 ? 'PREMIUM' : (posPct <= 0.45 ? 'DISCOUNT' : 'MID-RANGE');
+
+    // M15 swings & tolerances
+    const sw = findSwings(m15.slice(-80), 2);
+    const offset = Math.max(0, m15.length - 80);
+    const highs = sw.highs.map(s => ({ ...s, idx: s.idx + offset }));
+    const lows = sw.lows.map(s => ({ ...s, idx: s.idx + offset }));
+    const tol = Math.max(atr * 0.35, 1e-6);
+
+    // PDH/PDL (UTC+7)
+    const todayKey = _dayKeyVn(last.t);
+    let pdh = null, pdl = null, prevDay = null;
+    for (let i = m15.length - 1; i >= 0; i--) {
+      const dk = _dayKeyVn(m15[i].t);
+      if (dk < todayKey) {
+        if (!prevDay) prevDay = dk;
+        if (dk !== prevDay) break;
+        pdh = pdh === null ? m15[i].h : Math.max(pdh, m15[i].h);
+        pdl = pdl === null ? m15[i].l : Math.min(pdl, m15[i].l);
+      }
+    }
+
+    // Asia High/Low (07:00-14:00 UTC+7) & ORB 1st 15M candle of session
+    let asiaHi = null, asiaLo = null;
+    let first15m = null;
+    for (let i = Math.max(0, m15.length - 96); i < m15.length; i++) {
+      const bar = m15[i];
+      if (_dayKeyVn(bar.t) === todayKey) {
+        const hr = new Date(bar.t + VN_SHIFT_MS).getUTCHours();
+        if (hr >= 7 && hr < 14) {
+          asiaHi = asiaHi === null ? bar.h : Math.max(asiaHi, bar.h);
+          asiaLo = asiaLo === null ? bar.l : Math.min(asiaLo, bar.l);
+        }
+        if (!first15m && hr >= 7) first15m = bar;
+      }
+    }
+
+    // EQH / EQL detection
+    let hasEqh = false, hasEql = false;
+    if (highs.length >= 2) {
+      const h1p = highs[highs.length - 1], h2p = highs[highs.length - 2];
+      if (Math.abs(h1p.price - h2p.price) <= tol) hasEqh = true;
+    }
+    if (lows.length >= 2) {
+      const l1p = lows[lows.length - 1], l2p = lows[lows.length - 2];
+      if (Math.abs(l1p.price - l2p.price) <= tol) hasEql = true;
+    }
+
+    // Bearish RSI divergence on last 2 swing highs
+    let bearRsiDiv = false, bullRsiDiv = false;
+    if (highs.length >= 2) {
+      const a = highs[highs.length - 2], c = highs[highs.length - 1];
+      if (c.price >= a.price - tol * 0.3 && rsi[a.idx] !== null && rsi[c.idx] !== null && rsi[c.idx] < rsi[a.idx] - 2.5) {
+        bearRsiDiv = true;
+      }
+    }
+    if (lows.length >= 2) {
+      const a = lows[lows.length - 2], c = lows[lows.length - 1];
+      if (c.price <= a.price + tol * 0.3 && rsi[a.idx] !== null && rsi[c.idx] !== null && rsi[c.idx] > rsi[a.idx] + 2.5) {
+        bullRsiDiv = true;
+      }
+    }
+
+    // Recent trendline slopes
+    const hiSlope = highs.length >= 3 ? slopeOf(highs.slice(-3)) : (highs.length >= 2 ? slopeOf(highs.slice(-2)) : 0);
+    const loSlope = lows.length >= 3 ? slopeOf(lows.slice(-3)) : (lows.length >= 2 ? slopeOf(lows.slice(-2)) : 0);
+    const recent30 = m15.slice(-30);
+    const boxHi = Math.max(...recent30.slice(0, -1).map(x => x.h));
+    const boxLo = Math.min(...recent30.slice(0, -1).map(x => x.l));
+    const boxRange = boxHi - boxLo;
+    const isTightBox = boxRange <= atr * 7.5;
+
+    const smc18 = ctx.smc18 || null;
+    const kz = ctx.killzone || null;
+
+    // Evaluate all 19 PA setups live
+    const paResults = PA_CATALOG.map(item => {
+      let status = 'IDLE'; // 'MATCH' | 'WATCH' | 'IDLE'
+      let liveNote = '';
+      const prevH = highs.length ? highs[highs.length - 1].price : boxHi;
+      const prevL = lows.length ? lows[lows.length - 1].price : boxLo;
+      const prev2H = highs.length >= 2 ? highs[highs.length - 2].price : prevH;
+      const prev2L = lows.length >= 2 ? lows[lows.length - 2].price : prevL;
+      const sweptLow = last.l < prevL && last.c > prevL;
+      const sweptHigh = last.h > prevH && last.c < prevH;
+
+      switch (item.num) {
+        case 1:
+          if (hiSlope < 0 && loSlope < 0 && last.c > prevH) { status = 'MATCH'; liveNote = 'Đóng trên đỉnh kênh giảm sau nhịp rũ!'; }
+          else if (hiSlope < 0 && loSlope < 0) { status = 'WATCH'; liveNote = 'Đang có kênh giảm (chờ bẫy bán/break lên).'; }
+          break;
+        case 2:
+          if (isTightBox && last.c > boxHi) { status = 'MATCH'; liveNote = `Phá đóng trên hộp ${_fmtP(boxHi, sym)}`; }
+          else if (isTightBox && last.c > (boxHi + boxLo) / 2) { status = 'WATCH'; liveNote = `Hộp [${_fmtP(boxLo, sym)}–${_fmtP(boxHi, sym)}]`; }
+          break;
+        case 3:
+          if (prevL > prev2L && Math.abs(last.l - prev2H) <= atr * 0.8 && (candle.isBullEngulf || candle.isHammer)) {
+            status = 'MATCH'; liveNote = `Retest ${_fmtP(prev2H, sym)} + ${candle.primary?.label || 'nến tăng'}`;
+          } else if (Math.abs(px - prev2H) <= atr * 0.8) {
+            status = 'WATCH'; liveNote = 'Giá sát vùng hỗ trợ flip cũ.';
+          }
+          break;
+        case 4:
+          if (loSlope > 0 && bearRsiDiv && last.c < prevL) { status = 'MATCH'; liveNote = 'Gãy neckline + phân kỳ giảm RSI!'; }
+          else if (loSlope > 0 && bearRsiDiv) { status = 'WATCH'; liveNote = `RSI Div giảm (RSI ${lastRsi ? lastRsi.toFixed(1) : '—'})`; }
+          break;
+        case 5:
+          if (sweptHigh && bearRsiDiv) { status = 'MATCH'; liveNote = 'Fakeout phá đỉnh + RSI phân kỳ giảm!'; }
+          else if (sweptHigh || bearRsiDiv) { status = 'WATCH'; liveNote = sweptHigh ? 'Vừa quét đỉnh đóng ngược vào.' : 'Có phân kỳ giảm RSI.'; }
+          break;
+        case 6:
+          if (hasEqh && last.c < prevL) { status = 'MATCH'; liveNote = 'Double Top đã gãy neckline!'; }
+          else if (hasEqh) { status = 'WATCH'; liveNote = `EQH quanh ${_fmtP(prevH, sym)} (chờ gãy neckline)`; }
+          break;
+        case 7:
+          if (sweptLow) { status = 'MATCH'; liveNote = `Quét râu dưới ${_fmtP(prevL, sym)} đóng ngược lên!`; }
+          else if (Math.abs(px - prevL) <= atr * 0.6) { status = 'WATCH'; liveNote = `Sát hỗ trợ ${_fmtP(prevL, sym)}`; }
+          break;
+        case 8:
+          if (first15m) {
+            if (last.c > first15m.h) { status = 'MATCH'; liveNote = `Phá LÊN High M15 đầu (${_fmtP(first15m.h, sym)})`; }
+            else if (last.c < first15m.l) { status = 'MATCH'; liveNote = `Phá XUỐNG Low M15 đầu (${_fmtP(first15m.l, sym)})`; }
+            else { status = 'WATCH'; liveNote = `Biên 15M đầu [${_fmtP(first15m.l, sym)}–${_fmtP(first15m.h, sym)}]`; }
+          }
+          break;
+        case 9:
+          if (posPct <= 0.4 && (sweptLow || (pdl !== null && last.l < pdl && last.c > pdl))) {
+            status = 'MATCH'; liveNote = 'Vùng Demand + bẫy bán đóng phục hồi!';
+          } else if (posPct <= 0.4) { status = 'WATCH'; liveNote = 'Giá đang ở vùng Discount/Demand.'; }
+          break;
+        case 10:
+          if (lows.length >= 3) {
+            const [L, H, R] = lows.slice(-3);
+            if (H.price < L.price && H.price < R.price && last.c > prevH) { status = 'MATCH'; liveNote = 'Vai-Đầu-Vai ngược đã phá cổ!'; }
+            else if (H.price < L.price && H.price < R.price) { status = 'WATCH'; liveNote = 'Đang hình thành vai phải I-H&S.'; }
+          }
+          break;
+        case 11:
+          if (hiSlope < 0 && last.c > prevH && candle.isBullEngulf) { status = 'MATCH'; liveNote = 'Phá TL giảm + nến tăng xác nhận!'; }
+          else if (hiSlope < 0 && px > prevL && px <= prevH) { status = 'WATCH'; liveNote = 'Chờ đóng vượt TL giảm + retest.'; }
+          break;
+        case 12:
+          if (posPct >= 0.6 && hasEqh && bearRsiDiv) { status = 'MATCH'; liveNote = 'Double Top kháng cự + RSI phân kỳ giảm!'; }
+          else if (posPct >= 0.6 && (hasEqh || bearRsiDiv)) { status = 'WATCH'; liveNote = 'Vùng Premium có tín hiệu suy yếu.'; }
+          break;
+        case 13:
+          if (hiSlope < 0 && loSlope > 0 && last.c > prevH) { status = 'MATCH'; liveNote = 'Tam giác cân phá LÊN sau nén!'; }
+          else if (hiSlope < 0 && loSlope > 0) { status = 'WATCH'; liveNote = 'Giá đang nén trong tam giác cân.'; }
+          break;
+        case 14:
+          if (hasEql && prevL >= prev2L - tol * 0.4 && last.c > prevH) { status = 'MATCH'; liveNote = 'Double Bottom + HL phá đỉnh!'; }
+          else if (hasEql || bullRsiDiv) { status = 'WATCH'; liveNote = `EQL quanh ${_fmtP(prevL, sym)}${bullRsiDiv ? ' + RSI↑' : ''}`; }
+          break;
+        case 15:
+          if (highs.length >= 3 && hiSlope < 0 && last.c > prevH && last.c > last.o) { status = 'MATCH'; liveNote = 'Nến xanh đóng phá TL giảm dài!'; }
+          else if (highs.length >= 3 && hiSlope < 0) { status = 'WATCH'; liveNote = 'Đang theo dõi trendline giảm 3 chạm.'; }
+          break;
+        case 16:
+          if (isTightBox && last.c > boxHi) { status = 'MATCH'; liveNote = `Breakout hộp ngang ${_fmtP(boxHi, sym)}`; }
+          else if (isTightBox) { status = 'WATCH'; liveNote = `Tích lũy biên hẹp (${(boxRange / atr).toFixed(1)}×ATR)`; }
+          break;
+        case 17:
+          if (posPct >= 0.55 && (candle.isBearEngulf || candle.isShootingStar)) {
+            status = 'MATCH'; liveNote = `Kháng cự + ${candle.primary?.label || 'nến từ chối giảm'}!`;
+          } else if (posPct >= 0.65) { status = 'WATCH'; liveNote = 'Sát kháng cự (chờ Bearish Engulfing).'; }
+          break;
+        case 18:
+          if (last.c > prevH && last.l <= prevH + atr * 0.35 && last.c > last.o) {
+            status = 'MATCH'; liveNote = `Break & giữ trên ${_fmtP(prevH, sym)}`;
+          } else if (px > prevH && Math.abs(px - prevH) <= atr * 0.9) {
+            status = 'WATCH'; liveNote = 'Chờ retest kháng cự thành hỗ trợ.';
+          }
+          break;
+        case 19:
+          if (hiSlope < 0 && last.c > prevH && (smc18 && smc18.dominant === 'long')) {
+            status = 'MATCH'; liveNote = 'Đồng thuận phá TL giảm + SMC BUY!';
+          } else if (hiSlope < 0 && last.c > prevH) { status = 'WATCH'; liveNote = 'Vừa phá TL giảm (cần đồng thuận HTF).'; }
+          break;
+      }
+      return { ...item, status, liveNote };
+    });
+
+    const paMatches = paResults.filter(x => x.status === 'MATCH');
+    const paWatches = paResults.filter(x => x.status === 'WATCH');
+
+    // Auto signals for the 14-item Pre-Chart Checklist (SMC Master Guide p.45)
+    const hasLiq = Boolean(pdh !== null || pdl !== null || asiaHi !== null || asiaLo !== null || hasEqh || hasEql);
+    const hasPoi = Boolean(smc18 && smc18.matchedCount > 0);
+    const hasCloseConfirm = Boolean((smc18 && smc18.isConfirmed) || paMatches.length > 0);
+    const inMidRange = zoneLabel === 'MID-RANGE';
+    const hasConflict = Boolean(smc18 && smc18.conflict);
+
+    // 4-category Confluence (Anti double-counting, PDF p.38)
+    const conf = {
+      location: !inMidRange && (zoneLabel === 'PREMIUM' || zoneLabel === 'DISCOUNT'),
+      event: hasLiq && (paMatches.some(x => x.cat === 'trap') || Boolean(smc18 && (smc18.independentFamilies || []).includes('Liquidity'))),
+      trigger: hasCloseConfirm,
+      feasibility: Boolean((smc18 && smc18.topPlan && smc18.topPlan.rr2 >= 2.0) || paMatches.length > 0)
+    };
+    const confCount = Object.values(conf).filter(Boolean).length;
+
+    return {
+      ok: true, sym, tf: ctx.tf || '15m', source: ctx.dataSource || 'live',
+      px, atr, lastRsi, lastTime: last.t,
+      extHi, extLo, eq, posPct, zoneLabel, inMidRange,
+      pdh, pdl, asiaHi, asiaLo, hasEqh, hasEql, bearRsiDiv, bullRsiDiv,
+      first15m, candle, smc18, kz,
+      paResults, paMatches, paWatches,
+      hasLiq, hasPoi, hasCloseConfirm, hasConflict,
+      conf, confCount
+    };
+  }
+
+  // Checklist item definitions (exact 14 items from SMC Master Guide p.45)
+  const CHECKLIST_DEF = {
+    context: [
+      { id: 'c1', label: '1. Ghi nhận Mã, Nguồn dữ liệu & Múi giờ (UTC+7)', autoFn: c => `${c.sym} · ${c.source} · UTC+7`, defaultAuto: c => c.ok },
+      { id: 'c2', label: '2. Đã chọn Khung bối cảnh (HTF)', autoFn: c => 'H1/H4 → thực thi M15', defaultAuto: c => c.ok },
+      { id: 'c3', label: '3. Đã đánh dấu External High / Low & Equilibrium 50%', autoFn: c => c.ok ? `H:${_fmtP(c.extHi, c.sym)} · EQ:${_fmtP(c.eq, c.sym)} · L:${_fmtP(c.extLo, c.sym)}` : '—', defaultAuto: c => c.ok },
+      { id: 'c4', label: '4. Vị trí hiện tại rõ ràng (Premium / Discount, tránh Mid-range)', autoFn: c => c.ok ? `${c.zoneLabel} (${(c.posPct * 100).toFixed(0)}%)` : '—', defaultAuto: c => c.ok && !c.inMidRange },
+      { id: 'c5', label: '5. Đánh dấu thanh khoản nội bộ & ngoại biên (BSL/SSL · EQH/L · PDH/L · Á)', autoFn: c => c.ok ? [c.pdh ? 'PDH/L' : '', c.asiaHi ? 'Á' : '', c.hasEqh ? 'EQH' : '', c.hasEql ? 'EQL' : ''].filter(Boolean).join(' · ') || 'Đang quét' : '—', defaultAuto: c => c.hasLiq },
+      { id: 'c6', label: '6. Đã xác định Vùng quan tâm (POI: OB / Demand / Supply / FVG / Breaker)', autoFn: c => c.smc18 ? `${c.smc18.matchedCount}/18 mẫu SMC hoạt động` : 'Cần kiểm tra tay', defaultAuto: c => c.hasPoi },
+      { id: 'c7', label: '7. Đã viết kịch bản & mức hủy (Invalidation) trước khi vào lệnh', autoFn: () => 'Tự xác nhận trước entry', defaultAuto: () => false }
+    ],
+    exec: [
+      { id: 'e1', label: '8. Trigger quan sát được & ĐÓNG NẾN xác nhận (không tính quét râu)', autoFn: c => c.hasCloseConfirm ? `Có (${c.paMatches.length} PA · ${c.smc18?.confirmedCount || 0} SMC)` : 'Chưa đóng nến XN', defaultAuto: c => c.hasCloseConfirm },
+      { id: 'e2', label: '9. Ghi rõ loại lệnh vào & giả định khớp (Market / Limit / Retest)', autoFn: c => c.smc18?.topPlan?.entryType || 'Ghi rõ trong tab Vốn/NK', defaultAuto: c => Boolean(c.smc18?.topPlan?.entryType) },
+      { id: 'e3', label: '10. Đã xác định SL theo cấu trúc (không ép R:R) & TP mục tiêu', autoFn: c => c.smc18?.topPlan ? `E:${_fmtP(c.smc18.topPlan.entry, c.sym)} · SL:${_fmtP(c.smc18.topPlan.sl, c.sym)}` : 'Nhập ở tab Vốn & NK', defaultAuto: c => Boolean(c.smc18?.topPlan) },
+      { id: 'e4', label: '11. Đã tính khoảng cách điểm, giá trị/điểm & phí/spread (R thực tế)', autoFn: () => 'Kiểm tra ở tab Vốn & NK', defaultAuto: () => false },
+      { id: 'e5', label: '12. Đã định nghĩa trước luật "Không vào lệnh" (No-setup rule)', autoFn: c => c.hasConflict ? '⚠ SMC CONFLICT → ĐỨNG NGOÀI' : (c.inMidRange ? '⚠ MID-RANGE → Hạn chế' : 'Không xung đột'), defaultAuto: c => !c.hasConflict },
+      { id: 'e6', label: '13. Kiểm tra hạn chế tin tức / phiên (Killzone) & thiếu dữ liệu', autoFn: c => c.kz && c.kz.name ? `Phiên: ${c.kz.name}` : 'Chủ động kiểm tra lịch tin', defaultAuto: c => false },
+      { id: 'e7', label: '14. Đã lưu ảnh chart / kế hoạch trước khi nến tương lai chạy', autoFn: () => 'Bắt buộc cho nhật ký backtest', defaultAuto: () => false }
+    ]
+  };
+
+  function getChecklistState(sym) {
+    const all = _loadJson(CHECKLIST_KEY, {});
+    if (!all[sym]) all[sym] = { manual: {}, note: '', outcomeOverride: 'auto' };
+    return all[sym];
+  }
+  function saveChecklistState(sym, obj) {
+    const all = _loadJson(CHECKLIST_KEY, {});
+    all[sym] = obj;
+    _saveJson(CHECKLIST_KEY, all);
+  }
+
+  function getCalcState() {
+    return _loadJson(CALC_KEY, {
+      riskUsd: 50,
+      valPerPt: 1,
+      entry: '',
+      sl: '',
+      tp: '',
+      costR: 0.08,
+      winRate: 45,
+      avgWinR: 2.0,
+      avgLossR: 1.0
+    });
+  }
+  function saveCalcState(obj) { _saveJson(CALC_KEY, obj); }
+
+  function loadJournal() { return _loadJson(JOURNAL_KEY, []); }
+  function saveJournal(arr) { _saveJson(JOURNAL_KEY, arr); }
+
+  function loadNotes() { return _loadJson(NOTES_KEY, { question: '', nextTest: '' }); }
+  function saveNotes(obj) { _saveJson(NOTES_KEY, obj); }
+
+  function calcJournalStats(list) {
+    const closed = list.filter(x => x.status === 'WIN' || x.status === 'LOSS');
+    const wins = closed.filter(x => x.status === 'WIN');
+    const losses = closed.filter(x => x.status === 'LOSS');
+    const open = list.filter(x => x.status === 'OPEN').length;
+    const noFill = list.filter(x => x.status === 'NO-FILL').length;
+    const skipped = list.filter(x => x.status === 'SKIPPED').length;
+    const netR = closed.reduce((s, x) => s + (Number(x.netR) || 0), 0);
+    const avgWin = wins.length ? wins.reduce((s, x) => s + (Number(x.netR) || 0), 0) / wins.length : 0;
+    const avgLoss = losses.length ? Math.abs(losses.reduce((s, x) => s + (Number(x.netR) || 0), 0) / losses.length) : 0;
+    const wr = closed.length ? (wins.length / closed.length) * 100 : 0;
+    const adhered = list.filter(x => x.adherence === 'YES').length;
+    const adherencePct = list.length ? (adhered / list.length) * 100 : 0;
+    let peak = 0, eq = 0, maxDd = 0;
+    for (const t of closed) {
+      eq += (Number(t.netR) || 0);
+      if (eq > peak) peak = eq;
+      if (peak - eq > maxDd) maxDd = peak - eq;
+    }
+    return { total: list.length, closed: closed.length, wins: wins.length, losses: losses.length, open, noFill, skipped, wr, avgWin, avgLoss, netR, maxDd, adherencePct };
+  }
+
+  // ===== Render functions =====
+  function renderChecklistTab(c) {
+    const st = getChecklistState(c.sym);
+    const evalItem = (item) => {
+      const hasManual = Object.prototype.hasOwnProperty.call(st.manual, item.id);
+      const checked = hasManual ? Boolean(st.manual[item.id]) : (c.ok ? Boolean(item.defaultAuto(c)) : false);
+      return { ...item, checked, isAuto: !hasManual, autoTxt: item.autoFn(c) };
+    };
+    const ctxItems = CHECKLIST_DEF.context.map(evalItem);
+    const exItems = CHECKLIST_DEF.exec.map(evalItem);
+    const ctxOk = ctxItems.filter(x => x.checked).length;
+    const exOk = exItems.filter(x => x.checked).length;
+    const totalOk = ctxOk + exOk;
+
+    let outcome = 'INSUFFICIENT INFO';
+    let outCls = 'spb-out-ins';
+    if (!c.ok) {
+      outcome = 'INSUFFICIENT INFO'; outCls = 'spb-out-ins';
+    } else if (c.hasConflict || (c.inMidRange && c.confCount < 3)) {
+      outcome = 'NO SETUP'; outCls = 'spb-out-no';
+    } else if (totalOk >= 10 && c.confCount >= 3) {
+      outcome = 'QUALIFY'; outCls = 'spb-out-ok';
+    } else if (ctxOk >= 5 && exOk >= 3) {
+      outcome = 'WAIT CONFIRM'; outCls = 'spb-out-ins';
+    } else {
+      outcome = 'NO SETUP'; outCls = 'spb-out-no';
+    }
+
+    const rowHtml = (it) => `
+      <label class="spb-chk-row ${it.checked ? 'is-ok' : ''}">
+        <input type="checkbox" data-spbchk="${it.id}" ${it.checked ? 'checked' : ''} />
+        <div class="spb-chk-txt">
+          <div class="spb-chk-lbl">${_esc(it.label)}</div>
+          <div class="spb-chk-sub">${it.isAuto ? '<span class="spb-auto-tag">AUTO</span> ' : '<span class="spb-man-tag">TAY</span> '}${_esc(it.autoTxt)}</div>
+        </div>
+      </label>`;
+
+    const cf = c.conf || {};
+    const confBar = `
+      <div class="spb-conf-strip" title="Chống đếm trùng Confluence (SMC Master Guide tr.38): mỗi nhóm chỉ tính tối đa 1 lần">
+        <span class="spb-cf ${cf.location ? 'on' : ''}">1. Location</span>
+        <span class="spb-cf ${cf.event ? 'on' : ''}">2. Event</span>
+        <span class="spb-cf ${cf.trigger ? 'on' : ''}">3. Trigger</span>
+        <span class="spb-cf ${cf.feasibility ? 'on' : ''}">4. Feasibility</span>
+      </div>`;
+
+    return `
+      <div class="spb-verdict ${outCls}">
+        <div>
+          <b>Kết luận Pre-Chart: ${outcome}</b>
+          <div class="spb-v-sub">Đạt <b>${totalOk}/14</b> bước (Bối cảnh ${ctxOk}/7 · Thực thi ${exOk}/7) · Confluence <b>${c.confCount || 0}/4</b> nhóm độc lập</div>
+        </div>
+        <button type="button" class="spb-mini-btn" id="spbBtnResetChk" title="Đưa về trạng thái tự động">Auto</button>
+      </div>
+      ${confBar}
+      <div class="spb-grp-hd">A. BỐI CẢNH (CONTEXT) <span>${ctxOk}/7</span></div>
+      <div class="spb-chk-list">${ctxItems.map(rowHtml).join('')}</div>
+      <div class="spb-grp-hd">B. THỰC THI &amp; KIỂM CHỨNG (EXECUTION) <span>${exOk}/7</span></div>
+      <div class="spb-chk-list">${exItems.map(rowHtml).join('')}</div>
+      <textarea class="spb-textarea" id="spbChkNote" rows="2" placeholder="Ghi kịch bản & mức hủy (invalidation) trước khi vào lệnh…">${_esc(st.note || '')}</textarea>
+      <div class="spb-btn-row">
+        <button type="button" class="btn-sec spb-act-btn" id="spbBtnSendCalc">📐 Đẩy Entry/SL sang máy tính Vốn</button>
+        <button type="button" class="btn-sec spb-act-btn" id="spbBtnLogQuick">📝 Ghi vào Nhật ký R</button>
+      </div>
+    `;
+  }
+
+  function renderPaTab(c) {
+    const flt = ui.paFilter;
+    const list = (c.paResults || PA_CATALOG.map(x => ({ ...x, status: 'IDLE', liveNote: '' }))).filter(item => {
+      if (flt === 'all') return true;
+      if (flt === 'match') return item.status === 'MATCH';
+      if (flt === 'buy') return item.side === 'buy' || item.side === 'both';
+      if (flt === 'sell') return item.side === 'sell' || item.side === 'both';
+      return item.cat === flt;
+    });
+
+    const cd = c.candle;
+    const cdHtml = cd && cd.tags && cd.tags.length
+      ? cd.tags.map(t => `<span class="spb-cd-pill ${t.side}">🕯 ${t.label}</span>`).join(' ')
+      : `<span class="spb-cd-pill flat">🕯 Chưa có mẫu đảo chiều đặc biệt (râu ${cd ? cd.wickRatio : 0}%)</span>`;
+
+    const filters = [
+      ['all', `Tất cả (19)`],
+      ['match', `Khớp (${c.paMatches ? c.paMatches.length : 0})`],
+      ['buy', 'BUY'],
+      ['sell', 'SELL'],
+      ['trap', 'Trap/Bẫy'],
+      ['break', 'Breakout'],
+      ['rev', 'Đảo chiều']
+    ];
+
+    const rows = list.map(it => {
+      const sCls = it.status === 'MATCH' ? (it.side === 'sell' ? 'sell' : 'buy') : (it.status === 'WATCH' ? 'wait' : 'idle');
+      const sTxt = it.status === 'MATCH' ? 'KHỚP M15' : (it.status === 'WATCH' ? 'THEO DÕI' : 'CHỜ');
+      const sideBadge = it.side === 'buy' ? '<span class="spb-side buy">BUY</span>' : (it.side === 'sell' ? '<span class="spb-side sell">SELL</span>' : '<span class="spb-side both">2 CHIỀU</span>');
+      return `<div class="spb-pa-row ${it.status === 'MATCH' ? 'is-match' : (it.status === 'WATCH' ? 'is-watch' : '')}">
+        <div class="spb-pa-top">
+          <span class="spb-pa-name">${sideBadge} <b>${it.code}</b> ${_esc(it.name)} <em class="spb-pg">${it.page}</em></span>
+          <span class="spb-pill ${sCls}">${sTxt}</span>
+        </div>
+        <div class="spb-pa-rule">${_esc(it.rule)}</div>
+        <div class="spb-pa-meta">
+          <span class="spb-bridge-tag">↔ SMC: ${_esc(it.smc)}</span>
+          ${it.liveNote ? `<span class="spb-live-note">• ${_esc(it.liveNote)}</span>` : ''}
+        </div>
+      </div>`;
+    }).join('');
+
+    return `
+      <div class="spb-cd-strip">
+        <div class="spb-cd-lbl">Nến M15 đóng gần nhất (p.67–71):</div>
+        <div class="spb-cd-tags">${cdHtml}</div>
+        ${c.ok ? `<div class="spb-cd-info">RSI(14): <b>${c.lastRsi ? c.lastRsi.toFixed(1) : '—'}</b> ${c.bearRsiDiv ? '<span class="down">· Phân kỳ GIẢM</span>' : ''}${c.bullRsiDiv ? '<span class="up">· Phân kỳ TĂNG</span>' : ''} ${c.first15m ? `· ORB15M [${_fmtP(c.first15m.l, c.sym)}–${_fmtP(c.first15m.h, c.sym)}]` : ''}</div>` : ''}
+      </div>
+      <div class="spb-flt-row">
+        ${filters.map(([k, l]) => `<button type="button" class="spb-flt ${flt === k ? 'active' : ''}" data-spbflt="${k}">${l}</button>`).join('')}
+      </div>
+      <div class="spb-pa-list">${rows || '<div class="spb-empty">Không có setup Price Action nào khớp bộ lọc này.</div>'}</div>
+    `;
+  }
+
+  function renderJournalTab(c) {
+    const calc = getCalcState();
+    const list = loadJournal();
+    const stats = calcJournalStats(list);
+    const notes = loadNotes();
+
+    const entryNum = Number(calc.entry);
+    const slNum = Number(calc.sl);
+    const tpNum = Number(calc.tp);
+    const riskUsd = Math.max(0, Number(calc.riskUsd) || 0);
+    const valPerPt = Math.max(0.0001, Number(calc.valPerPt) || 1);
+    const costR = Number(calc.costR) || 0;
+    const dist = (Number.isFinite(entryNum) && Number.isFinite(slNum) && entryNum !== slNum) ? Math.abs(entryNum - slNum) : 0;
+    const reward = (Number.isFinite(entryNum) && Number.isFinite(tpNum) && entryNum !== tpNum) ? Math.abs(tpNum - entryNum) : 0;
+    const units = dist > 0 ? Math.floor((riskUsd / (dist * valPerPt)) * 100) / 100 : 0;
+    const rrPlan = dist > 0 && reward > 0 ? reward / dist : 0;
+
+    const wrDec = Math.max(0, Math.min(100, Number(calc.winRate) || 0)) / 100;
+    const avgW = Number(calc.avgWinR) || 0;
+    const avgL = Number(calc.avgLossR) || 0;
+    const grossE = wrDec * avgW - (1 - wrDec) * avgL;
+    const netE = grossE - costR;
+
+    const jRows = list.slice().reverse().slice(0, 30).map(t => {
+      const sCls = t.status === 'WIN' ? 'buy' : (t.status === 'LOSS' ? 'sell' : (t.status === 'OPEN' ? 'wait' : 'idle'));
+      const rTxt = (t.status === 'WIN' || t.status === 'LOSS') ? `${t.netR >= 0 ? '+' : ''}${Number(t.netR).toFixed(2)}R` : t.status;
+      return `<div class="spb-j-row">
+        <div class="spb-pa-top">
+          <span class="spb-pa-name"><b>${_esc(t.symLabel || t.sym)}</b> · ${_esc(t.model)}</span>
+          <span class="spb-pill ${sCls}">${rTxt}</span>
+        </div>
+        <div class="spb-pa-meta">
+          <span>${_fmtTimeVn(t.t)}</span> · E:${_esc(t.entry)} · SL:${_esc(t.sl)} · TP:${_esc(t.tp)} · Phí:${_esc(t.costR)}R · Tuân thủ: <b>${t.adherence === 'YES' ? 'Có' : 'Không'}</b>
+        </div>
+        ${t.note ? `<div class="spb-pa-rule">${_esc(t.note)}</div>` : ''}
+        <div class="spb-j-acts">
+          <button type="button" class="spb-mini-btn" data-spbj="win|${t.id}">WIN</button>
+          <button type="button" class="spb-mini-btn" data-spbj="loss|${t.id}">LOSS</button>
+          <button type="button" class="spb-mini-btn" data-spbj="nofill|${t.id}">NO-FILL</button>
+          <button type="button" class="spb-mini-btn" data-spbj="skip|${t.id}">SKIP</button>
+          <button type="button" class="spb-mini-btn" data-spbj="adh|${t.id}">${t.adherence === 'YES' ? '✓ Luật' : '✗ Luật'}</button>
+          <button type="button" class="spb-mini-btn" data-spbj="del|${t.id}">✕</button>
+        </div>
+      </div>`;
+    }).join('');
+
+    return `
+      <div class="spb-grp-hd">C. QUẢN LÝ VỐN &amp; KỲ VỌNG TOÁN HỌC (TR.43)</div>
+      <div class="spb-calc-grid">
+        <label>Ngân sách rủi ro ($)<input type="number" step="any" data-spbcalc="riskUsd" value="${_esc(calc.riskUsd)}" /></label>
+        <label>Giá trị / điểm / unit ($)<input type="number" step="any" data-spbcalc="valPerPt" value="${_esc(calc.valPerPt)}" /></label>
+        <label>Entry<input type="number" step="any" data-spbcalc="entry" value="${_esc(calc.entry)}" placeholder="${c.ok ? _fmtP(c.px, c.sym) : ''}" /></label>
+        <label>SL (cấu trúc)<input type="number" step="any" data-spbcalc="sl" value="${_esc(calc.sl)}" /></label>
+        <label>TP mục tiêu<input type="number" step="any" data-spbcalc="tp" value="${_esc(calc.tp)}" /></label>
+        <label>Phí/Spread (R)<input type="number" step="0.01" data-spbcalc="costR" value="${_esc(calc.costR)}" /></label>
+      </div>
+      <div class="spb-kpi-grid">
+        <div class="spb-kpi"><span>Khoảng SL</span><b>${dist ? dist.toFixed(2) : '—'}</b></div>
+        <div class="spb-kpi"><span>Khối lượng</span><b>${units ? units : '—'} unit</b></div>
+        <div class="spb-kpi"><span>R:R kế hoạch</span><b>${rrPlan ? '1:' + rrPlan.toFixed(2) : '—'}</b></div>
+        <div class="spb-kpi"><span>R sau phí</span><b>${rrPlan ? '+' + (rrPlan - costR).toFixed(2) + 'R' : '—'}</b></div>
+      </div>
+
+      <div class="spb-calc-grid" style="grid-template-columns:repeat(3,1fr);margin-top:6px">
+        <label>Win Rate (%)<input type="number" step="1" data-spbcalc="winRate" value="${_esc(calc.winRate)}" /></label>
+        <label>Avg Win (R)<input type="number" step="0.1" data-spbcalc="avgWinR" value="${_esc(calc.avgWinR)}" /></label>
+        <label>Avg Loss (R)<input type="number" step="0.1" data-spbcalc="avgLossR" value="${_esc(calc.avgLossR)}" /></label>
+      </div>
+      <div class="spb-exp-line">
+        Gross E: <b class="${grossE >= 0 ? 'up' : 'down'}">${grossE >= 0 ? '+' : ''}${grossE.toFixed(2)}R</b> ·
+        Net E (trừ ${costR.toFixed(2)}R phí): <b class="${netE >= 0 ? 'up' : 'down'}">${netE >= 0 ? '+' : ''}${netE.toFixed(2)}R</b>
+      </div>
+
+      <div class="spb-grp-hd" style="margin-top:8px">D. TRADE RESEARCH JOURNAL (TR.46) <span>${stats.total} mẫu</span></div>
+      <div class="spb-kpi-grid">
+        <div class="spb-kpi"><span>WR (Đã đóng)</span><b class="${stats.wr >= 50 ? 'up' : 'down'}">${stats.closed ? stats.wr.toFixed(1) + '%' : '—'}</b></div>
+        <div class="spb-kpi"><span>Tổng Net R</span><b class="${stats.netR >= 0 ? 'up' : 'down'}">${stats.netR >= 0 ? '+' : ''}${stats.netR.toFixed(2)}R</b></div>
+        <div class="spb-kpi"><span>Max DD</span><b>-${stats.maxDd.toFixed(2)}R</b></div>
+        <div class="spb-kpi"><span>Tuân thủ luật</span><b>${stats.total ? stats.adherencePct.toFixed(0) + '%' : '—'}</b></div>
+      </div>
+      <div class="spb-pa-meta" style="margin:3px 0 6px">W:${stats.wins} · L:${stats.losses} · Open:${stats.open} · No-fill:${stats.noFill} · Skip:${stats.skipped}</div>
+      <div class="spb-btn-row">
+        <button type="button" class="btn-sec spb-act-btn" id="spbBtnAddTrade">+ Lưu setup hiện tại</button>
+        <button type="button" class="btn-sec spb-act-btn" id="spbBtnExportCsv">⬇ Xuất CSV</button>
+      </div>
+      <div class="spb-j-list">${jRows || '<div class="spb-empty">Chưa có lệnh trong Nhật ký nghiên cứu. Ghi cả lệnh bỏ qua/không khớp để tránh thiên kiến sống sót!</div>'}</div>
+      <div class="spb-calc-grid" style="grid-template-columns:1fr;margin-top:6px">
+        <label>Câu hỏi nghiên cứu (Research Question)<input type="text" data-spbnote="question" value="${_esc(notes.question || '')}" placeholder="VD: PA-07 quét SSL phiên Âu có kỳ vọng dương sau phí?" /></label>
+        <label>Bài kiểm chứng tiếp theo (Next Test)<input type="text" data-spbnote="nextTest" value="${_esc(notes.nextTest || '')}" placeholder="VD: Thu thập 30 mẫu không nhìn trước nến..." /></label>
+      </div>
+    `;
+  }
+
+  function exportCsv() {
+    const list = loadJournal();
+    if (!list.length) { _toast('Chưa có dữ liệu Nhật ký để xuất CSV.'); return; }
+    const header = ['Time_UTC7', 'Symbol', 'Model', 'Entry', 'SL', 'TP', 'Cost_R', 'Status', 'Net_R', 'Adherence', 'Note'];
+    const esc = v => `"${String(v ?? '').replace(/"/g, '""')}"`;
+    const rows = [header.join(',')];
+    for (const t of list) {
+      rows.push([
+        esc(_fmtTimeVn(t.t)), esc(t.symLabel || t.sym), esc(t.model),
+        esc(t.entry), esc(t.sl), esc(t.tp), esc(t.costR),
+        esc(t.status), esc(t.netR ?? ''), esc(t.adherence), esc(t.note || '')
+      ].join(','));
+    }
+    const blob = new Blob(['\uFEFF' + rows.join('\n')], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `SMC_PA_Journal_${new Date().toISOString().slice(0, 10)}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(() => { a.remove(); URL.revokeObjectURL(url); }, 300);
+    _toast('Đã xuất file CSV Nhật ký giao dịch.');
+  }
+
+  function bindEvents(host, c) {
+    _$$('[data-spbtab]', host).forEach(btn => {
+      btn.addEventListener('click', () => { ui.tab = btn.dataset.spbtab; renderPlaybook(true); });
+    });
+    _$$('[data-spbflt]', host).forEach(btn => {
+      btn.addEventListener('click', () => { ui.paFilter = btn.dataset.spbflt; renderPlaybook(true); });
+    });
+    _$$('[data-spbchk]', host).forEach(inp => {
+      inp.addEventListener('change', () => {
+        const st = getChecklistState(c.sym);
+        st.manual[inp.dataset.spbchk] = inp.checked;
+        saveChecklistState(c.sym, st);
+        renderPlaybook(true);
+      });
+    });
+    const noteEl = _$('#spbChkNote', host);
+    if (noteEl) {
+      noteEl.addEventListener('input', () => {
+        const st = getChecklistState(c.sym);
+        st.note = noteEl.value;
+        saveChecklistState(c.sym, st);
+      });
+    }
+    const btnReset = _$('#spbBtnResetChk', host);
+    if (btnReset) {
+      btnReset.addEventListener('click', () => {
+        const st = getChecklistState(c.sym);
+        st.manual = {};
+        saveChecklistState(c.sym, st);
+        _toast('Đã đồng bộ lại checklist tự động.');
+        renderPlaybook(true);
+      });
+    }
+    const btnSendCalc = _$('#spbBtnSendCalc', host);
+    if (btnSendCalc) {
+      btnSendCalc.addEventListener('click', () => {
+        const calc = getCalcState();
+        const tp = c.smc18 && c.smc18.topPlan;
+        if (tp) {
+          calc.entry = +tp.entry.toFixed(2);
+          calc.sl = +tp.sl.toFixed(2);
+          calc.tp = +tp.tp2.toFixed(2);
+        } else if (c.ok) {
+          calc.entry = +c.px.toFixed(2);
+          calc.sl = +(c.px - c.atr * 1.5).toFixed(2);
+          calc.tp = +(c.px + c.atr * 3.0).toFixed(2);
+        }
+        saveCalcState(calc);
+        ui.tab = 'journal';
+        renderPlaybook(true);
+        _toast('Đã điền thông số vào máy tính Vốn & R.');
+      });
+    }
+    const addTradeFn = () => {
+      const calc = getCalcState();
+      const st = getChecklistState(c.sym);
+      const list = loadJournal();
+      const modelTxt = c.paMatches && c.paMatches.length
+        ? c.paMatches.map(x => x.code).slice(0, 2).join('+')
+        : (c.smc18 && c.smc18.topModel ? `SMC#${c.smc18.topModel.num}` : 'Checklist');
+      const e = calc.entry || (c.ok ? c.px.toFixed(2) : '');
+      const sl = calc.sl || (c.smc18?.topPlan ? c.smc18.topPlan.sl.toFixed(2) : '');
+      const tp = calc.tp || (c.smc18?.topPlan ? c.smc18.topPlan.tp2.toFixed(2) : '');
+      list.push({
+        id: 'J_' + Date.now() + '_' + Math.floor(Math.random() * 999),
+        t: Date.now(),
+        sym: c.sym,
+        symLabel: c.sym === 'PAXGUSDT' ? 'XAUUSD' : c.sym,
+        model: modelTxt,
+        entry: e, sl, tp,
+        costR: Number(calc.costR) || 0,
+        status: 'OPEN',
+        netR: 0,
+        adherence: 'YES',
+        note: st.note || ''
+      });
+      saveJournal(list);
+      ui.tab = 'journal';
+      renderPlaybook(true);
+      _toast('Đã thêm lệnh vào Nhật ký nghiên cứu (OPEN).');
+    };
+    const btnLogQuick = _$('#spbBtnLogQuick', host);
+    if (btnLogQuick) btnLogQuick.addEventListener('click', addTradeFn);
+    const btnAddTrade = _$('#spbBtnAddTrade', host);
+    if (btnAddTrade) btnAddTrade.addEventListener('click', addTradeFn);
+
+    const btnCsv = _$('#spbBtnExportCsv', host);
+    if (btnCsv) btnCsv.addEventListener('click', exportCsv);
+
+    _$$('[data-spbcalc]', host).forEach(inp => {
+      inp.addEventListener('change', () => {
+        const calc = getCalcState();
+        calc[inp.dataset.spbcalc] = inp.value;
+        saveCalcState(calc);
+        renderPlaybook(true);
+      });
+    });
+    _$$('[data-spbnote]', host).forEach(inp => {
+      inp.addEventListener('input', () => {
+        const notes = loadNotes();
+        notes[inp.dataset.spbnote] = inp.value;
+        saveNotes(notes);
+      });
+    });
+    _$$('[data-spbj]', host).forEach(btn => {
+      btn.addEventListener('click', () => {
+        const [act, id] = btn.dataset.spbj.split('|');
+        let list = loadJournal();
+        const item = list.find(x => x.id === id);
+        if (!item) return;
+        const costR = Number(item.costR) || 0;
+        if (act === 'del') list = list.filter(x => x.id !== id);
+        else if (act === 'win') {
+          const e = Number(item.entry), sl = Number(item.sl), tp = Number(item.tp);
+          const rr = (e && sl && tp && e !== sl) ? Math.abs(tp - e) / Math.abs(e - sl) : 2.0;
+          item.status = 'WIN';
+          item.netR = +(rr - costR).toFixed(2);
+        } else if (act === 'loss') {
+          item.status = 'LOSS';
+          item.netR = +(-1 - costR).toFixed(2);
+        } else if (act === 'nofill') { item.status = 'NO-FILL'; item.netR = 0; }
+        else if (act === 'skip') { item.status = 'SKIPPED'; item.netR = 0; }
+        else if (act === 'adh') { item.adherence = item.adherence === 'YES' ? 'NO' : 'YES'; }
+        saveJournal(list);
+        renderPlaybook(true);
+      });
+    });
+  }
+
+  function renderPlaybook(force = false) {
+    const host = _$('#smcPaPlaybookBody');
+    const badge = _$('#smcPaPlaybookBadge');
+    const strip = _$('#playbookQuickStrip');
+    if (!host && !strip) return;
+
+    const b = _bridge();
+    const sym = b && typeof b.getActiveSymbol === 'function' ? b.getActiveSymbol() : 'PAXGUSDT';
+    const c = evaluateContext(sym);
+
+    if (strip) {
+      const mCnt = c.paMatches ? c.paMatches.length : 0;
+      const cCnt = c.confCount || 0;
+      strip.innerHTML = `<div class="spb-qstrip-row">
+        <span>📋 <b>Danh sách SMC + 19 PA</b> · Confluence <b>${cCnt}/4</b> · PA khớp: <b>${mCnt}</b>${c.candle?.primary ? ` · 🕯 ${c.candle.primary.label}` : ''}</span>
+        <span class="spb-qstrip-go">Mở ▸</span>
+      </div>`;
+    }
+
+    if (!host) return;
+    // Skip re-render while typing inside inputs unless forced
+    const ae = document.activeElement;
+    if (!force && ae && host.contains(ae) && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA')) return;
+
+    const paCnt = c.paMatches ? c.paMatches.length : 0;
+    const jCnt = loadJournal().length;
+    if (badge) {
+      badge.className = `acc-pill ${c.ok ? (paCnt > 0 || c.confCount >= 3 ? 'high' : 'mid') : 'low'}`;
+      badge.style.fontSize = '9px';
+      badge.textContent = c.ok ? `${c.zoneLabel} · ${paCnt} PA · ${c.confCount}/4` : 'Chờ nến…';
+    }
+
+    const tabBar = `<div class="spb-tabs">
+      <button type="button" class="spb-tab ${ui.tab === 'checklist' ? 'active' : ''}" data-spbtab="checklist">Pre-Chart (14)</button>
+      <button type="button" class="spb-tab ${ui.tab === 'pa' ? 'active' : ''}" data-spbtab="pa">19 Setup PA (${paCnt})</button>
+      <button type="button" class="spb-tab ${ui.tab === 'journal' ? 'active' : ''}" data-spbtab="journal">Vốn &amp; NK (${jCnt})</button>
+    </div>`;
+
+    const content = ui.tab === 'checklist'
+      ? renderChecklistTab(c)
+      : (ui.tab === 'pa' ? renderPaTab(c) : renderJournalTab(c));
+
+    const prevPaScroll = _$('.spb-pa-list', host)?.scrollTop || 0;
+    const prevJScroll = _$('.spb-j-list', host)?.scrollTop || 0;
+    host.innerHTML = `${tabBar}${content}<div class="spb-foot">Nguồn: SMC Master Guide Part 1 (48 tr.) &amp; Price Action Setup Ebook M15 (72 tr.). Chỉ mang tính giáo dục &amp; kiểm chứng kỷ luật.</div>`;
+    const newPa = _$('.spb-pa-list', host);
+    if (newPa && prevPaScroll > 0) newPa.scrollTop = prevPaScroll;
+    const newJ = _$('.spb-j-list', host);
+    if (newJ && prevJScroll > 0) newJ.scrollTop = prevJScroll;
+
+    bindEvents(host, c);
+  }
+
+  function init() {
+    const strip = _$('#playbookQuickStrip');
+    if (strip) {
+      strip.addEventListener('click', () => {
+        const tabBtn = _$('.side-tab[data-tab="watch"]');
+        if (tabBtn) tabBtn.click();
+        setTimeout(() => {
+          const card = _$('#smcPaPlaybookCard');
+          if (card && card.scrollIntoView) card.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }, 80);
+      });
+    }
+    _$$('.side-tab[data-tab="watch"], [data-scan-all], #btnSymXau, #btnSymBtc').forEach(el => {
+      el.addEventListener('click', () => setTimeout(() => renderPlaybook(true), 250));
+    });
+    setTimeout(() => renderPlaybook(true), 600);
+    setInterval(() => renderPlaybook(false), 6000);
+    window.SMC_PA_PLAYBOOK = { refresh: () => renderPlaybook(true), evaluateContext };
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', init);
+  } else {
+    init();
+  }
+})();
