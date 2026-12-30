@@ -702,12 +702,12 @@
           <div id="atrTfTable"></div>
         </div>
         <div class="card">
-          <div class="card-hd"><span id="dataFeedCardTitle">Nguồn nến XAUUSD (Canvas)</span><span id="xauFeedStatus" style="font-size:10px;color:var(--gold)">Twelve Data XAU/USD</span></div>
+          <div class="card-hd"><span id="dataFeedCardTitle">Nguồn nến XAUUSD (Canvas)</span><span id="xauFeedStatus" style="font-size:10px;color:var(--gold)">Exness Trading API</span></div>
           <div class="field" style="margin-bottom:6px">
             <label>Nguồn giá XAUUSD</label>
             <select id="xauFeedProvider">
-              <option value="twelvedata">Twelve Data XAU/USD (mặc định)</option>
-              <option value="exness">Exness Trading API (giá live qua Bridge)</option>
+              
+              <option value="exness">Exness Trading API (Nến lịch sử + Giá live qua Bridge)</option>
             </select>
           </div>
           <div id="exnessConfigWrap" style="display:none;margin-bottom:7px;padding:7px;border:1px solid var(--border);border-radius:6px;background:rgba(245,196,81,0.04)">
@@ -739,7 +739,7 @@
               API Key &amp; Private Key chỉ lưu trong <code>localStorage</code> trên trình duyệt của bạn, không gửi lên GitHub. Để an toàn nhất, hãy đặt key trong file <code>exness_bridge/.env</code>.
             </div>
           </div>
-          <div class="field" id="xauApiKeyWrap" style="margin-bottom:7px">
+          <div class="field" id="xauApiKeyWrap" style="display:none;margin-bottom:7px">
             <label>API Key Twelve Data (nền nến lịch sử / lưu local)</label>
             <input id="xauApiKey" type="password" placeholder="Dán API Key Twelve Data..." />
           </div>
@@ -985,9 +985,9 @@
 
 <div id="toast"></div>
 
-<script src="app.js?v=258"></script>
+<script src="app.js?v=261"></script>
 <script src="macro_dxy.js?v=1"></script>
-<script src="smc_pa_playbook.js?v=6"></script>
+<script src="smc_pa_playbook.js?v=8"></script>
 <script src="ai_analyzer.js?v=9"></script>
 </body>
 </html>

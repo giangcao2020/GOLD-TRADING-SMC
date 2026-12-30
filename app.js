@@ -100,7 +100,7 @@
     xauOffset: 0,
     xauFeed: (() => {
       const def = {
-        provider: 'twelvedata',
+        provider: 'exness',
         apiKey: 'c42cb28a207a4b259629ad65e57c7a19',
         exness: {
           bridgeUrl: 'ws://localhost:8787',
@@ -113,7 +113,7 @@
       };
       const saved = storage.get('t49_xau_feed_v43', null);
       if (!saved || typeof saved !== 'object') return def;
-      const provider = saved.provider === 'exness' ? 'exness' : 'twelvedata';
+      const provider = 'exness';
       const apiKey = (saved.apiKey || '').trim() || def.apiKey;
       const ex = (saved.exness && typeof saved.exness === 'object') ? saved.exness : {};
       return {
@@ -1229,7 +1229,8 @@
     return { stale, status: stale ? (lastOk ? 'STALE/DELAYED' : 'NO_DATA') : 'FRESH', lastSuccessfulFetch: lastOk || null, candleLastTimestamp: lastBarT || null, staleAgeSec: Number.isFinite(ageMs) ? Math.round(ageMs / 1000) : null };
   }
 
-  async function fetchTwelveDataXau(tf, limit = 500) {
+  async function fetchTwelveDataXau(tf, limit = 500) { return null; // v262: Đã bỏ Twelve Data
+
     const key = (state.xauFeed?.apiKey || '').trim();
     if (!key) { state.xauFeedLastErr = 'Chưa nhập API Key'; return null; }
     const interval = TD_TF[tf] || '1h';
@@ -1338,7 +1339,8 @@
     }
   }
 
-  async function fetchOandaXau(tf, limit = 500) {
+  async function fetchOandaXau(tf, limit = 500) { return null; // v262: Đã bỏ OANDA
+
     return null; // V8.1: Disabled — Twelve Data only
     const token = (state.xauFeed?.apiKey || '').trim();
     if (!token) return null;
@@ -1368,6 +1370,39 @@
     }
   }
 
+  function _getExnessBridgeHttpBase() {
+    const raw = String(state.xauFeed?.exness?.bridgeUrl || '').trim();
+    if (!raw) return '';
+    return raw.replace(/^wss:\/\//i, 'https://').replace(/^ws:\/\//i, 'http://').replace(/\/+$/, '');
+  }
+
+  async function fetchExnessCandles(sym, tf, limit = 1000) {
+    const base = _getExnessBridgeHttpBase();
+    if (!base) { state.xauFeedLastErr = 'Chưa cấu hình Exness Bridge URL'; return null; }
+    const inst = sym === 'BTCUSDT'
+      ? (state.xauFeed?.exness?.btcInstrument || 'BTCUSD')
+      : (state.xauFeed?.exness?.instrument || 'XAUUSD');
+    const days = (tf === '15m') ? 30 : (tf === '5m' ? 14 : (tf === '1h' ? 90 : (tf === '4h' ? 180 : 365)));
+    const reqLim = (tf === '15m') ? Math.max(limit, 3000) : Math.max(limit, 600);
+    const url = `${base}/api/candles?instrument=${encodeURIComponent(inst)}&tf=${encodeURIComponent(tf)}&days=${days}&limit=${reqLim}`;
+    try {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 15000);
+      const res = await fetch(url, { signal: ctrl.signal });
+      clearTimeout(timer);
+      const data = await res.json();
+      if (!res.ok || !data?.ok || !Array.isArray(data.candles) || data.candles.length < 30) {
+        state.xauFeedLastErr = data?.error || `Exness /api/candles HTTP ${res.status}`;
+        return null;
+      }
+      state.xauFeedLastErr = '';
+      return data.candles.map(b => ({ t: Number(b.t), o: Number(b.o), h: Number(b.h), l: Number(b.l), c: Number(b.c), v: Number(b.v) || 0 })).filter(b => Number.isFinite(b.t) && Number.isFinite(b.c));
+    } catch (err) {
+      state.xauFeedLastErr = err?.message || 'Lỗi kết nối Exness Bridge /api/candles';
+      return null;
+    }
+  }
+
   async function fetchKlines(sym, tf, limit = 1000) {
     if (tf === '45m') {
       const m15Key = keyOf(sym, '15m');
@@ -1385,11 +1420,11 @@
       return false;
     }
     const k = keyOf(sym, tf);
-    // V8.1: XAUUSD dùng DUY NHẤT 1 nguồn Twelve Data (không dùng PAXGUSDT hay OANDA)
+    // v262: XAUUSD dùng DUY NHẤT nguồn Exness Trading API qua Bridge /api/candles (bỏ hẳn Twelve Data & OANDA)
     if (sym === 'PAXGUSDT') {
-      const provTag = 'twelvedata';
-      const provLbl = 'Twelve Data XAU/USD';
-      const rawExtArr = await fetchTwelveDataXau(tf, limit);
+      const provTag = 'exness';
+      const provLbl = `Exness (${state.xauFeed?.exness?.instrument || 'XAUUSD'})`;
+      const rawExtArr = await fetchExnessCandles(sym, tf, limit);
       const extArr = stripWeekendBarsForXau('PAXGUSDT', rawExtArr || []);
       if (extArr && extArr.length >= 30) {
         state.candles[k] = extArr;
@@ -1397,9 +1432,7 @@
         state.candleSource[k] = provTag;
         state.isLive[k] = true;
         state.xauOffset = 0;
-        if (!(state.xauFeed?.provider === 'exness' && typeof exnessWsConnected !== 'undefined' && exnessWsConnected)) {
-          state.xauActiveSource = provLbl;
-        }
+        state.xauActiveSource = provLbl;
         if (!state.lastSuccessfulFetch) state.lastSuccessfulFetch = {};
         if (!state.candleLastTimestamp) state.candleLastTimestamp = {};
         if (!state.feedStale) state.feedStale = {};
@@ -1418,13 +1451,10 @@
         updateXauFeedStatus();
         return true;
       }
-      // Tuyệt đối không fallback sang PAXGUSDT hay OANDA — đánh dấu STALE/DELAYED
       if (!state.feedStale) state.feedStale = {};
       state.feedStale[k] = true;
-      state.xauActiveSource = `${provLbl} (STALE/DELAYED)`;
-      if (state.candleSource[k] !== provTag) {
-        state.isLive[k] = false;
-      }
+      state.xauActiveSource = `${provLbl} (Chờ Bridge)`;
+      if (state.candleSource[k] !== provTag) state.isLive[k] = false;
       updateXauFeedStatus();
       return false;
     }
@@ -9467,7 +9497,7 @@
     } catch (_) { return []; }
   }
   function _smc18SaveConfHist(arr) {
-    try { localStorage.setItem(SMC18_CONF_HIST_KEY, JSON.stringify(arr.slice(-1000))); } catch (_) {}
+    try { const _cut30 = Date.now() - 30 * 86400 * 1000; const _kept = Array.isArray(arr) ? arr.filter(x => (x.entryT || 0) >= _cut30).slice(-3000) : []; localStorage.setItem(SMC18_CONF_HIST_KEY, JSON.stringify(_kept)); } catch (_) {}
   }
   function _smc18SyncConfHist(sym, res, bt) {
     let list = _smc18LoadConfHist();
@@ -9550,7 +9580,10 @@
       return { ok: false, trades: [], stats: _smc18CalcStats([]), grpStats: {}, modelStats: {}, barsTested: 0 };
     }
 
-    const startIdx = Math.max(55, m15.length - 400);
+    const _s18Cut30 = m15[m15.length - 1].t - 30 * 86400 * 1000;
+    let startIdx = m15.findIndex(b => b.t >= _s18Cut30);
+    if (startIdx < 0) startIdx = 55;
+    startIdx = Math.max(55, startIdx);
     const trades = [];
     let open = null;
 

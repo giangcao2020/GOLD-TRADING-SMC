@@ -21,6 +21,8 @@
   const NOTES_KEY = 't49_smc_pa_notes_v1';
   const PA_HISTORY_KEY = 't49_smc_pa_history_v3';
   const PA_COOLDOWN_MS = 8 * 15 * 60 * 1000; // Chống spam liên tiếp 8 nến M15 (2 giờ)
+  const PA_SCAN_DAYS = 30;
+  const PA_SCAN_MS = PA_SCAN_DAYS * 86400 * 1000;
   const _paReplayStamp = {};
 
   const ui = {
@@ -191,7 +193,9 @@
     return Array.isArray(raw) ? raw : [];
   }
   function savePaHistory(arr) {
-    _saveJson(PA_HISTORY_KEY, Array.isArray(arr) ? arr.slice(-1000) : []);
+    const _cut = Date.now() - PA_SCAN_MS;
+    const _kept = Array.isArray(arr) ? arr.filter(x => (x.t || 0) >= _cut).slice(-3000) : [];
+    _saveJson(PA_HISTORY_KEY, _kept);
   }
   function getPaSymbolHistory(sym) {
     return loadPaHistory().filter(x => x.sym === sym).sort((a, b) => (b.t || 0) - (a.t || 0));
@@ -517,7 +521,10 @@
     };
 
     if (needReplay) {
-      const startIdx = Math.max(30, m15.length - 500);
+      const _cut30 = lastBarT - PA_SCAN_MS;
+      let startIdx = m15.findIndex(b => b.t >= _cut30);
+      if (startIdx < 0) startIdx = 30;
+      startIdx = Math.max(30, startIdx);
       for (let i = startIdx; i < m15.length; i++) {
         const subM15 = m15.slice(Math.max(0, i - 119), i + 1);
         const tCut = subM15[subM15.length - 1].t;
