@@ -10828,7 +10828,10 @@
           || (item.status && item.status !== prev.status && prev.status === 'active')
           || (item.replacedBy && item.replacedBy !== prev.replacedBy)
           || (!Number.isFinite(Number(prev.ext0705)) && Number.isFinite(Number(item.ext0705)))
-          || (!Number.isFinite(Number(prev.ext0786)) && Number.isFinite(Number(item.ext0786)));
+          || (!Number.isFinite(Number(prev.ext0786)) && Number.isFinite(Number(item.ext0786)))
+          || (prev.retrace == null && item.retrace != null)
+          || (prev.cRejRatio == null && item.cRejRatio != null)
+          || (prev.bWickSweep == null && item.bWickSweep != null);
         if (needUpdate) {
           rec.waveArchive[idx] = {
             ...prev,
@@ -10868,6 +10871,9 @@
         A: { price: ext.A.price, t: ext.A.t || 0 },
         B: { price: ext.B.price, t: ext.B.t || 0 },
         C: { price: ext.C.price, t: ext.C.t || 0 },
+        retrace: ext.retrace,
+        bWickSweep: !!ext.bWickSweep,
+        cRejRatio: Number(ext.cRejRatio) || 0,
         sl: ext.sl,
         ext0705: ext.ext0705, ext0786: ext.ext0786,
         ext085: ext.ext085, ext1: ext.ext1, ext1272: ext.ext1272,
@@ -11256,6 +11262,69 @@
           ${_groups.map(g => `<button type="button" class="fx-pill ${_archFilter === g.id ? 'active' : ''}" data-fx-arch-tf="${g.id}">${g.label} (${g.items.length}/${_MAX_TF})</button>`).join('')}
         </div>`;
 
+        const _scoreSavedWave = (sw) => {
+          const ht = sw.hitTimes || {};
+          const notes = [];
+          let score = 0;
+
+          if (sw.kind === 'proj') {
+            const fr = Number(sw.fibRatio || 0);
+            let sAnc = 14;
+            if (fr >= 0.5 && fr <= 0.786) { sAnc = 28; notes.push('Neo OTE'); }
+            else if (fr >= 0.382) { sAnc = 20; notes.push('Neo 0.382'); }
+            else { notes.push('Neo nông'); }
+            score = 24 + sAnc; // 24đ nền cho sóng Neo sau C phá A
+            if (ht.m1414 || sw.status === 'done1414') { score += 20; notes.push('Đạt 1.414'); }
+            else if (ht.m1272 || ht.m1) { score += 15; notes.push('Chạm 1.0+'); }
+            else if (ht.m085 || ht.m0786 || ht.m0705) { score += 12; notes.push('Bật 0.705–0.786'); }
+          } else {
+            const pat = String(sw.pattern || sw.anchorLabel || '').replace(/\s+/g, '');
+            const isLong = sw.side === 'long';
+            let sStruct = 18;
+            if ((isLong && pat === 'HL→HH→HL') || (!isLong && pat === 'LH→LL→LH')) {
+              sStruct = 40; notes.push('Xu hướng');
+            } else if ((isLong && pat === 'LL→HH→HL') || (!isLong && pat === 'HH→LL→LH')) {
+              sStruct = 32; notes.push('Đảo chiều');
+            } else if ((isLong && pat === 'LL→LH→HL') || (!isLong && pat === 'HH→HL→LH')) {
+              sStruct = 18; notes.push('Hồi yếu');
+            } else if ((isLong && pat === 'HL→LH→HL') || (!isLong && pat === 'LH→HL→LH')) {
+              sStruct = 12; notes.push('Nén biên');
+            } else if (pat.startsWith('SL→') || pat.startsWith('SH→')) {
+              sStruct = 22; notes.push('Khởi đầu');
+            }
+            if (sw.bWickSweep) { sStruct = Math.min(40, sStruct + 5); notes.push('Râu quét B'); }
+            score += sStruct;
+
+            let retr = Number(sw.retrace);
+            if (!Number.isFinite(retr) && sw.A && sw.B && sw.C) {
+              const ap = Number(sw.A.price ?? sw.A), bp = Number(sw.B.price ?? sw.B), cp = Number(sw.C.price ?? sw.C);
+              const leg = Math.abs(bp - ap);
+              if (leg > 0) retr = Math.abs(bp - cp) / leg;
+            }
+            if (Number.isFinite(retr)) {
+              if (retr >= 0.5 && retr <= 0.786) { score += 25; notes.push(`Hồi ${(retr * 100).toFixed(0)}%`); }
+              else if (retr >= 0.382 && retr < 0.5) { score += 18; }
+              else if (retr >= 0.236 && retr < 0.382) { score += 12; }
+              else { score += 6; }
+            } else {
+              score += 12;
+            }
+
+            const cRej = Number(sw.cRejRatio);
+            if (Number.isFinite(cRej) && cRej >= 0.5) { score += 15; notes.push('Rút râu C'); }
+            else if (Number.isFinite(cRej) && cRej >= 0.3) { score += 8; notes.push('Râu C vừa'); }
+
+            if (ht.m1414 || sw.status === 'done1414') { score += 20; }
+            else if (ht.m1272 || ht.m1) { score += 15; }
+            else if (ht.m085 || ht.m0786 || ht.m0705) { score += 10; }
+          }
+
+          score = Math.max(0, Math.min(100, Math.round(score)));
+          const grade = score >= 75 ? 'A' : (score >= 55 ? 'B' : 'C');
+          const cls = grade === 'A' ? 'fx-grade-a' : (grade === 'B' ? 'fx-grade-b' : 'fx-grade-c');
+          return { score, grade, cls, note: notes.slice(0, 2).join(' · '), hasWick: !!sw.bWickSweep || (Number(sw.cRejRatio) >= 0.5) };
+        };
+
         const _groupsHtml = _finalGroups.map(g => {
           const gRows = g.items.map(sw => {
             const isInsp = !!(state.fxInspectWave && state.fxInspectWave.sym === state.sym && state.fxInspectWave.savedKey === sw.key);
@@ -11272,10 +11341,13 @@
             else if (sw.status === 'active') _hitBadge = '<span class="fx-st-mini valid">ĐANG CHẠY</span>';
             else _hitBadge = '<span class="fx-st-mini saved">ĐÃ LƯU</span>';
             const _repHtml = sw.replacedBy ? `<div style="font-size:7.6px;color:#6d28d9;font-weight:700;margin-top:1px">→ ${sw.replacedBy}</div>` : '';
+            const sc = _scoreSavedWave(sw);
+            const scHtml = `<span class="fx-grade-badge ${sc.cls}">${sc.grade} · ${sc.score}</span>${sc.note ? `<div class="fx-score-sub${sc.hasWick ? ' fx-score-wick' : ''}">${sc.note}</div>` : ''}`;
             const stHtml = `${_hitBadge}${_repHtml}`;
-            return `<tr class="fx-arch-row ${isInsp ? 'is-inspecting' : ''}" data-fx-arch="${sw.key}" title="Chạm để vẽ sóng lưu ${g.label} · ${sw.anchorLabel || sw.pattern} lên biểu đồ">
+            return `<tr class="fx-arch-row ${isInsp ? 'is-inspecting' : ''}" data-fx-arch="${sw.key}" title="Chạm để vẽ sóng lưu ${g.label} · ${sw.anchorLabel || sw.pattern} (${sc.grade} · ${sc.score}đ) lên biểu đồ">
               <td><b>${sw.anchorLabel || sw.pattern || g.label}</b></td>
               <td>${dTxt}</td>
+              <td class="fx-score-cell">${scHtml}</td>
               <td>${stHtml}</td>
               <td class="fx-t-cell mono">${sw.anchorT ? _fxFmtT(sw.anchorT) : '—'}</td>
               <td class="mono">${fmtP(Number(sw.anchorC ?? sw.C?.price ?? sw.C))}</td>
@@ -11298,7 +11370,7 @@
             <div class="fx-tbl-wrap" data-fx-scroll-id="arch-${g.id}">
               <table class="fx-tbl">
                 <thead>
-                  <tr><th>Sóng / Neo</th><th>Hướng</th><th>Trạng thái</th><th>Giờ neo</th><th>C / Neo</th><th>SL</th><th style="color:#0d9488">0.705</th><th style="color:#10b981">0.786</th><th>0.85</th><th>1</th><th>1.272</th><th style="color:#0284c7">1.414★</th><th>1.886</th><th>2.618</th></tr>
+                  <tr><th>Sóng / Neo</th><th>Hướng</th><th>Điểm</th><th>Trạng thái</th><th>Giờ neo</th><th>C / Neo</th><th>SL</th><th style="color:#0d9488">0.705</th><th style="color:#10b981">0.786</th><th>0.85</th><th>1</th><th>1.272</th><th style="color:#0284c7">1.414★</th><th>1.886</th><th>2.618</th></tr>
                 </thead>
                 <tbody>${gRows}</tbody>
               </table>
@@ -15322,16 +15394,20 @@
         alt.push({ ...p });
       }
     }
-    let prevH = null, prevL = null;
+    let prevH = null, prevL = null, prevHPrice = null, prevLPrice = null;
     const pivs = alt.map(p => {
       if (p.kind === 'H') {
         const tag = prevH == null ? 'SH' : (p.bodyHi > prevH ? 'HH' : 'LH');
+        const wickSweep = (prevHPrice != null && p.price > prevHPrice && p.bodyHi <= prevH);
         prevH = p.bodyHi;
-        return { ...p, tag };
+        prevHPrice = p.price;
+        return { ...p, tag, wickSweep };
       }
       const tag = prevL == null ? 'SL' : (p.bodyLo < prevL ? 'LL' : 'HL');
+      const wickSweep = (prevLPrice != null && p.price < prevLPrice && p.bodyLo >= prevL);
       prevL = p.bodyLo;
-      return { ...p, tag };
+      prevLPrice = p.price;
+      return { ...p, tag, wickSweep };
     });
     return { pivs, closed, winStartIdx, pivotLen: L };
   }
@@ -15453,6 +15529,15 @@
       };
 
       const brokenWave = invalidatedAIdx !== -1 && hit1414Idx === -1;
+      const _cBar = closed[C.idx];
+      const _cH = Number(_cBar?.h ?? C.price), _cL = Number(_cBar?.l ?? C.price);
+      const _cRng = _cH - _cL;
+      const cRejRatio = _cRng > 0
+        ? (isLong
+            ? Math.max(0, Math.min(Number(C.bodyLo ?? _cL), _cH) - _cL) / _cRng
+            : Math.max(0, _cH - Math.max(Number(C.bodyHi ?? _cH), _cL)) / _cRng)
+        : 0;
+      const bWickSweep = !!B.wickSweep;
       const pat = `${A.tag}→${B.tag}→${C.tag}`;
       return {
         side, pattern: pat, isStrict: true, lockedPdf: true,
@@ -15461,7 +15546,7 @@
         A: { ...A, label: A.tag },
         B: { ...B, label: B.tag },
         C: { ...C, label: C.tag },
-        leg, retrace, minRetrace,
+        leg, retrace, minRetrace, bWickSweep, cRejRatio,
         ext0705, ext0786, ext085, ext1, ext1272, ext1414, ext1886, ext2618, sl,
         invalidatedBodyLvl: aBody,
         confirmIdx: startK,
@@ -15566,6 +15651,9 @@
         A: { price: pw.A.price, t: pw.A.t || 0 },
         B: { price: pw.B.price, t: pw.B.t || 0 },
         C: { price: pw.C.price, t: pw.C.t || 0 },
+        retrace: pw.retrace,
+        bWickSweep: !!pw.bWickSweep,
+        cRejRatio: Number(pw.cRejRatio) || 0,
         sl: pw.sl,
         ext0705: pw.ext0705, ext0786: pw.ext0786,
         ext085: pw.ext085, ext1: pw.ext1, ext1272: pw.ext1272,

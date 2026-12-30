@@ -302,6 +302,15 @@
   [data-theme="dark"] .fx-done-t.is-2618 { color:#c4b5fd; }
   [data-theme="dark"] .fx-done-t.is-1414 { color:#38bdf8; }
   [data-theme="dark"] .fx-done-t.is-wait { color:#fbbf24; }
+
+/* V14.7: Chấm điểm chất lượng sóng (0–100đ, Hạng A/B/C) */
+.fx-score-cell{white-space:nowrap;text-align:center}
+.fx-grade-badge{display:inline-flex;align-items:center;gap:2px;padding:1.5px 5px;border-radius:999px;font-size:8.6px;font-weight:800;line-height:1.15;letter-spacing:.1px}
+.fx-grade-a{background:#dcfce7;color:#15803d;border:1px solid #86efac}
+.fx-grade-b{background:#fef3c7;color:#b45309;border:1px solid #fcd34d}
+.fx-grade-c{background:#f1f5f9;color:#475569;border:1px solid #cbd5e1}
+.fx-score-sub{font-size:7.2px;color:#64748b;margin-top:1px;line-height:1.1;max-width:74px;white-space:normal}
+.fx-score-wick{color:#0d9488;font-weight:700}
 </style>
 </head>
 <body>
@@ -974,7 +983,7 @@
 
 <div id="toast"></div>
 
-<script src="app.js?v=252"></script>
+<script src="app.js?v=253"></script>
 <script src="macro_dxy.js?v=1"></script>
 <script src="ai_analyzer.js?v=9"></script>
 </body>
