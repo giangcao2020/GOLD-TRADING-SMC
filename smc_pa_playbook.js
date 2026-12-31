@@ -29,6 +29,8 @@
     tab: 'checklist', // 'checklist' | 'pa' | 'journal'
     paFilter: 'hist',
     smcFilter: 'hist',  // 'all' | 'match' | 'hist' | 'buy' | 'sell' | 'trap' | 'break' | 'rev'
+    paLiveWrFlt: 'all', // 'all' | 'buy' | 'sell' | 'wr50' | 'haswr'
+    smcLiveWrFlt: 'all', // 'all' | 'buy' | 'sell' | 'wr50' | 'haswr'
     lastRenderSig: ''
   };
 
@@ -961,6 +963,79 @@
   }
 
 
+  function buildLiveWrRankedHtml(kind, liveRows, sym) {
+    const isPa = kind === 'pa';
+    const curFlt = isPa ? (ui.paLiveWrFlt || 'all') : (ui.smcLiveWrFlt || 'all');
+    const attrName = isPa ? 'data-spbpalivewr' : 'data-spbsmclivewr';
+    const title = isPa
+      ? '🔥 Lệnh live 19 PA (xếp theo Winrate ↓)'
+      : '🔥 Lệnh live 18 SMC (xếp theo Winrate ↓)';
+
+    const filtered = (liveRows || []).filter(r => {
+      if (curFlt === 'buy') return r.side === 'buy';
+      if (curFlt === 'sell') return r.side === 'sell';
+      if (curFlt === 'wr50') return r.wr !== null && r.wr >= 50;
+      if (curFlt === 'haswr') return r.closed > 0;
+      return true;
+    }).slice().sort((a, b) => {
+      const aHas = a.closed > 0 ? 1 : 0;
+      const bHas = b.closed > 0 ? 1 : 0;
+      if (aHas !== bHas) return bHas - aHas;
+      if (aHas && bHas && b.wr !== a.wr) return b.wr - a.wr;
+      if (b.netR !== a.netR) return b.netR - a.netR;
+      if (b.closed !== a.closed) return b.closed - a.closed;
+      return String(a.code).localeCompare(String(b.code));
+    });
+
+    const filters = [
+      ['all', `Tất cả (${(liveRows || []).length})`],
+      ['buy', 'BUY'],
+      ['sell', 'SELL'],
+      ['wr50', 'WR ≥ 50%'],
+      ['haswr', 'Đã có W/L']
+    ];
+
+    const bodyHtml = filtered.length ? filtered.map((r, idx) => {
+      const sideBadge = r.side === 'buy'
+        ? '<span class="spb-side buy">BUY</span>'
+        : (r.side === 'sell' ? '<span class="spb-side sell">SELL</span>' : '<span class="spb-side both">2C</span>');
+      const wrCls = r.wr === null ? '' : (r.wr >= 50 ? 'wl-wr-hi' : (r.wr >= 40 ? 'wl-wr-mid' : 'wl-wr-lo'));
+      const rCls = r.netR > 0 ? 'wl-wr-hi' : (r.netR < 0 ? 'wl-wr-lo' : '');
+      const planTxt = r.plan && Number.isFinite(r.plan.entry) && Number.isFinite(r.plan.sl)
+        ? `<div class="spb-plan-line mono" style="margin-top:1px;font-size:8.3px">E:<b>${_fmtP(r.plan.entry, sym)}</b> · SL:<b class="down">${_fmtP(r.plan.sl, sym)}</b> · TP1:<b class="up">${_fmtP(r.plan.tp1, sym)}</b></div>`
+        : '';
+      return `<tr>
+        <td title="${_esc(r.code + ' ' + r.name)}">
+          <div style="display:flex;align-items:center;gap:4px;flex-wrap:wrap">
+            <span class="mono" style="font-size:8.5px;opacity:.7">#${idx + 1}</span>
+            ${sideBadge}
+            <b>${_esc(r.code)}</b> ${_esc(r.name)}
+          </div>
+          ${planTxt}
+        </td>
+        <td class="mono">${r.wins}/${r.losses}</td>
+        <td class="mono ${wrCls}">${r.wr === null ? '—' : r.wr.toFixed(1) + '%'}</td>
+        <td class="mono ${rCls}">${r.closed ? (r.netR >= 0 ? '+' : '') + r.netR.toFixed(1) + 'R' : '—'}</td>
+      </tr>`;
+    }).join('') : `<tr><td colspan="4" style="text-align:center;opacity:.75;padding:8px 6px">Chưa có lệnh live nào khớp bộ lọc hiện tại.</td></tr>`;
+
+    return `<div class="wl-sum-wrap" style="margin-top:8px">
+      <div class="wl-sum-hd">
+        <span>${title}</span>
+        <span class="wl-sum-sub mono">${filtered.length} lệnh · ↓ WR</span>
+      </div>
+      <div class="spb-flt-row" style="padding:5px 6px 2px;margin-bottom:0">
+        ${filters.map(([k, l]) => `<button type="button" class="spb-flt ${curFlt === k ? 'active' : ''}" ${attrName}="${k}">${l}</button>`).join('')}
+      </div>
+      <div class="wl-sum-scroll">
+        <table class="wl-sum-tbl">
+          <thead><tr><th>Lệnh live (xếp WR ↓)</th><th>W/L</th><th>WR ↓</th><th>Net R</th></tr></thead>
+          <tbody>${bodyHtml}</tbody>
+        </table>
+      </div>
+    </div>`;
+  }
+
   function buildPaWinLossTableHtml(hist) {
     const map = {};
     for (const it of PA_CATALOG) {
@@ -1123,6 +1198,36 @@
       </div>
       ${bodyListHtml}
       ${buildPaWinLossTableHtml(hist)}
+      ${(() => {
+        const sMap = {};
+        for (const h of (hist || [])) {
+          if (!sMap[h.code]) sMap[h.code] = { wins: 0, losses: 0, netR: 0 };
+          const r = sMap[h.code];
+          if (h.outcome === 'WIN_TP2' || h.outcome === 'WIN_TP1') {
+            r.wins += 1;
+            r.netR += Number.isFinite(h.pnlR) ? h.pnlR : 0;
+          } else if (h.outcome === 'LOSS_SL') {
+            r.losses += 1;
+            r.netR += Number.isFinite(h.pnlR) ? h.pnlR : -1;
+          }
+        }
+        const livePa = (c.paResults || []).filter(it => it.status === 'MATCH').map(it => {
+          const st = sMap[it.code] || { wins: 0, losses: 0, netR: 0 };
+          const closed = st.wins + st.losses;
+          return {
+            code: it.code,
+            name: it.name,
+            side: it.side === 'buy' ? 'buy' : (it.side === 'sell' ? 'sell' : 'both'),
+            wins: st.wins,
+            losses: st.losses,
+            closed,
+            wr: closed > 0 ? (st.wins / closed) * 100 : null,
+            netR: st.netR,
+            plan: it.plan || null
+          };
+        });
+        return buildLiveWrRankedHtml('pa', livePa, c.sym);
+      })()}
     `;
   }
 
@@ -1316,6 +1421,42 @@
       </div>
       ${bodyListHtml}
       ${buildSmc18WinLossTableHtml(models, confHist, bt)}
+      ${(() => {
+        const sMap = {};
+        const sourceArr = (confHist && confHist.length) ? confHist : ((bt && Array.isArray(bt.trades)) ? bt.trades : []);
+        for (const h of sourceArr) {
+          const n = h.modelNum;
+          if (!sMap[n]) sMap[n] = { wins: 0, losses: 0, netR: 0 };
+          const r = sMap[n];
+          const isWin = (h.status === 'WIN_TP2' || h.status === 'WIN_TP1' || h.status === 'WIN' || (Number.isFinite(h.pnlR) && h.pnlR > 0));
+          const isLoss = (h.status === 'LOSS_SL' || h.status === 'LOSS' || (Number.isFinite(h.pnlR) && h.pnlR < 0));
+          if (isWin) {
+            r.wins += 1;
+            r.netR += Number.isFinite(h.pnlR) ? h.pnlR : 0;
+          } else if (isLoss) {
+            r.losses += 1;
+            r.netR += Number.isFinite(h.pnlR) ? h.pnlR : -1;
+          }
+        }
+        const liveSmc = (models || []).filter(m => !!m.confirmed).map(m => {
+          const st = sMap[m.num] || { wins: 0, losses: 0, netR: 0 };
+          const closed = st.wins + st.losses;
+          const isBuy = m.side === 'long' || m.side === 'buy';
+          const isSell = m.side === 'short' || m.side === 'sell';
+          return {
+            code: 'SMC-' + String(m.num).padStart(2, '0'),
+            name: m.name,
+            side: isBuy ? 'buy' : (isSell ? 'sell' : 'both'),
+            wins: st.wins,
+            losses: st.losses,
+            closed,
+            wr: closed > 0 ? (st.wins / closed) * 100 : null,
+            netR: st.netR,
+            plan: m.plan || null
+          };
+        });
+        return buildLiveWrRankedHtml('smc', liveSmc, c.sym);
+      })()}
     `;
   }
 
@@ -1442,6 +1583,12 @@
     });
     _$$('[data-spbflt]', host).forEach(btn => {
       btn.addEventListener('click', () => { ui.paFilter = btn.dataset.spbflt; renderPlaybook(true); });
+    });
+    _$$('[data-spbpalivewr]', host).forEach(btn => {
+      btn.addEventListener('click', () => { ui.paLiveWrFlt = btn.dataset.spbpalivewr; renderPlaybook(true); });
+    });
+    _$$('[data-spbsmclivewr]', host).forEach(btn => {
+      btn.addEventListener('click', () => { ui.smcLiveWrFlt = btn.dataset.spbsmclivewr; renderPlaybook(true); });
     });
     _$$('[data-spbchk]', host).forEach(inp => {
       inp.addEventListener('change', () => {

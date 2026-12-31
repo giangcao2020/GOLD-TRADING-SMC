@@ -14579,15 +14579,56 @@
       if (bosIdx < 20 || bosIdx >= m15.length - 1) continue;
       const isLong = ev.dir === 'bull';
 
-      // Step 1: Top-down 3TF alignment (H4 -> H1 -> M15)
+      // B1 -> B2 -> B3 (Strict 3-Step SMC Sequence for OB Setup)
       const h4B = _smcPdfBiasAtTime(h4, sH4.biasAt, ev.t);
       const h1B = _smcPdfBiasAtTime(h1, sH1.biasAt, ev.t);
       const targetBias = isLong ? 'bull' : 'bear';
       const strictAligned = (h4B === targetBias && h1B === targetBias);
       const structInStruct = (h4B === targetBias && ev.type === 'choch');
-      // V194: KHÔNG chặn khi chưa đồng thuận H4/H1 — vẫn xuất lệnh để đối chiếu & chấm điểm
+      // B2: Bắt buộc M15 tạo CHoCH ngược xu hướng khung lớn (H4 ưu tiên, H4 flat thì xét H1)
+      const htfOpposite = (h4B && h4B !== 'flat' && h4B !== 'neutral')
+        ? (h4B !== targetBias)
+        : ((h1B && h1B !== 'flat' && h1B !== 'neutral') ? (h1B !== targetBias) : false);
+      if (ev.type !== 'choch' || !htfOpposite) continue;
 
       const atr = Math.max(0.1, atrM15[bosIdx] || 1);
+
+      // B1: Quét thanh khoản (phá đỉnh/đáy quét vùng thanh khoản trước CHoCH)
+      const _b1PdhPdl = _smcPdfCalcPdhPdl(m15, bosIdx);
+      let _b1Swept = false;
+      let _b1SweepIdx = -1;
+      let _b1SweepExtreme = null;
+      let _b1SweepSrc = '';
+      const _b1Start = Math.max(2, bosIdx - 28);
+      // 1) Check PDH/PDL sweep close-back-inside
+      if (_b1PdhPdl.pdh != null && _b1PdhPdl.pdl != null) {
+        for (let k = bosIdx; k >= _b1Start; k--) {
+          if (isLong && m15[k].l < _b1PdhPdl.pdl && m15[k].c > _b1PdhPdl.pdl) {
+            _b1Swept = true; _b1SweepIdx = k; _b1SweepExtreme = m15[k].l; _b1SweepSrc = 'PDL'; break;
+          }
+          if (!isLong && m15[k].h > _b1PdhPdl.pdh && m15[k].c < _b1PdhPdl.pdh) {
+            _b1Swept = true; _b1SweepIdx = k; _b1SweepExtreme = m15[k].h; _b1SweepSrc = 'PDH'; break;
+          }
+        }
+      }
+      // 2) Check local swing low/high liquidity sweep before CHoCH
+      if (!_b1Swept) {
+        for (let k = bosIdx; k >= _b1Start; k--) {
+          const wStart = Math.max(0, k - 20);
+          let refLo = Infinity, refHi = -Infinity;
+          for (let p = wStart; p < k - 1; p++) {
+            if (m15[p].l < refLo) refLo = m15[p].l;
+            if (m15[p].h > refHi) refHi = m15[p].h;
+          }
+          if (isLong && Number.isFinite(refLo) && m15[k].l < refLo && m15[k].c > refLo) {
+            _b1Swept = true; _b1SweepIdx = k; _b1SweepExtreme = m15[k].l; _b1SweepSrc = 'SSL'; break;
+          }
+          if (!isLong && Number.isFinite(refHi) && m15[k].h > refHi && m15[k].c < refHi) {
+            _b1Swept = true; _b1SweepIdx = k; _b1SweepExtreme = m15[k].h; _b1SweepSrc = 'BSL'; break;
+          }
+        }
+      }
+      if (!_b1Swept || !Number.isFinite(_b1SweepExtreme)) continue;
 
       // Clear BOS evaluation (PDF pp. 20, 81-83)
       const bosC = m15[bosIdx];
@@ -14749,9 +14790,8 @@
       const minRisk = Math.max(absMinSl, atr * _SMC_PDF_CFG.minSlAtrMult);
       const maxRisk = Math.max(minRisk * 1.4, atr * _SMC_PDF_CFG.maxSlAtrMult);
 
-      // V194: SL đặt gọn ngay ngoài biên OB + đệm nhỏ 0.25 ATR (không kéo quá xa tới protectPrice)
-      // Không chặn lệnh dù SL sát hay rộng — chỉ đếm và gắn nhãn cảnh báo
-      const structBase = isLong ? obBot : obTop;
+      // B3: SL đặt sau vùng thanh khoản vừa quét (bắt buộc không sát hơn biên OB)
+      const structBase = isLong ? Math.min(obBot, _b1SweepExtreme) : Math.max(obTop, _b1SweepExtreme);
       const sl = isLong
         ? +(structBase - buf).toFixed(dec)
         : +(structBase + buf).toFixed(dec);
@@ -14762,13 +14802,44 @@
       if (isTightSl) fStats.filteredTightSl++;
       if (isWideSl) fStats.filteredWideSl++;
 
-      // Balanced Profit / Risk ladder (không kéo TP quá xa viển vông, không lấy TP quá ngắn)
-      const rr1T = entryType === 'conservative' ? 1.8 : 1.5;
-      const rr2T = entryType === 'conservative' ? 3.0 : 2.5;
-      const rr3T = entryType === 'conservative' ? 4.0 : 3.5;
-      const tp1 = +(isLong ? entry + risk * rr1T : entry - risk * rr1T).toFixed(dec);
-      const tp2 = +(isLong ? entry + risk * rr2T : entry - risk * rr2T).toFixed(dec);
-      const tp3 = +(isLong ? entry + risk * rr3T : entry - risk * rr3T).toFixed(dec);
+      // B3: TP theo các đỉnh/đáy xác nhận 1, 2, 3 là vùng OB đối diện phía trên (BUY) hoặc dưới (SELL)
+      const _tpObLevels = [];
+      const _tpMinStep = Math.max(0.1, atr * 0.35);
+      for (let k = Math.max(1, bosIdx - 120); k < bosIdx; k++) {
+        const c1 = m15[k];
+        const c2 = m15[k + 1];
+        if (!c2) continue;
+        const b1 = Math.max(1e-6, Math.abs(c1.c - c1.o));
+        const b2 = Math.abs(c2.c - c2.o);
+        if (isLong) {
+          // Đỉnh OB giảm (bearish OB) phía trên Entry làm TP1, TP2, TP3
+          if (c1.c > c1.o && c2.c < c2.o && b2 > b1 && c1.h > entry + risk * 0.5) {
+            _tpObLevels.push(c1.h);
+          }
+        } else {
+          // Đáy OB tăng (bullish OB) phía dưới Entry làm TP1, TP2, TP3
+          if (c1.c < c1.o && c2.c > c2.o && b2 > b1 && c1.l < entry - risk * 0.5) {
+            _tpObLevels.push(c1.l);
+          }
+        }
+      }
+      _tpObLevels.sort((a, b) => isLong ? (a - b) : (b - a));
+      const _tpTargets = [];
+      for (const lv of _tpObLevels) {
+        if (!_tpTargets.length || Math.abs(lv - _tpTargets[_tpTargets.length - 1]) >= _tpMinStep) {
+          _tpTargets.push(lv);
+          if (_tpTargets.length === 3) break;
+        }
+      }
+      const rr1Fallback = entryType === 'conservative' ? 1.8 : 1.5;
+      const rr2Fallback = entryType === 'conservative' ? 3.0 : 2.5;
+      const rr3Fallback = entryType === 'conservative' ? 4.0 : 3.5;
+      const tp1 = +((_tpTargets[0] != null ? _tpTargets[0] : (isLong ? entry + risk * rr1Fallback : entry - risk * rr1Fallback))).toFixed(dec);
+      const tp2 = +((_tpTargets[1] != null ? _tpTargets[1] : (isLong ? Math.max(tp1 + risk * 0.5, entry + risk * rr2Fallback) : Math.min(tp1 - risk * 0.5, entry - risk * rr2Fallback)))).toFixed(dec);
+      const tp3 = +((_tpTargets[2] != null ? _tpTargets[2] : (isLong ? Math.max(tp2 + risk * 0.5, entry + risk * rr3Fallback) : Math.min(tp2 - risk * 0.5, entry - risk * rr3Fallback)))).toFixed(dec);
+      const rr1T = +(Math.abs(tp1 - entry) / risk).toFixed(2);
+      const rr2T = +(Math.abs(tp2 - entry) / risk).toFixed(2);
+      const rr3T = +(Math.abs(tp3 - entry) / risk).toFixed(2);
 
       // Dealing range Premium / Discount (Equilibrium 50%) & DOL opposing liquidity
       const drSpan = Math.max(1e-6, liq.rHigh - liq.rLow);
@@ -14845,6 +14916,9 @@
       const grade = fit.score >= 85 ? 'A+' : (fit.score >= 75 ? 'A' : (fit.score >= 60 ? 'B' : 'C'));
       const structLbl = isChochToBos ? 'CHoCH→BOS✓' : (ev.type === 'choch' ? 'CHoCH' : (isClearBos ? 'ClearBOS✓' : 'BOS'));
       const confTags = [
+        `B1:Quét${_b1SweepSrc}✓`,
+        'B2:CHoCHngượcHTF✓',
+        _tpTargets.length ? `B3:OB+TP${_tpTargets.length}OB✓` : 'B3:OB+SLquét✓',
         obType,
         structLbl,
         pdZone + (pdAligned ? '✓' : ''),
