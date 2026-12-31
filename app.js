@@ -1322,7 +1322,6 @@
       const envNote = d.hasEnvCreds ? ' (đã có key trong .env)' : ' (dùng key tự điền trên web)';
       msgEl.innerHTML = `<span class="up">✓ Bridge hoạt động · trạng thái Exness: <b>${exState}</b>${envNote}${lastPrice}</span>`;
     } catch (e) {
-      clearTimeout(timer);
       msgEl.innerHTML = `<span class="down">✕ Không kết nối được Bridge (${httpUrl}): ${e?.message || 'Lỗi mạng/chưa bật server'}</span>`;
     }
   }
@@ -1394,12 +1393,12 @@
     const inst = sym === 'BTCUSDT'
       ? (state.xauFeed?.exness?.btcInstrument || 'BTCUSD')
       : (state.xauFeed?.exness?.instrument || 'XAUUSD');
-    const days = (tf === '15m') ? 30 : (tf === '5m' ? 7 : (tf === '1h' ? 45 : (tf === '4h' ? 120 : 365)));
-    const reqLim = (tf === '15m') ? Math.max(limit, 3000) : Math.max(limit, 600);
+    const days = (tf === '15m') ? 65 : (tf === '5m' ? 7 : (tf === '1h' ? 75 : (tf === '4h' ? 120 : 365)));
+    const reqLim = (tf === '15m') ? Math.max(limit, 6500) : Math.max(limit, 600);
     const url = `${base}/api/candles?instrument=${encodeURIComponent(inst)}&tf=${encodeURIComponent(tf)}&days=${days}&limit=${reqLim}`;
     try {
       const ctrl = new AbortController();
-      const timer = setTimeout(() => ctrl.abort(), tf === '15m' ? 25000 : 15000);
+      const timer = setTimeout(() => ctrl.abort(), tf === '15m' ? 35000 : 15000);
       const res = await fetch(url, { signal: ctrl.signal });
       clearTimeout(timer);
       const data = await res.json();
@@ -1470,18 +1469,23 @@
       updateXauFeedStatus();
       return false;
     }
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 5500);
     try {
       let raw = [];
       let endTime = null;
-      let rem = Math.min(5000, Math.max(30, limit));
+      let rem = Math.min(7000, Math.max(30, limit));
       const maxPages = Math.ceil(rem / 1000);
       for (let pg = 0; pg < maxPages && rem > 0; pg++) {
         const reqLim = Math.min(1000, rem);
         const qEnd = endTime ? `&endTime=${endTime}` : '';
         const url = `https://data-api.binance.vision/api/v3/klines?symbol=${sym}&interval=${tf}&limit=${reqLim}${qEnd}`;
-        const res = await fetch(url, { signal: ctrl.signal });
+        const pgCtrl = new AbortController();
+        const pgTimer = setTimeout(() => pgCtrl.abort(), 8000);
+        let res;
+        try {
+          res = await fetch(url, { signal: pgCtrl.signal });
+        } finally {
+          clearTimeout(pgTimer);
+        }
         if (!res.ok) { if (pg === 0) throw new Error('HTTP ' + res.status); break; }
         const chunk = await res.json();
         if (!Array.isArray(chunk) || !chunk.length) break;
@@ -1490,7 +1494,6 @@
         rem -= chunk.length;
         if (chunk.length < reqLim) break;
       }
-      clearTimeout(timer);
       if (!raw.length || raw.length < 30) throw new Error('Bad data');
       const _seenT = new Set();
       raw = raw.filter(r => { const ts = +r[0]; if (_seenT.has(ts)) return false; _seenT.add(ts); return true; });
@@ -1629,7 +1632,7 @@
         if (_symLoad !== state.sym) return;
         await Promise.all([
           fetchKlines(_symLoad, '5m', 500),
-          fetchKlines(_symLoad, '15m', 1000),
+          fetchKlines(_symLoad, '15m', 6000),
           fetchKlines(_symLoad, '1h', 1440),
           fetchKlines(_symLoad, '2h', 720),
           fetchKlines(_symLoad, '4h', 360),
@@ -8502,7 +8505,8 @@
   if (!state.smc18Filter) state.smc18Filter = 'hist';
   if (!state.smc18Tab) state.smc18Tab = 'models'; // 'models' | 'journal' | 'bt'
   const SMC18_JOURNAL_KEY = 't49_smc18_journal_v1';
-  const SMC18_CONF_HIST_KEY = 't49_smc18_conf_hist_v3';
+  const SMC18_CONF_HIST_KEY = 't49_smc18_conf_hist_v4';
+  const SMC18_SCAN_DAYS = 60;
   const SMC18_COOLDOWN_MS = 8 * 15 * 60 * 1000; // Giống PA: chống spam cùng 1 mẫu + 1 chiều trong 8 nến M15 (2 giờ)
   const SMC18_TF_MS = { '15m': 900000, '1h': 3600000, '4h': 14400000, '1d': 86400000 };
   const SMC18_VN_SHIFT = 7 * 3600 * 1000;
@@ -9626,7 +9630,7 @@
     } catch (_) { return []; }
   }
   function _smc18SaveConfHist(arr) {
-    try { const _cut30 = Date.now() - 30 * 86400 * 1000; const _kept = Array.isArray(arr) ? arr.filter(x => (x.entryT || 0) >= _cut30).slice(-3000) : []; localStorage.setItem(SMC18_CONF_HIST_KEY, JSON.stringify(_kept)); } catch (_) {}
+    try { const _cut60 = Date.now() - SMC18_SCAN_DAYS * 86400 * 1000; const _kept = Array.isArray(arr) ? arr.filter(x => (x.entryT || 0) >= _cut60).slice(-5000) : []; try { localStorage.setItem(SMC18_CONF_HIST_KEY, JSON.stringify(_kept)); } catch (_) { if (_kept.length > 500) localStorage.setItem(SMC18_CONF_HIST_KEY, JSON.stringify(_kept.slice(-Math.floor(_kept.length * 0.6)))); } } catch (_) {}
   }
   function _smc18SyncConfHist(sym, res, bt) {
     let list = _smc18LoadConfHist();
@@ -9714,8 +9718,8 @@
       return _smc18BtCache[sym].result;
     }
 
-    const _s18Cut30 = m15[m15.length - 1].t - 30 * 86400 * 1000;
-    let startIdx = m15.findIndex(b => b.t >= _s18Cut30);
+    const _s18Cut60 = m15[m15.length - 1].t - SMC18_SCAN_DAYS * 86400 * 1000;
+    let startIdx = m15.findIndex(b => b.t >= _s18Cut60);
     if (startIdx < 0) startIdx = 55;
     startIdx = Math.max(55, startIdx);
     const trades = [];

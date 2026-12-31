@@ -19,9 +19,9 @@
   const JOURNAL_KEY = 't49_smc_pa_journal_v1';
   const CALC_KEY = 't49_smc_pa_calc_v1';
   const NOTES_KEY = 't49_smc_pa_notes_v1';
-  const PA_HISTORY_KEY = 't49_smc_pa_history_v4';
+  const PA_HISTORY_KEY = 't49_smc_pa_history_v5';
   const PA_COOLDOWN_MS = 8 * 15 * 60 * 1000; // Chống spam liên tiếp 8 nến M15 (2 giờ)
-  const PA_SCAN_DAYS = 30;
+  const PA_SCAN_DAYS = 60;
   const PA_SCAN_MS = PA_SCAN_DAYS * 86400 * 1000;
   const _paReplayStamp = {};
 
@@ -41,7 +41,7 @@
     try { const raw = localStorage.getItem(key); return raw ? JSON.parse(raw) : fb; } catch (_) { return fb; }
   }
   function _saveJson(key, val) {
-    try { localStorage.setItem(key, JSON.stringify(val)); } catch (_) {}
+    try { localStorage.setItem(key, JSON.stringify(val)); } catch (_) { if (Array.isArray(val) && val.length > 500) { try { localStorage.setItem(key, JSON.stringify(val.slice(-Math.floor(val.length * 0.6)))); } catch (__) {} } }
   }
   function _esc(s) {
     return String(s ?? '').replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
@@ -196,7 +196,7 @@
   }
   function savePaHistory(arr) {
     const _cut = Date.now() - PA_SCAN_MS;
-    const _kept = Array.isArray(arr) ? arr.filter(x => (x.t || 0) >= _cut).slice(-3000) : [];
+    const _kept = Array.isArray(arr) ? arr.filter(x => (x.t || 0) >= _cut).slice(-5000) : [];
     _saveJson(PA_HISTORY_KEY, _kept);
   }
   function getPaSymbolHistory(sym) {
@@ -326,6 +326,10 @@
     const boxLo = Math.min(...recent30.slice(0, -1).map(x => x.l));
     const boxRange = boxHi - boxLo;
     const isTightBox = boxRange <= atr * 7.5;
+    const boxHiRetest = recent30.length >= 4 ? Math.max(...recent30.slice(0, -2).map(x => x.h)) : boxHi;
+    const boxLoRetest = recent30.length >= 4 ? Math.min(...recent30.slice(0, -2).map(x => x.l)) : boxLo;
+    const isTightBoxRetest = (boxHiRetest - boxLoRetest) <= atr * 7.5;
+    const prevBar = m15.length >= 2 ? m15[m15.length - 2] : null;
 
     const prevH = highs.length ? highs[highs.length - 1].price : boxHi;
     const prevL = lows.length ? lows[lows.length - 1].price : boxLo;
@@ -343,7 +347,7 @@
           else if (hiSlope < 0 && loSlope < 0) { status = 'WATCH'; liveNote = 'Đang có kênh giảm (chờ bẫy bán/break lên).'; }
           break;
         case 2:
-          if (isTightBox && last.c > boxHi) { status = 'MATCH'; liveNote = `Phá đóng trên hộp ${_fmtP(boxHi, sym)}`; }
+          if (isTightBox && last.c > boxHi && prevL >= prev2L) { status = 'MATCH'; liveNote = `HH/HL phá đóng trên hộp ${_fmtP(boxHi, sym)}`; }
           else if (isTightBox && last.c > (boxHi + boxLo) / 2) { status = 'WATCH'; liveNote = `Hộp [${_fmtP(boxLo, sym)}–${_fmtP(boxHi, sym)}]`; }
           break;
         case 3:
@@ -407,7 +411,7 @@
           else if (highs.length >= 3 && hiSlope < 0) { status = 'WATCH'; liveNote = 'Đang theo dõi trendline giảm 3 chạm.'; }
           break;
         case 16:
-          if (isTightBox && last.c > boxHi) { status = 'MATCH'; liveNote = `Breakout hộp ngang ${_fmtP(boxHi, sym)}`; }
+          if (isTightBoxRetest && prevBar && prevBar.c > boxHiRetest && last.l <= boxHiRetest + atr * 0.35 && last.c > boxHiRetest && last.c > last.o) { status = 'MATCH'; liveNote = `Break & retest trên hộp ${_fmtP(boxHiRetest, sym)}`; }
           else if (isTightBox) { status = 'WATCH'; liveNote = `Tích lũy biên hẹp (${(boxRange / atr).toFixed(1)}×ATR)`; }
           break;
         case 17:
@@ -670,6 +674,10 @@
     const boxLo = Math.min(...recent30.slice(0, -1).map(x => x.l));
     const boxRange = boxHi - boxLo;
     const isTightBox = boxRange <= atr * 7.5;
+    const boxHiRetest = recent30.length >= 4 ? Math.max(...recent30.slice(0, -2).map(x => x.h)) : boxHi;
+    const boxLoRetest = recent30.length >= 4 ? Math.min(...recent30.slice(0, -2).map(x => x.l)) : boxLo;
+    const isTightBoxRetest = (boxHiRetest - boxLoRetest) <= atr * 7.5;
+    const prevBar = m15.length >= 2 ? m15[m15.length - 2] : null;
 
     const smc18 = ctx.smc18 || null;
     const kz = ctx.killzone || null;
@@ -691,7 +699,7 @@
           else if (hiSlope < 0 && loSlope < 0) { status = 'WATCH'; liveNote = 'Đang có kênh giảm (chờ bẫy bán/break lên).'; }
           break;
         case 2:
-          if (isTightBox && last.c > boxHi) { status = 'MATCH'; liveNote = `Phá đóng trên hộp ${_fmtP(boxHi, sym)}`; }
+          if (isTightBox && last.c > boxHi && prevL >= prev2L) { status = 'MATCH'; liveNote = `HH/HL phá đóng trên hộp ${_fmtP(boxHi, sym)}`; }
           else if (isTightBox && last.c > (boxHi + boxLo) / 2) { status = 'WATCH'; liveNote = `Hộp [${_fmtP(boxLo, sym)}–${_fmtP(boxHi, sym)}]`; }
           break;
         case 3:
@@ -719,8 +727,8 @@
           break;
         case 8:
           if (first15m) {
-            if (last.c > first15m.h) { status = 'MATCH'; liveNote = `Phá LÊN High M15 đầu (${_fmtP(first15m.h, sym)})`; }
-            else if (last.c < first15m.l) { status = 'MATCH'; liveNote = `Phá XUỐNG Low M15 đầu (${_fmtP(first15m.l, sym)})`; }
+            if (last.c > first15m.h && last.c > last.o && (last.c - first15m.h) <= atr * 2.5) { status = 'MATCH'; liveNote = `Phá LÊN High M15 đầu (${_fmtP(first15m.h, sym)})`; }
+            else if (last.c < first15m.l && last.c < last.o && (first15m.l - last.c) <= atr * 2.5) { status = 'MATCH'; liveNote = `Phá XUỐNG Low M15 đầu (${_fmtP(first15m.l, sym)})`; }
             else { status = 'WATCH'; liveNote = `Biên 15M đầu [${_fmtP(first15m.l, sym)}–${_fmtP(first15m.h, sym)}]`; }
           }
           break;
@@ -757,7 +765,7 @@
           else if (highs.length >= 3 && hiSlope < 0) { status = 'WATCH'; liveNote = 'Đang theo dõi trendline giảm 3 chạm.'; }
           break;
         case 16:
-          if (isTightBox && last.c > boxHi) { status = 'MATCH'; liveNote = `Breakout hộp ngang ${_fmtP(boxHi, sym)}`; }
+          if (isTightBoxRetest && prevBar && prevBar.c > boxHiRetest && last.l <= boxHiRetest + atr * 0.35 && last.c > boxHiRetest && last.c > last.o) { status = 'MATCH'; liveNote = `Break & retest trên hộp ${_fmtP(boxHiRetest, sym)}`; }
           else if (isTightBox) { status = 'WATCH'; liveNote = `Tích lũy biên hẹp (${(boxRange / atr).toFixed(1)}×ATR)`; }
           break;
         case 17:
