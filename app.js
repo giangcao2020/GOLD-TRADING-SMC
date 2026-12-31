@@ -8502,7 +8502,8 @@
   if (!state.smc18Filter) state.smc18Filter = 'hist';
   if (!state.smc18Tab) state.smc18Tab = 'models'; // 'models' | 'journal' | 'bt'
   const SMC18_JOURNAL_KEY = 't49_smc18_journal_v1';
-  const SMC18_CONF_HIST_KEY = 't49_smc18_conf_hist_v1';
+  const SMC18_CONF_HIST_KEY = 't49_smc18_conf_hist_v2';
+  const SMC18_COOLDOWN_MS = 8 * 15 * 60 * 1000; // Giống PA: chống spam cùng 1 mẫu + 1 chiều trong 8 nến M15 (2 giờ)
   const SMC18_TF_MS = { '15m': 900000, '1h': 3600000, '4h': 14400000, '1d': 86400000 };
   const SMC18_VN_SHIFT = 7 * 3600 * 1000;
   const SMC18_MAX_CONFIRM_BARS = 6;
@@ -9687,7 +9688,7 @@
           entryT: tConf,
           exitT: 0,
           pnlR: null,
-          status: 'LIVE_CONFIRMED',
+          status: 'OPEN',
           revName: m.rev ? `${m.rev.name} (${m.rev.tf} ${m.rev.grade})` : (res.bestRev ? `${res.bestRev.name} (${res.bestRev.tf} ${res.bestRev.grade})` : '—'),
           origin: 'LIVE'
         });
@@ -9718,81 +9719,99 @@
     if (startIdx < 0) startIdx = 55;
     startIdx = Math.max(55, startIdx);
     const trades = [];
-    let open = null;
+    const lastSigByCd = {};
+    const existingKeys = new Set();
 
+    // Pre-pointer slice H1/H4 <= b.t (zero lookahead, O(N) fast on mobile)
+    let h1Ptr = 0, h4Ptr = 0;
     for (let i = startIdx; i < m15.length; i++) {
       const b = m15[i];
+      while (h1Ptr < h1.length && h1[h1Ptr].t <= b.t) h1Ptr++;
+      while (h4Ptr < h4.length && h4[h4Ptr].t <= b.t) h4Ptr++;
+      const subH1 = h1.slice(Math.max(0, h1Ptr - 60), h1Ptr);
+      const subH4 = h4.slice(Math.max(0, h4Ptr - 60), h4Ptr);
 
-      // 1) Manage open trade (SL-first pessimistic!)
-      if (open) {
-        if (!open.filled) {
-          const hitFill = open.entryType === 'market-on-close' || (b.l <= open.entry && b.h >= open.entry);
-          if (hitFill) open.filled = true;
-          else if ((i - open.signalIdx) > 6) { open = null; }
+      // Call EXACT SAME live evaluator on historical slice <= i (PA-parity: count every confirmed model occurrence)
+      const m15Slice = m15.slice(Math.max(0, i - 130), i + 1);
+      const ev = _smc18EvalModelsAt(sym, m15Slice, subH1, subH4);
+      if (!ev || !ev.ok || !Array.isArray(ev.models)) continue;
+
+      for (const m of ev.models) {
+        if (!m || !m.confirmed) continue;
+        const p = m.plan;
+        if (!p || !Number.isFinite(p.entry) || !Number.isFinite(p.sl)) continue;
+        const side = p.side || m.side;
+        if (side !== 'long' && side !== 'short') continue;
+
+        const key = `${sym}|${m.num}|${side}|${b.t}`;
+        if (existingKeys.has(key)) continue;
+
+        // Cooldown giống PA: bỏ qua nếu cùng mẫu SMC + cùng chiều đã XN trong vòng 8 nến M15 (2 giờ)
+        const cdKey = `${sym}|${m.num}|${side}`;
+        if (lastSigByCd[cdKey] && Math.abs(b.t - lastSigByCd[cdKey]) < SMC18_COOLDOWN_MS) {
           continue;
         }
-        const isLong = open.side === 'long';
-        const hitSl = isLong ? (b.l <= open.sl) : (b.h >= open.sl);
-        const hitTp1 = isLong ? (b.h >= open.tp1) : (b.l <= open.tp1);
-        const hitTp2 = isLong ? (b.h >= open.tp2) : (b.l <= open.tp2);
-        const aged = (i - open.entryIdx) >= 32;
+        lastSigByCd[cdKey] = b.t;
+        existingKeys.add(key);
 
-        const effSl = open.tp1Hit ? open.entry : open.sl;
-        const hitEffSl = isLong ? (b.l <= effSl) : (b.h >= effSl);
-        if (hitEffSl) {
-          open.status = open.tp1Hit ? 'WIN_TP1' : 'LOSS_SL';
-          open.exitT = b.t; open.exitP = effSl;
-          open.closeReason = open.tp1Hit ? 'Dời BE sau TP1' : 'Chạm SL';
-          open.pnlR = open.tp1Hit ? +(0.5 * open.rr1).toFixed(2) : -1.0;
-          trades.push(open); open = null; continue;
-        }
-        if (hitTp2) {
-          open.tp1Hit = true; open.status = 'WIN_TP2';
-          open.exitT = b.t; open.exitP = open.tp2;
-          open.closeReason = 'Chạm TP2';
-          open.pnlR = +(0.5 * open.rr1 + 0.5 * open.rr2).toFixed(2);
-          trades.push(open); open = null; continue;
-        }
-        if (hitTp1) open.tp1Hit = true;
-        if (aged) {
-          const pnl = isLong ? (b.c - open.entry) / open.slDist : (open.entry - b.c) / open.slDist;
-          open.status = pnl >= 0 ? 'WIN_TP1' : 'LOSS_SL';
-          open.exitT = b.t; open.exitP = b.c;
-          open.closeReason = 'Hết 32 nến M15';
-          open.pnlR = +(open.tp1Hit ? (0.5 * open.rr1 + 0.5 * pnl) : pnl).toFixed(2);
-          trades.push(open); open = null; continue;
-        }
-        continue;
-      }
-
-      // 2) Call EXACT SAME live evaluator on historical slice <= i (T15 parity!)
-      const m15Slice = m15.slice(Math.max(0, i - 130), i + 1);
-      const ev = _smc18EvalModelsAt(sym, m15Slice, h1, h4);
-      if (ev.ok && ev.isConfirmed && ev.topModel && ev.topPlan) {
-        const m = ev.topModel, p = ev.topPlan;
-        open = {
+        trades.push({
+          key,
           modelNum: m.num,
           modelName: m.name,
           grp: m.grp,
           family: m.family,
-          side: p.side,
-          entryType: p.entryType,
-          filled: p.entryType === 'market-on-close',
+          side,
+          entryType: p.entryType || 'market-on-close',
+          filled: true,
           signalIdx: i,
-          entryIdx: i + 1,
+          entryIdx: i,
           entryT: b.t,
+          exitT: 0,
           entry: p.entry,
           sl: p.sl,
           tp1: p.tp1,
           tp2: p.tp2,
           slDist: p.slDist,
-          rr1: p.rr1,
-          rr2: p.rr2,
+          rr1: p.rr1 || 1.5,
+          rr2: p.rr2 || 2.5,
           tp1Hit: false,
-          revName: ev.bestRev ? `${ev.bestRev.name} (${ev.bestRev.tf})` : '—',
+          revName: m.rev ? `${m.rev.name} (${m.rev.tf})` : (ev.bestRev ? `${ev.bestRev.name} (${ev.bestRev.tf})` : '—'),
           status: 'OPEN',
-          pnlR: 0
-        };
+          closeReason: '',
+          pnlR: null
+        });
+      }
+    }
+
+    // Evaluate each SMC occurrence independently against subsequent closed M15 bars (SL-first, BE after TP1 — giống hệt PA)
+    for (const tr of trades) {
+      const isLong = tr.side === 'long';
+      for (let j = tr.entryIdx + 1; j < m15.length; j++) {
+        const b = m15[j];
+        const activeSl = tr.tp1Hit ? tr.entry : tr.sl;
+        const hitSl = isLong ? (b.l <= activeSl) : (b.h >= activeSl);
+        const hitTp1 = Number.isFinite(tr.tp1) && (isLong ? (b.h >= tr.tp1) : (b.l <= tr.tp1));
+        const hitTp2 = Number.isFinite(tr.tp2) && (isLong ? (b.h >= tr.tp2) : (b.l <= tr.tp2));
+        if (hitSl) {
+          tr.status = tr.tp1Hit ? 'WIN_TP1' : 'LOSS_SL';
+          tr.exitT = b.t;
+          tr.exitP = activeSl;
+          tr.closeReason = tr.tp1Hit ? 'Dời BE sau TP1' : 'Chạm SL';
+          tr.pnlR = tr.tp1Hit ? +(0.5 * (tr.rr1 || 1.2)).toFixed(2) : -1.0;
+          break;
+        }
+        if (hitTp2) {
+          tr.tp1Hit = true;
+          tr.status = 'WIN_TP2';
+          tr.exitT = b.t;
+          tr.exitP = tr.tp2;
+          tr.closeReason = 'Chạm TP2';
+          tr.pnlR = +(0.5 * (tr.rr1 || 1.5) + 0.5 * (tr.rr2 || 2.5)).toFixed(2);
+          break;
+        }
+        if (hitTp1 && !tr.tp1Hit) {
+          tr.tp1Hit = true;
+        }
       }
     }
 

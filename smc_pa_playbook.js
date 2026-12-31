@@ -1016,7 +1016,7 @@
         : `<div class="spb-pa-meta" style="margin-top:3px">Chưa có mức giá Entry/SL/TP cụ thể.</div>`;
       const ruleCloseHtml = p && Number.isFinite(p.sl)
         ? `<div style="margin-top:3px;font-size:8.6px;line-height:1.4;color:var(--text-2, #475569)">
-            <b>Đóng / Huỷ:</b> Đóng lỗ khi giá ${slCmp} <b class="down">${_fmtP(p.sl, sym)}</b> · Đạt TP1 (${tp1Cmp} <b class="up">${_fmtP(p.tp1, sym)}</b>) chốt 50% &amp; dời SL về BE (${_fmtP(p.entry, sym)}) · Đóng hết khi chạm TP2 hoặc quá 32 nến M15 · Huỷ nếu quá 6 nến chưa khớp${isPa ? ' hoặc có nến đóng ngược hướng' : ' hoặc phá mốc SL/invalidation'}.
+            <b>Đóng / Huỷ:</b> Đóng lỗ khi giá ${slCmp} <b class="down">${_fmtP(p.sl, sym)}</b> · Đạt TP1 (${tp1Cmp} <b class="up">${_fmtP(p.tp1, sym)}</b>) chốt 50% &amp; dời SL về BE (${_fmtP(p.entry, sym)}) · Đóng hết khi chạm TP2 · Giữ theo dõi tới khi chạm SL/BE/TP2 (đếm mọi lần xuất hiện, cooldown 8 nến M15 / 2h).
           </div>`
         : '';
       return `<div class="spb-pa-row is-match" style="margin:5px 6px;padding:7px 8px">
@@ -1425,7 +1425,7 @@
 
     return `
       <div class="spb-cd-strip">
-        <div class="spb-cd-lbl">Trạng thái 18 dạng SMC (V15):</div>
+        <div class="spb-cd-lbl">Trạng thái 18 dạng SMC (V15 · Đếm mẫu giống PA):</div>
         <div class="spb-cd-tags"><span class="spb-cd-pill ${stripClass}">${stripStatus}</span></div>
         <div class="spb-cd-info">Khớp <b>${res.matchedCount || 0}/18</b> (${(res.independentFamilies || []).length} family: ${_esc(famTxt)})${res.bestRev ? ` · Trigger: <b>${_esc(res.bestRev.name)} (${_fmtTimeVn(res.bestRev.t)})</b>` : ''}</div>
       </div>
