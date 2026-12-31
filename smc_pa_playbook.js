@@ -1001,23 +1001,39 @@
         : (r.side === 'sell' ? '<span class="spb-side sell">SELL</span>' : '<span class="spb-side both">2C</span>');
       const wrCls = r.wr === null ? '' : (r.wr >= 50 ? 'wl-wr-hi' : (r.wr >= 40 ? 'wl-wr-mid' : 'wl-wr-lo'));
       const rCls = r.netR > 0 ? 'wl-wr-hi' : (r.netR < 0 ? 'wl-wr-lo' : '');
-      const planTxt = r.plan && Number.isFinite(r.plan.entry) && Number.isFinite(r.plan.sl)
-        ? `<div class="spb-plan-line mono" style="margin-top:1px;font-size:8.3px">E:<b>${_fmtP(r.plan.entry, sym)}</b> · SL:<b class="down">${_fmtP(r.plan.sl, sym)}</b> · TP1:<b class="up">${_fmtP(r.plan.tp1, sym)}</b></div>`
+      const matchTimeStr = r.matchTime ? _fmtTimeVn(r.matchTime) + ' (UTC+7)' : 'Nến M15 đóng mới nhất';
+      const p = r.plan;
+      const rr1Txt = p && Number.isFinite(p.rr1) ? ` (${Number(p.rr1).toFixed(1)}R)` : '';
+      const rr2Txt = p && Number.isFinite(p.rr2) ? ` (${Number(p.rr2).toFixed(1)}R)` : '';
+      const slCmp = r.side === 'buy' ? '≤' : (r.side === 'sell' ? '≥' : 'chạm');
+      const tp1Cmp = r.side === 'buy' ? '≥' : (r.side === 'sell' ? '≤' : 'chạm');
+      const planHtml = p && Number.isFinite(p.entry) && Number.isFinite(p.sl)
+        ? `<div class="spb-plan-line mono" style="margin-top:4px;font-size:9.3px;line-height:1.5;white-space:normal;word-break:break-word">
+            <span>Entry: <b>${_fmtP(p.entry, sym)}</b></span> ·
+            <span>SL: <b class="down">${_fmtP(p.sl, sym)}</b></span> ·
+            <span>TP1: <b class="up">${_fmtP(p.tp1, sym)}</b>${rr1Txt}</span>${Number.isFinite(p.tp2) ? ` · <span>TP2: <b class="up">${_fmtP(p.tp2, sym)}</b>${rr2Txt}</span>` : ''}
+          </div>`
+        : `<div class="spb-pa-meta" style="margin-top:3px">Chưa có mức giá Entry/SL/TP cụ thể.</div>`;
+      const ruleCloseHtml = p && Number.isFinite(p.sl)
+        ? `<div style="margin-top:3px;font-size:8.6px;line-height:1.4;color:var(--text-2, #475569)">
+            <b>Đóng / Huỷ:</b> Đóng lỗ khi giá ${slCmp} <b class="down">${_fmtP(p.sl, sym)}</b> · Đạt TP1 (${tp1Cmp} <b class="up">${_fmtP(p.tp1, sym)}</b>) chốt 50% &amp; dời SL về BE (${_fmtP(p.entry, sym)}) · Đóng hết khi chạm TP2 hoặc quá 32 nến M15 · Huỷ nếu quá 6 nến chưa khớp${isPa ? ' hoặc có nến đóng ngược hướng' : ' hoặc phá mốc SL/invalidation'}.
+          </div>`
         : '';
-      return `<tr>
-        <td title="${_esc(r.code + ' ' + r.name)}">
-          <div style="display:flex;align-items:center;gap:4px;flex-wrap:wrap">
-            <span class="mono" style="font-size:8.5px;opacity:.7">#${idx + 1}</span>
-            ${sideBadge}
-            <b>${_esc(r.code)}</b> ${_esc(r.name)}
+      return `<div class="spb-pa-row is-match" style="margin:5px 6px;padding:7px 8px">
+        <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:6px;flex-wrap:wrap">
+          <div style="flex:1 1 180px;min-width:0;font-size:9.8px;line-height:1.35;white-space:normal;word-break:break-word">
+            <span class="mono" style="font-size:8.6px;opacity:.7">#${idx + 1}</span>
+            ${sideBadge} <b>${_esc(r.code)}</b> ${_esc(r.name)}
           </div>
-          ${planTxt}
-        </td>
-        <td class="mono">${r.wins}/${r.losses}</td>
-        <td class="mono ${wrCls}">${r.wr === null ? '—' : r.wr.toFixed(1) + '%'}</td>
-        <td class="mono ${rCls}">${r.closed ? (r.netR >= 0 ? '+' : '') + r.netR.toFixed(1) + 'R' : '—'}</td>
-      </tr>`;
-    }).join('') : `<tr><td colspan="4" style="text-align:center;opacity:.75;padding:8px 6px">Chưa có lệnh live nào khớp bộ lọc hiện tại.</td></tr>`;
+          <div class="mono" style="font-size:9px;white-space:nowrap">
+            W/L: <b>${r.wins}/${r.losses}</b> · WR: <b class="${wrCls}">${r.wr === null ? '—' : r.wr.toFixed(1) + '%'}</b> · <b class="${rCls}">${r.closed ? (r.netR >= 0 ? '+' : '') + r.netR.toFixed(1) + 'R' : '—'}</b>
+          </div>
+        </div>
+        <div style="margin-top:2px;font-size:8.6px;color:var(--text-3, #64748b)">🕒 Thời gian khớp lệnh: <b>${matchTimeStr}</b></div>
+        ${planHtml}
+        ${ruleCloseHtml}
+      </div>`;
+    }).join('') : `<div class="spb-empty" style="padding:10px 8px">Chưa có lệnh live nào khớp bộ lọc hiện tại.</div>`;
 
     return `<div class="wl-sum-wrap" style="margin-top:8px">
       <div class="wl-sum-hd">
@@ -1027,12 +1043,7 @@
       <div class="spb-flt-row" style="padding:5px 6px 2px;margin-bottom:0">
         ${filters.map(([k, l]) => `<button type="button" class="spb-flt ${curFlt === k ? 'active' : ''}" ${attrName}="${k}">${l}</button>`).join('')}
       </div>
-      <div class="wl-sum-scroll">
-        <table class="wl-sum-tbl">
-          <thead><tr><th>Lệnh live (xếp WR ↓)</th><th>W/L</th><th>WR ↓</th><th>Net R</th></tr></thead>
-          <tbody>${bodyHtml}</tbody>
-        </table>
-      </div>
+      <div style="padding:2px 0 5px">${bodyHtml}</div>
     </div>`;
   }
 
@@ -1214,6 +1225,7 @@
         const livePa = (c.paResults || []).filter(it => it.status === 'MATCH').map(it => {
           const st = sMap[it.code] || { wins: 0, losses: 0, netR: 0 };
           const closed = st.wins + st.losses;
+          const lastH = (hist || []).find(h => h.code === it.code);
           return {
             code: it.code,
             name: it.name,
@@ -1223,7 +1235,8 @@
             closed,
             wr: closed > 0 ? (st.wins / closed) * 100 : null,
             netR: st.netR,
-            plan: it.plan || null
+            plan: it.plan || null,
+            matchTime: (lastH && (lastH.t || lastH.entryT)) || (c.lastBarT || null)
           };
         });
         return buildLiveWrRankedHtml('pa', livePa, c.sym);
@@ -1443,6 +1456,7 @@
           const closed = st.wins + st.losses;
           const isBuy = m.side === 'long' || m.side === 'buy';
           const isSell = m.side === 'short' || m.side === 'sell';
+          const lastS = (confHist || []).find(h => h.modelNum === m.num);
           return {
             code: 'SMC-' + String(m.num).padStart(2, '0'),
             name: m.name,
@@ -1452,7 +1466,8 @@
             closed,
             wr: closed > 0 ? (st.wins / closed) * 100 : null,
             netR: st.netR,
-            plan: m.plan || null
+            plan: m.plan || null,
+            matchTime: (m.rev && m.rev.t) || (lastS && lastS.entryT) || (c.lastBarT || null)
           };
         });
         return buildLiveWrRankedHtml('smc', liveSmc, c.sym);

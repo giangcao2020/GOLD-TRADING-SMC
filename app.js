@@ -8528,8 +8528,8 @@
   function _smc18MkPlan(side, entry, slRaw, atr, opts = {}) {
     if (!Number.isFinite(entry) || !Number.isFinite(slRaw) || !Number.isFinite(atr) || atr <= 0) return null;
     const isLong = side === 'long';
-    const buf = Number.isFinite(opts.buffer) ? opts.buffer : 0.10 * atr;
-    const minSl = 0.35 * atr;
+    const buf = Number.isFinite(opts.buffer) ? opts.buffer : 0.25 * atr;
+    const minSl = 0.85 * atr;
     const rawStop = isLong ? (Math.min(slRaw, entry - minSl) - buf) : (Math.max(slRaw, entry + minSl) + buf);
     const sl = rawStop;
     const slDist = Math.abs(entry - sl);
@@ -9279,7 +9279,14 @@
         zoneLo: dispFvg.lo, zoneHi: dispFvg.hi, invPrice: side === 'long' ? dispFvg.lo : dispFvg.hi,
         eventIds: [dispFvg.impulseId, dispFvg.id],
         note: `Cùng nhịp ${dispFvg.impulseId.slice(0, 10)} · Mid ${fmtP(dispFvg.mid, sym)}`,
-        plan: _smc18MkPlan(side, dispFvg.mid, side === 'long' ? dispFvg.lo : dispFvg.hi, atr, { tp2Hint: _smc18ExtAsOf(dispFvg.createdIdx, side, dispFvg.mid), entryType: 'limit-at-zone', slBasis: 'fvg-impulse-edge' })
+        plan: (() => {
+          const c0 = m15[Math.max(0, dispFvg.createdIdx - 2)];
+          const c1 = m15[Math.max(0, dispFvg.createdIdx - 1)];
+          const structSl = side === 'long'
+            ? Math.min(dispFvg.lo, c0 ? c0.l : dispFvg.lo, c1 ? c1.l : dispFvg.lo)
+            : Math.max(dispFvg.hi, c0 ? c0.h : dispFvg.hi, c1 ? c1.h : dispFvg.hi);
+          return _smc18MkPlan(side, dispFvg.mid, structSl, atr, { tp2Hint: _smc18ExtAsOf(dispFvg.createdIdx, side, dispFvg.mid), entryType: 'limit-at-zone', slBasis: 'fvg-impulse-origin' });
+        })()
       };
     }
     pushModel(9, 'B', 'Imbalance', 'Displacement + FVG', m9);
@@ -9730,15 +9737,19 @@
         const hitTp2 = isLong ? (b.h >= open.tp2) : (b.l <= open.tp2);
         const aged = (i - open.entryIdx) >= 32;
 
-        if (hitSl) {
+        const effSl = open.tp1Hit ? open.entry : open.sl;
+        const hitEffSl = isLong ? (b.l <= effSl) : (b.h >= effSl);
+        if (hitEffSl) {
           open.status = open.tp1Hit ? 'WIN_TP1' : 'LOSS_SL';
-          open.exitT = b.t; open.exitP = open.sl;
-          open.pnlR = open.tp1Hit ? +(0.5 * open.rr1 - 0.5).toFixed(2) : -1.0;
+          open.exitT = b.t; open.exitP = effSl;
+          open.closeReason = open.tp1Hit ? 'Dời BE sau TP1' : 'Chạm SL';
+          open.pnlR = open.tp1Hit ? +(0.5 * open.rr1).toFixed(2) : -1.0;
           trades.push(open); open = null; continue;
         }
         if (hitTp2) {
           open.tp1Hit = true; open.status = 'WIN_TP2';
           open.exitT = b.t; open.exitP = open.tp2;
+          open.closeReason = 'Chạm TP2';
           open.pnlR = +(0.5 * open.rr1 + 0.5 * open.rr2).toFixed(2);
           trades.push(open); open = null; continue;
         }
@@ -9747,6 +9758,7 @@
           const pnl = isLong ? (b.c - open.entry) / open.slDist : (open.entry - b.c) / open.slDist;
           open.status = pnl >= 0 ? 'WIN_TP1' : 'LOSS_SL';
           open.exitT = b.t; open.exitP = b.c;
+          open.closeReason = 'Hết 32 nến M15';
           open.pnlR = +(open.tp1Hit ? (0.5 * open.rr1 + 0.5 * pnl) : pnl).toFixed(2);
           trades.push(open); open = null; continue;
         }
