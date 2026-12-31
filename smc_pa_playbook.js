@@ -19,7 +19,7 @@
   const JOURNAL_KEY = 't49_smc_pa_journal_v1';
   const CALC_KEY = 't49_smc_pa_calc_v1';
   const NOTES_KEY = 't49_smc_pa_notes_v1';
-  const PA_HISTORY_KEY = 't49_smc_pa_history_v3';
+  const PA_HISTORY_KEY = 't49_smc_pa_history_v4';
   const PA_COOLDOWN_MS = 8 * 15 * 60 * 1000; // Chống spam liên tiếp 8 nến M15 (2 giờ)
   const PA_SCAN_DAYS = 30;
   const PA_SCAN_MS = PA_SCAN_DAYS * 86400 * 1000;
@@ -224,7 +224,7 @@
     let dir = item.side;
     if (dir === 'both') dir = (first15m && last.c < first15m.l) ? 'sell' : 'buy';
     const entry = last.c;
-    // v258: Nới buffer SL tránh quét râu M15 + TP1 1.2R (dời SL về BE sau TP1)
+    // v270: Nới buffer SL tránh quét râu M15 + TP1 1.0R / TP2 1.5R (dời SL về BE sau TP1)
     const buf = Math.max(atr * 0.5, px * 0.0006);
     const minRisk = Math.max(atr * 1.25, px * 0.0012);
     const maxRisk = Math.max(atr * 4.0, minRisk * 1.6);
@@ -239,11 +239,8 @@
       sl = (rawR >= minRisk && rawR <= maxRisk) ? rawSl : (entry + Math.min(Math.max(rawR, minRisk), maxRisk));
     }
     const risk = Math.max(Math.abs(entry - sl), minRisk * 0.6);
-    const tp1 = dir === 'buy' ? (entry + risk * 1.2) : (entry - risk * 1.2);
-    const rawTp2 = dir === 'buy'
-      ? Math.max(entry + risk * 2.4, (prevH > entry + risk * 1.6 && prevH <= entry + risk * 3.8) ? prevH : entry + risk * 2.4)
-      : Math.min(entry - risk * 2.4, (prevL < entry - risk * 1.6 && prevL >= entry - risk * 3.8) ? prevL : entry - risk * 2.4);
-    const tp2 = dir === 'buy' ? Math.min(rawTp2, entry + risk * 3.8) : Math.max(rawTp2, entry - risk * 3.8);
+    const tp1 = dir === 'buy' ? (entry + risk * 1.0) : (entry - risk * 1.0);
+    const tp2 = dir === 'buy' ? (entry + risk * 1.5) : (entry - risk * 1.5);
     return {
       dir,
       entry: +entry.toFixed(2),
@@ -506,8 +503,8 @@
           sl: pl ? pl.sl : null,
           tp1: pl ? pl.tp1 : null,
           tp2: pl ? pl.tp2 : null,
-          rr1: pl ? pl.rr1 : 1.5,
-          rr2: pl ? pl.rr2 : 2.5,
+          rr1: pl ? pl.rr1 : 1.0,
+          rr2: pl ? pl.rr2 : 1.5,
           outcome: 'OPEN',
           tp1Hit: false,
           exitT: 0,
@@ -554,7 +551,7 @@
         if (hitSl) {
           h.outcome = h.tp1Hit ? 'WIN_TP1' : 'LOSS_SL';
           h.exitT = b.t;
-          h.pnlR = h.tp1Hit ? +(0.5 * (h.rr1 || 1.2)).toFixed(2) : -1.0;
+          h.pnlR = h.tp1Hit ? +(0.5 * (h.rr1 || 1.0)).toFixed(2) : -1.0;
           changed = true;
           break;
         }
@@ -562,7 +559,7 @@
           h.tp1Hit = true;
           h.outcome = 'WIN_TP2';
           h.exitT = b.t;
-          h.pnlR = +(0.5 * (h.rr1 || 1.5) + 0.5 * (h.rr2 || 2.5)).toFixed(2);
+          h.pnlR = +(0.5 * (h.rr1 || 1.0) + 0.5 * (h.rr2 || 1.5)).toFixed(2);
           changed = true;
           break;
         }
@@ -1106,7 +1103,7 @@
           </tbody>
         </table>
       </div>
-      <div class="wl-note-bar">Đã tối ưu SL PA (v258): chống spam 8 nến M15 (2h), nới SL buffer 0.5×ATR (min 1.25×ATR), lọc nến đảo chiều ngược hướng, TP1 1.2R &amp; tự dời SL về BE sau TP1.</div>
+      <div class="wl-note-bar">Đã tối ưu SL PA (v270): chống spam 8 nến M15 (2h), nới SL buffer 0.5×ATR (min 1.25×ATR), lọc nến đảo chiều ngược hướng, TP1 1.0R / TP2 1.5R &amp; tự dời SL về BE sau TP1.</div>
     </div>`;
   }
 
@@ -1143,7 +1140,7 @@
         else if (h.outcome === 'LOSS_SL') oTag = `<span class="spb-pill sell">SL ${Number(h.pnlR).toFixed(2)}R</span>`;
         else if (h.tp1Hit) oTag = '<span class="spb-pill buy">OPEN · TP1✓</span>';
         const planLine = Number.isFinite(h.sl)
-          ? `<div class="spb-plan-line mono">E:<b>${_fmtP(h.entry, c.sym)}</b> · SL:<b class="down">${_fmtP(h.sl, c.sym)}</b> · TP1:<b class="up">${_fmtP(h.tp1, c.sym)}</b> (${h.rr1 || 1.5}R) · TP2:<b class="up">${_fmtP(h.tp2, c.sym)}</b> (${h.rr2 || 2.5}R)</div>`
+          ? `<div class="spb-plan-line mono">E:<b>${_fmtP(h.entry, c.sym)}</b> · SL:<b class="down">${_fmtP(h.sl, c.sym)}</b> · TP1:<b class="up">${_fmtP(h.tp1, c.sym)}</b> (${h.rr1 || 1.0}R) · TP2:<b class="up">${_fmtP(h.tp2, c.sym)}</b> (${h.rr2 || 1.5}R)</div>`
           : '';
         return `<div class="spb-pa-row ${isLive ? 'is-match' : (h.outcome === 'WIN_TP2' || h.outcome === 'WIN_TP1' ? 'is-match' : 'is-watch')}">
           <div class="spb-pa-top">

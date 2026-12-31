@@ -8502,7 +8502,7 @@
   if (!state.smc18Filter) state.smc18Filter = 'hist';
   if (!state.smc18Tab) state.smc18Tab = 'models'; // 'models' | 'journal' | 'bt'
   const SMC18_JOURNAL_KEY = 't49_smc18_journal_v1';
-  const SMC18_CONF_HIST_KEY = 't49_smc18_conf_hist_v2';
+  const SMC18_CONF_HIST_KEY = 't49_smc18_conf_hist_v3';
   const SMC18_COOLDOWN_MS = 8 * 15 * 60 * 1000; // Giống PA: chống spam cùng 1 mẫu + 1 chiều trong 8 nến M15 (2 giờ)
   const SMC18_TF_MS = { '15m': 900000, '1h': 3600000, '4h': 14400000, '1d': 86400000 };
   const SMC18_VN_SHIFT = 7 * 3600 * 1000;
@@ -9721,6 +9721,7 @@
     const trades = [];
     const lastSigByCd = {};
     const existingKeys = new Set();
+    const seenSetupKeys = new Set();
 
     // Pre-pointer slice H1/H4 <= b.t (zero lookahead, O(N) fast on mobile)
     let h1Ptr = 0, h4Ptr = 0;
@@ -9731,7 +9732,7 @@
       const subH1 = h1.slice(Math.max(0, h1Ptr - 60), h1Ptr);
       const subH4 = h4.slice(Math.max(0, h4Ptr - 60), h4Ptr);
 
-      // Call EXACT SAME live evaluator on historical slice <= i (PA-parity: count every confirmed model occurrence)
+      // Call EXACT SAME live evaluator on historical slice <= i (realistic fill at confirmation bar close b.c)
       const m15Slice = m15.slice(Math.max(0, i - 130), i + 1);
       const ev = _smc18EvalModelsAt(sym, m15Slice, subH1, subH4);
       if (!ev || !ev.ok || !Array.isArray(ev.models)) continue;
@@ -9746,11 +9747,35 @@
         const key = `${sym}|${m.num}|${side}|${b.t}`;
         if (existingKeys.has(key)) continue;
 
+        // v271: Deduplicate theo ID setup gốc (eventIds[0] hoặc createdAt) — tránh 1 vùng Breaker/IFVG/OB/FVG cũ đếm lặp mỗi 2 giờ
+        const setupId = (Array.isArray(m.eventIds) && m.eventIds.length) ? m.eventIds[0] : String(m.createdAt || '');
+        const setupKey = `${sym}|${m.num}|${side}|${setupId}`;
+        if (setupId && seenSetupKeys.has(setupKey)) continue;
+
         // Cooldown giống PA: bỏ qua nếu cùng mẫu SMC + cùng chiều đã XN trong vòng 8 nến M15 (2 giờ)
         const cdKey = `${sym}|${m.num}|${side}`;
         if (lastSigByCd[cdKey] && Math.abs(b.t - lastSigByCd[cdKey]) < SMC18_COOLDOWN_MS) {
           continue;
         }
+
+        // v271: Khớp lệnh thực tế tại giá đóng nến xác nhận (b.c) — không lấy giá mid/nến cũ trong quá khứ
+        const isLong = side === 'long';
+        const fillEntry = b.c;
+        const sl = p.sl;
+        if (isLong ? !(sl < fillEntry) : !(sl > fillEntry)) continue;
+        const slDist = Math.abs(fillEntry - sl);
+        if (!(slDist > 0)) continue;
+
+        const tp1 = (Number.isFinite(p.tp1) && (isLong ? (p.tp1 >= fillEntry + 1.0 * slDist) : (p.tp1 <= fillEntry - 1.0 * slDist)))
+          ? p.tp1
+          : (isLong ? (fillEntry + 1.5 * slDist) : (fillEntry - 1.5 * slDist));
+        const tp2 = (Number.isFinite(p.tp2) && (isLong ? (p.tp2 > tp1 + 0.3 * slDist) : (p.tp2 < tp1 - 0.3 * slDist)))
+          ? p.tp2
+          : (isLong ? (fillEntry + 2.5 * slDist) : (fillEntry - 2.5 * slDist));
+        const rr1 = +(Math.abs(tp1 - fillEntry) / slDist).toFixed(2);
+        const rr2 = +(Math.abs(tp2 - fillEntry) / slDist).toFixed(2);
+
+        if (setupId) seenSetupKeys.add(setupKey);
         lastSigByCd[cdKey] = b.t;
         existingKeys.add(key);
 
@@ -9761,19 +9786,19 @@
           grp: m.grp,
           family: m.family,
           side,
-          entryType: p.entryType || 'market-on-close',
+          entryType: 'market-on-close',
           filled: true,
           signalIdx: i,
           entryIdx: i,
           entryT: b.t,
           exitT: 0,
-          entry: p.entry,
-          sl: p.sl,
-          tp1: p.tp1,
-          tp2: p.tp2,
-          slDist: p.slDist,
-          rr1: p.rr1 || 1.5,
-          rr2: p.rr2 || 2.5,
+          entry: fillEntry,
+          sl,
+          tp1,
+          tp2,
+          slDist,
+          rr1,
+          rr2,
           tp1Hit: false,
           revName: m.rev ? `${m.rev.name} (${m.rev.tf})` : (ev.bestRev ? `${ev.bestRev.name} (${ev.bestRev.tf})` : '—'),
           status: 'OPEN',
@@ -9797,7 +9822,7 @@
           tr.exitT = b.t;
           tr.exitP = activeSl;
           tr.closeReason = tr.tp1Hit ? 'Dời BE sau TP1' : 'Chạm SL';
-          tr.pnlR = tr.tp1Hit ? +(0.5 * (tr.rr1 || 1.2)).toFixed(2) : -1.0;
+          tr.pnlR = tr.tp1Hit ? +(0.5 * (tr.rr1 || 1.5)).toFixed(2) : -1.0;
           break;
         }
         if (hitTp2) {
