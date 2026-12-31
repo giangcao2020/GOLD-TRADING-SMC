@@ -6172,19 +6172,39 @@
         const _dirArr = _sw.side === 'short' ? '▼' : '▲';
         const _ht = _sw.hitTimes || {};
         ctx.save();
-        // Nếu là sóng A→B→C cũ đã lưu thì vẽ đường nối A→B→C
+        // Nếu là sóng A→B→C cũ đã lưu thì vẽ đường nối A→B→C + điểm A/B/C gốc
         if (_sw.A && _sw.B && _sw.C && Number.isFinite(Number(_sw.A.price ?? _sw.A))) {
+          const _pA = Number(_sw.A.price ?? _sw.A);
+          const _pB = Number(_sw.B.price ?? _sw.B);
+          const _pC = Number(_sw.C.price ?? _sw.C);
           const _xA = xOf(Math.max(b.startIdx, _nearestT(_sw.A.t || _sw.tA)));
-          const _yA = yOf(Number(_sw.A.price ?? _sw.A));
+          const _yA = yOf(_pA);
           const _xB = xOf(Math.max(b.startIdx, _nearestT(_sw.B.t || _sw.tB)));
-          const _yB = yOf(Number(_sw.B.price ?? _sw.B));
+          const _yB = yOf(_pB);
           const _xC = xOf(Math.max(b.startIdx, _nearestT(_sw.C.t || _sw.tC)));
-          const _yC = yOf(Number(_sw.C.price ?? _sw.C));
+          const _yC = yOf(_pC);
           ctx.strokeStyle = 'rgba(124,58,237,0.78)';
           ctx.lineWidth = 2.0;
           ctx.setLineDash([5, 3]);
           ctx.beginPath(); ctx.moveTo(_xA, _yA); ctx.lineTo(_xB, _yB); ctx.lineTo(_xC, _yC); ctx.stroke();
           ctx.setLineDash([]);
+          [
+            { k: 'A', x: _xA, y: _yA, p: _pA, top: _pA >= _pB },
+            { k: 'B', x: _xB, y: _yB, p: _pB, top: _pB >= _pA },
+            { k: 'C', x: _xC, y: _yC, p: _pC, top: _pC >= _pB }
+          ].forEach(pt => {
+            ctx.fillStyle = '#7c3aed';
+            ctx.beginPath(); ctx.arc(pt.x, pt.y, 3.8, 0, Math.PI * 2); ctx.fill();
+            ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.1; ctx.stroke();
+            const _lbl = `${pt.k}: ${fmtP(pt.p)}`;
+            ctx.font = 'bold 8.5px monospace'; ctx.textAlign = 'center';
+            const _tw = ctx.measureText(_lbl).width;
+            const _ly = pt.top ? Math.max(PAD.top + 12, pt.y - 12) : Math.min(PAD.top + layout.plotH - 4, pt.y + 16);
+            ctx.fillStyle = 'rgba(109,40,217,0.88)';
+            ctx.fillRect(pt.x - _tw / 2 - 3, _ly - 8.5, _tw + 6, 11);
+            ctx.fillStyle = '#fff';
+            ctx.fillText(_lbl, pt.x, _ly);
+          });
         }
         if (Number.isFinite(_ancP)) {
           const _yAnc = yOf(_ancP);
@@ -6196,6 +6216,7 @@
           ctx.fillText(`Sóng lưu: ${_sw.anchorLabel || _sw.pattern || 'Cũ'}`, _xS2, Math.max(PAD.top + 12, _yAnc - 8));
         }
         const _sLvls = [
+          { k: '0.618',   p: _sw.ext0618, ht: _ht.m0618, col: '#059669', lw: 1.15 },
           { k: '0.705',   p: _sw.ext0705, ht: _ht.m0705, col: '#0d9488', lw: 1.15 },
           { k: '0.786',   p: _sw.ext0786, ht: _ht.m0786, col: '#10b981', lw: 1.15 },
           { k: '0.85',    p: _sw.ext085,  ht: _ht.m085,  col: '#0ea5e9', lw: 1.1 },
@@ -6256,7 +6277,86 @@
       if (!extSetup || (isGhostBroken && !_inspMatch)) {
         if (extSetup && extSetup.waitingNewWave && opts?.drawWaitingLabel) {
           const _tag = extSetup.brokenType === 'c_broke_a' ? 'C phá A' : 'Phá sóng cũ';
+          const _nearT = (tVal) => { let bi = 0, bd = Infinity; for (let k = 0; k < arr.length; k++) { const d = Math.abs((arr[k].t || 0) - (tVal || 0)); if (d < bd) { bd = d; bi = k; } } return bi; };
+          const _xE = PAD.left + layout.plotW;
           ctx.save();
+          // V15.1 (v266): Kẻ đường cửa sổ SWING N nến nếu có
+          if (opts?.maxBars && extSetup.winStartT) {
+            const _iWin = _nearT(extSetup.winStartT);
+            if (_iWin >= b.startIdx && _iWin < b.endIdx) {
+              const _xWin = xOf(_iWin);
+              ctx.strokeStyle = 'rgba(244,63,94,0.42)';
+              ctx.lineWidth = 1;
+              ctx.setLineDash([4, 4]);
+              ctx.beginPath(); ctx.moveTo(_xWin, PAD.top); ctx.lineTo(_xWin, PAD.top + layout.plotH); ctx.stroke();
+              ctx.setLineDash([]);
+              ctx.font = 'bold 8.5px monospace';
+              ctx.textAlign = 'left';
+              ctx.fillStyle = 'rgba(244,63,94,0.85)';
+              ctx.fillText(`SWING ${opts.maxBars}n`, _xWin + 4, PAD.top + 11);
+            }
+          }
+          // V15.1 (v266): Luôn kẻ lại sóng SWING FIBONACCI EXT gốc A→B→C (không bị ẩn khi C phá A / chờ sóng mới)
+          let _xCOri = _xE - 10, _yCOri = NaN;
+          if (extSetup.A && extSetup.B && extSetup.C && Number.isFinite(Number(extSetup.A.price))) {
+            const _iAO = _nearT(extSetup.A.t);
+            const _iBO = _nearT(extSetup.B.t);
+            const _iCO = _nearT(extSetup.C.t);
+            const _xAO = xOf(Math.max(b.startIdx, _iAO)), _yAO = yOf(extSetup.A.price);
+            const _xBO = xOf(Math.max(b.startIdx, _iBO)), _yBO = yOf(extSetup.B.price);
+            _xCOri = xOf(Math.max(b.startIdx, _iCO)); _yCOri = yOf(extSetup.C.price);
+            ctx.strokeStyle = 'rgba(220,38,38,0.68)';
+            ctx.lineWidth = 1.9;
+            ctx.setLineDash([6, 4]);
+            ctx.beginPath();
+            ctx.moveTo(_xAO, _yAO);
+            ctx.lineTo(_xBO, _yBO);
+            ctx.lineTo(_xCOri, _yCOri);
+            ctx.stroke();
+            ctx.setLineDash([]);
+            // Đường ngang mức thân A (mức xác nhận phá sóng)
+            const _aConfOri = Number.isFinite(extSetup.invalidatedBodyLvl) ? extSetup.invalidatedBodyLvl : extSetup.A.price;
+            const _yAConfOri = yOf(_aConfOri);
+            if (_yAConfOri >= PAD.top - 4 && _yAConfOri <= PAD.top + layout.plotH + 4) {
+              ctx.strokeStyle = 'rgba(220,38,38,0.48)';
+              ctx.lineWidth = 1.05;
+              ctx.setLineDash([3, 3]);
+              ctx.beginPath(); ctx.moveTo(Math.min(_xE - 10, _xAO), _yAConfOri); ctx.lineTo(_xE, _yAConfOri); ctx.stroke();
+              ctx.setLineDash([]);
+            }
+            // Chấm & nhãn A, B, C gốc rõ ràng để thấy kẻ từ chỗ nào
+            [
+              { key: 'A gốc', x: _xAO, y: _yAO, pt: extSetup.A },
+              { key: 'B gốc', x: _xBO, y: _yBO, pt: extSetup.B },
+              { key: extSetup.brokenType === 'c_broke_a' ? 'C (phá A)' : 'C gốc', x: _xCOri, y: _yCOri, pt: extSetup.C }
+            ].forEach(({ key, x, y, pt }) => {
+              const _isTop = pt.kind === 'H';
+              ctx.fillStyle = '#dc2626';
+              ctx.beginPath(); ctx.arc(x, y, 3.9, 0, Math.PI * 2); ctx.fill();
+              ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.2; ctx.stroke();
+              const _oTxt = `${tfLabel} ${key}: ${fmtP(pt.price)}`;
+              ctx.font = 'bold 8.5px monospace';
+              ctx.textAlign = 'center';
+              const _otw = ctx.measureText(_oTxt).width;
+              const _opy = _isTop ? Math.max(PAD.top + 13, y - 13) : Math.min(PAD.top + layout.plotH - 5, y + 17);
+              ctx.fillStyle = 'rgba(153,27,27,0.88)';
+              ctx.fillRect(x - _otw / 2 - 3.5, _opy - 8.5, _otw + 7, 11.2);
+              ctx.fillStyle = '#fff';
+              ctx.fillText(_oTxt, x, _opy);
+            });
+            // Đánh dấu X tại cây nến phá cực A nếu nằm trong khung nhìn
+            if (extSetup.invalidatedAT) {
+              const _iBrkO = _nearT(extSetup.invalidatedAT);
+              if (_iBrkO >= b.startIdx && _iBrkO < b.endIdx) {
+                const _xbO = xOf(_iBrkO);
+                ctx.strokeStyle = '#b91c1c'; ctx.lineWidth = 1.8;
+                ctx.beginPath();
+                ctx.moveTo(_xbO - 4.5, _yAConfOri - 4.5); ctx.lineTo(_xbO + 4.5, _yAConfOri + 4.5);
+                ctx.moveTo(_xbO + 4.5, _yAConfOri - 4.5); ctx.lineTo(_xbO - 4.5, _yAConfOri + 4.5);
+                ctx.stroke();
+              }
+            }
+          }
           const _p0618 = typeof _evalCBrokeAProjection === 'function' ? _evalCBrokeAProjection(extSetup, tfArr, tfArr.length ? tfArr[tfArr.length - 1].c : NaN, tfKey) : null;
           const _pNote = _p0618 ? ` · DP 0.618: ${fmtP(_p0618.proj0618)} (${_p0618.statusLbl})` : '';
           const _warnTxt = `${tfLabel}: ${_tag} (chờ sóng mới)${_pNote}`;
@@ -6270,9 +6370,7 @@
           ctx.fillText(_warnTxt, PAD.left + layout.plotW - 8, _warnY);
           if (_p0618 && Number.isFinite(_p0618.proj0618)) {
             const _yP = yOf(_p0618.proj0618);
-            const _iC = (() => { let bi = 0, bd = Infinity; for (let k = 0; k < arr.length; k++) { const d = Math.abs((arr[k].t || 0) - (extSetup.C?.t || 0)); if (d < bd) { bd = d; bi = k; } } return bi; })();
-            const _xS = xOf(Math.max(b.startIdx, _iC));
-            const _xE = PAD.left + layout.plotW;
+            const _xS = Number.isFinite(_yCOri) ? _xCOri : xOf(Math.max(b.startIdx, _nearT(extSetup.C?.t || 0)));
             ctx.strokeStyle = 'rgba(168,85,247,0.82)';
             ctx.lineWidth = 1.5;
             ctx.setLineDash([5, 3]);
@@ -6285,9 +6383,17 @@
             if (_p0618.newExt) {
               const _ne = _p0618.newExt;
               const _ht = _ne.hitTimes || {};
-              const _iAnc = _ne.anchorT ? (() => { let bi = 0, bd = Infinity; for (let k = 0; k < arr.length; k++) { const d = Math.abs((arr[k].t || 0) - _ne.anchorT); if (d < bd) { bd = d; bi = k; } } return bi; })() : 0;
+              const _iAnc = _ne.anchorT ? _nearT(_ne.anchorT) : 0;
               const _xS2 = _ne.anchorT ? xOf(Math.max(b.startIdx, _iAnc)) : _xS;
               const _yAnc = yOf(_ne.anchorC);
+              // Đường nối C gốc -> điểm Neo Fib mới
+              if (Number.isFinite(_yCOri)) {
+                ctx.strokeStyle = 'rgba(2,132,199,0.72)';
+                ctx.lineWidth = 1.5;
+                ctx.setLineDash([3, 3]);
+                ctx.beginPath(); ctx.moveTo(_xS, _yCOri); ctx.lineTo(_xS2, _yAnc); ctx.stroke();
+                ctx.setLineDash([]);
+              }
               ctx.fillStyle = '#0284c7';
               ctx.beginPath(); ctx.arc(_xS2, _yAnc, 3.8, 0, Math.PI * 2); ctx.fill();
               ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.1; ctx.stroke();
@@ -6295,6 +6401,7 @@
               ctx.fillStyle = '#0284c7';
               ctx.fillText(`Neo ${_ne.anchorLabel}`, _xS2, _yAnc - 7);
               const _lvls = [
+                { k: '0.618',   p: _ne.ext0618, ht: _ht.m0618, col: 'rgba(5,150,105,0.88)',   lw: 1.05 },
                 { k: '0.705',   p: _ne.ext0705, ht: _ht.m0705, col: 'rgba(13,148,136,0.88)',  lw: 1.05 },
                 { k: '0.786',   p: _ne.ext0786, ht: _ht.m0786, col: 'rgba(16,185,129,0.88)',  lw: 1.05 },
                 { k: '0.85',    p: _ne.ext085,  ht: _ht.m085,  col: 'rgba(14,165,233,0.72)',  lw: 1.0 },
@@ -6475,6 +6582,7 @@
               ctx.fillText(`Neo ${_ne.anchorLabel}`, _xS2, _yAnc - 8);
               const _gHt = _ne.hitTimes || {};
               const _lvls = [
+                { k: '0.618',   p: _ne.ext0618, ht: _gHt.m0618, col: '#059669', lw: 1.15 },
                 { k: '0.705',   p: _ne.ext0705, ht: _gHt.m0705, col: '#0d9488', lw: 1.15 },
                 { k: '0.786',   p: _ne.ext0786, ht: _gHt.m0786, col: '#10b981', lw: 1.15 },
                 { k: '0.85',    p: _ne.ext085,  ht: _gHt.m085,  col: '#0ea5e9', lw: 1.1 },
@@ -6613,10 +6721,11 @@
         }
       });
 
-      // 3. Đồng bộ đủ 8 mức Extension cho cả BTC & XAU: 0.705, 0.786, 0.85, 1.0, 1.272, 1.414, 1.886, 2.618
-      // Các mức nhấn màu nổi bật: 0.705, 0.786, 0.85, 1.272, 1.414
+      // 3. Đồng bộ đủ 9 mức Extension cho cả BTC & XAU: 0.618, 0.705, 0.786, 0.85, 1.0, 1.272, 1.414, 1.886, 2.618
+      // Các mức nhấn màu nổi bật: 0.618, 0.705, 0.786, 0.85, 1.272, 1.414
       const _eHt = extSetup.hitTimes || {};
       const extLevels = [
+        { k: '0.618',   price: extSetup.ext0618, ht: _eHt.m0618, hi: true, oteCol: '#059669' },
         { k: '0.705',   price: extSetup.ext0705, ht: _eHt.m0705, hi: true, oteCol: '#0d9488' },
         { k: '0.786',   price: extSetup.ext0786, ht: _eHt.m0786, hi: true, oteCol: '#10b981' },
         { k: '0.85',    price: extSetup.ext085,  ht: _eHt.m085,  hi: true },
@@ -10534,6 +10643,7 @@
     if (d <= 0) return 0;
     const marks = [
       { v: 0, p: 0 },
+      ...(Number.isFinite(ext.ext0618) ? [{ v: Math.abs(ext.ext0618 - ext.C.price), p: 5 }] : []),
       ...(Number.isFinite(ext.ext0705) ? [{ v: Math.abs(ext.ext0705 - ext.C.price), p: 10 }] : []),
       ...(Number.isFinite(ext.ext0786) ? [{ v: Math.abs(ext.ext0786 - ext.C.price), p: 15 }] : []),
       { v: Math.abs(ext.ext085 - ext.C.price), p: 20 },
@@ -10755,9 +10865,10 @@
     }
 
     const _scanProjHitTimes = (ancC, eSign, pLeg, startT) => {
-      const ht = { m0705: 0, m0786: 0, m085: 0, m1: 0, m1272: 0, m1414: 0, m1886: 0, m2618: 0 };
+      const ht = { m0618: 0, m0705: 0, m0786: 0, m085: 0, m1: 0, m1272: 0, m1414: 0, m1886: 0, m2618: 0 };
       const isLng = eSign > 0;
       const lvls = [
+        ['m0618', ancC + eSign * pLeg * 0.618],
         ['m0705', ancC + eSign * pLeg * 0.705],
         ['m0786', ancC + eSign * pLeg * 0.786],
         ['m085',  ancC + eSign * pLeg * 0.85],
@@ -10796,6 +10907,7 @@
         srcTag: sTag,
         sign: eSign,
         leg: projLeg,
+        ext0618: ancC + eSign * projLeg * 0.618,
         ext0705: ancC + eSign * projLeg * 0.705,
         ext0786: ancC + eSign * projLeg * 0.786,
         ext085:  ancC + eSign * projLeg * 0.85,
@@ -10926,7 +11038,7 @@
     if (proj0618) ext.proj0618 = proj0618;
 
     const _mergeHitTimes = (base, inc) => {
-      const keys = ['m0705', 'm0786', 'm085', 'm1', 'm1272', 'm1414', 'm1886', 'm2618'];
+      const keys = ['m0618', 'm0705', 'm0786', 'm085', 'm1', 'm1272', 'm1414', 'm1886', 'm2618'];
       const out = {};
       let changed = false;
       for (const k of keys) {
@@ -10944,7 +11056,7 @@
       const nowT = (arr.length ? (arr[arr.length - 1].t || Date.now()) : Date.now());
       const lng = w.side === 'long';
       const checks = [
-        ['m0705', w.ext0705], ['m0786', w.ext0786],
+        ['m0618', w.ext0618], ['m0705', w.ext0705], ['m0786', w.ext0786],
         ['m085', w.ext085], ['m1', w.ext1], ['m1272', w.ext1272],
         ['m1414', w.ext1414], ['m1886', w.ext1886], ['m2618', w.ext2618]
       ];
@@ -10969,11 +11081,12 @@
         };
         dirty = true;
       } else {
-        const needsBackfill = !Number.isFinite(Number(rec.lastCompleted.ext2618)) || !rec.lastCompleted.hitTimes;
+        const needsBackfill = !Number.isFinite(Number(rec.lastCompleted.ext2618)) || !Number.isFinite(Number(rec.lastCompleted.ext0618)) || !rec.lastCompleted.hitTimes;
         if (needsBackfill) {
           rec.lastCompleted.tA = rec.lastCompleted.tA || lcSrc.tA || 0;
           rec.lastCompleted.tB = rec.lastCompleted.tB || lcSrc.tB || 0;
           rec.lastCompleted.tC = rec.lastCompleted.tC || lcSrc.tC || 0;
+          rec.lastCompleted.ext0618 = lcSrc.ext0618;
           rec.lastCompleted.ext0705 = lcSrc.ext0705;
           rec.lastCompleted.ext0786 = lcSrc.ext0786;
           rec.lastCompleted.ext085 = lcSrc.ext085;
@@ -11045,7 +11158,7 @@
           side: ext.side, pattern: ext.pattern,
           A: ext.A.price, B: ext.B.price, C: ext.C.price,
           tA: ext.A.t || 0, tB: ext.B.t || 0, tC: ext.C.t || 0,
-          ext0705: ext.ext0705, ext0786: ext.ext0786, ext085: ext.ext085, ext1: ext.ext1, ext1272: ext.ext1272,
+          ext0618: ext.ext0618, ext0705: ext.ext0705, ext0786: ext.ext0786, ext085: ext.ext085, ext1: ext.ext1, ext1272: ext.ext1272,
           ext1414: ext.ext1414, ext1886: ext.ext1886, ext2618: ext.ext2618,
           hit1414T: liveHt.m1414 || ext.hit1414T || Date.now(),
           hit1886T: liveHt.m1886 || 0,
@@ -11063,6 +11176,7 @@
           rec.lastCompleted.hit1414T = m.out.m1414 || rec.lastCompleted.hit1414T || 0;
           rec.lastCompleted.hit1886T = m.out.m1886 || 0;
           rec.lastCompleted.hit2618T = m.out.m2618 || 0;
+          rec.lastCompleted.ext0618 = ext.ext0618;
           rec.lastCompleted.ext0705 = ext.ext0705;
           rec.lastCompleted.ext0786 = ext.ext0786;
           rec.lastCompleted.ext085 = ext.ext085;
@@ -11124,6 +11238,7 @@
         const needUpdate = m.changed
           || (item.status && item.status !== prev.status && prev.status === 'active')
           || (item.replacedBy && item.replacedBy !== prev.replacedBy)
+          || (!Number.isFinite(Number(prev.ext0618)) && Number.isFinite(Number(item.ext0618)))
           || (!Number.isFinite(Number(prev.ext0705)) && Number.isFinite(Number(item.ext0705)))
           || (!Number.isFinite(Number(prev.ext0786)) && Number.isFinite(Number(item.ext0786)))
           || (prev.retrace == null && item.retrace != null)
@@ -11172,7 +11287,7 @@
         bWickSweep: !!ext.bWickSweep,
         cRejRatio: Number(ext.cRejRatio) || 0,
         sl: ext.sl,
-        ext0705: ext.ext0705, ext0786: ext.ext0786,
+        ext0618: ext.ext0618, ext0705: ext.ext0705, ext0786: ext.ext0786,
         ext085: ext.ext085, ext1: ext.ext1, ext1272: ext.ext1272,
         ext1414: ext.ext1414, ext1886: ext.ext1886, ext2618: ext.ext2618,
         hitTimes: activeHt,
@@ -11203,7 +11318,7 @@
         anchorT: ne.anchorT || ext.C?.t || 0,
         C: { price: ne.anchorC, t: ne.anchorT || ext.C?.t || 0 },
         sl: proj0618.bPrice,
-        ext0705: ne.ext0705, ext0786: ne.ext0786,
+        ext0618: ne.ext0618, ext0705: ne.ext0705, ext0786: ne.ext0786,
         ext085: ne.ext085, ext1: ne.ext1, ext1272: ne.ext1272,
         ext1414: ne.ext1414, ext1886: ne.ext1886, ext2618: ne.ext2618,
         hitTimes: { ...(ne.hitTimes || {}) },
@@ -11472,6 +11587,7 @@
         <td class="fx-t-cell mono">${_fxEndTimeHtml(r)}</td>
         <td class="mono">${fmtP(cPriceShow)}</td>
         <td class="mono fx-c-sl">${fmtP(slPriceShow)}</td>
+        ${_fxTpCell(lvSrc.ext0618, ht.m0618, ' style="color:#059669;font-weight:700"')}
         ${_fxTpCell(lvSrc.ext0705, ht.m0705, ' style="color:#0d9488;font-weight:700"')}
         ${_fxTpCell(lvSrc.ext0786, ht.m0786, ' style="color:#10b981;font-weight:700"')}
         ${_fxTpCell(lvSrc.ext085,  ht.m085)}
@@ -11486,7 +11602,7 @@
     host.innerHTML = `
       <div class="fx-live-hd">
         <div>
-          <div class="fx-live-title">📐 Fib Ext Trực Tiếp V14.6 (Lưu mọi sóng · 0.705–0.786)</div>
+          <div class="fx-live-title">📐 Fib Ext Trực Tiếp V15.1 (Lưu mọi sóng · 0.618–0.786)</div>
           <div class="fx-live-sub">${symMeta().label} · Hồi ≥ <b>${(Math.max(0.1, Math.min(0.786, Number(state.cfg?.fibExtMinRetrace) || 0.236)) * 100).toFixed(1)}%</b> · Nến đóng · ${isFinite(liveDisp) ? `Giá: <b class="mono">${fmtP(liveDisp)}</b>` : 'Đang chờ giá'}</div>
         </div>
         <div class="fx-filter-pills">
@@ -11504,7 +11620,7 @@
       <div class="fx-tbl-wrap" data-fx-scroll-id="main">
         <table class="fx-tbl">
           <thead>
-            <tr><th>Khung</th><th>Hướng</th><th>Trạng thái</th><th>XN / Neo</th><th>HT / Phá</th><th>C / Neo</th><th>SL</th><th style="color:#0d9488">0.705</th><th style="color:#10b981">0.786</th><th>0.85</th><th>1</th><th>1.272</th><th style="color:#0284c7">1.414★</th><th>1.886</th><th>2.618</th></tr>
+            <tr><th>Khung</th><th>Hướng</th><th>Trạng thái</th><th>XN / Neo</th><th>HT / Phá</th><th>C / Neo</th><th>SL</th><th style="color:#059669">0.618</th><th style="color:#0d9488">0.705</th><th style="color:#10b981">0.786</th><th>0.85</th><th>1</th><th>1.272</th><th style="color:#0284c7">1.414★</th><th>1.886</th><th>2.618</th></tr>
           </thead>
           <tbody>${tblRows}</tbody>
         </table>
@@ -11573,7 +11689,7 @@
             score = 24 + sAnc; // 24đ nền cho sóng Neo sau C phá A
             if (ht.m1414 || sw.status === 'done1414') { score += 20; notes.push('Đạt 1.414'); }
             else if (ht.m1272 || ht.m1) { score += 15; notes.push('Chạm 1.0+'); }
-            else if (ht.m085 || ht.m0786 || ht.m0705) { score += 12; notes.push('Bật 0.705–0.786'); }
+            else if (ht.m085 || ht.m0786 || ht.m0705 || ht.m0618) { score += 12; notes.push('Bật 0.618–0.786'); }
           } else {
             const pat = String(sw.pattern || sw.anchorLabel || '').replace(/\s+/g, '');
             const isLong = sw.side === 'long';
@@ -11613,7 +11729,7 @@
 
             if (ht.m1414 || sw.status === 'done1414') { score += 20; }
             else if (ht.m1272 || ht.m1) { score += 15; }
-            else if (ht.m085 || ht.m0786 || ht.m0705) { score += 10; }
+            else if (ht.m085 || ht.m0786 || ht.m0705 || ht.m0618) { score += 10; }
           }
 
           score = Math.max(0, Math.min(100, Math.round(score)));
@@ -11635,6 +11751,7 @@
             else if (ht.m0705 && ht.m0786) _hitBadge = '<span class="fx-st-mini ote">CHẠM 0.705–0.786</span>';
             else if (ht.m0786) _hitBadge = '<span class="fx-st-mini ote">CHẠM 0.786</span>';
             else if (ht.m0705) _hitBadge = '<span class="fx-st-mini ote">CHẠM 0.705</span>';
+            else if (ht.m0618) _hitBadge = '<span class="fx-st-mini ote">CHẠM 0.618</span>';
             else if (sw.status === 'active') _hitBadge = '<span class="fx-st-mini valid">ĐANG CHẠY</span>';
             else _hitBadge = '<span class="fx-st-mini saved">ĐÃ LƯU</span>';
             const _repHtml = sw.replacedBy ? `<div style="font-size:7.6px;color:#6d28d9;font-weight:700;margin-top:1px">→ ${sw.replacedBy}</div>` : '';
@@ -11649,6 +11766,7 @@
               <td class="fx-t-cell mono">${sw.anchorT ? _fxFmtT(sw.anchorT) : '—'}</td>
               <td class="mono">${fmtP(Number(sw.anchorC ?? sw.C?.price ?? sw.C))}</td>
               <td class="mono fx-c-sl">${Number.isFinite(Number(sw.sl)) ? fmtP(Number(sw.sl)) : '—'}</td>
+              ${_fxTpCell(sw.ext0618, ht.m0618, ' style="color:#059669;font-weight:700"')}
               ${_fxTpCell(sw.ext0705, ht.m0705, ' style="color:#0d9488;font-weight:700"')}
               ${_fxTpCell(sw.ext0786, ht.m0786, ' style="color:#10b981;font-weight:700"')}
               ${_fxTpCell(sw.ext085,  ht.m085)}
@@ -11667,7 +11785,7 @@
             <div class="fx-tbl-wrap" data-fx-scroll-id="arch-${g.id}">
               <table class="fx-tbl">
                 <thead>
-                  <tr><th>Sóng / Neo</th><th>Hướng</th><th>Điểm</th><th>Trạng thái</th><th>Giờ neo</th><th>C / Neo</th><th>SL</th><th style="color:#0d9488">0.705</th><th style="color:#10b981">0.786</th><th>0.85</th><th>1</th><th>1.272</th><th style="color:#0284c7">1.414★</th><th>1.886</th><th>2.618</th></tr>
+                  <tr><th>Sóng / Neo</th><th>Hướng</th><th>Điểm</th><th>Trạng thái</th><th>Giờ neo</th><th>C / Neo</th><th>SL</th><th style="color:#059669">0.618</th><th style="color:#0d9488">0.705</th><th style="color:#10b981">0.786</th><th>0.85</th><th>1</th><th>1.272</th><th style="color:#0284c7">1.414★</th><th>1.886</th><th>2.618</th></tr>
                 </thead>
                 <tbody>${gRows}</tbody>
               </table>
@@ -15761,7 +15879,7 @@
           B: { ...B, label: B.tag },
           C: { ...C, label: C.tag },
           leg, retrace, minRetrace,
-          ext0705: NaN, ext0786: NaN, ext085: NaN, ext1: NaN, ext1272: NaN, ext1414: NaN, ext1886: NaN, ext2618: NaN,
+          ext0618: NaN, ext0705: NaN, ext0786: NaN, ext085: NaN, ext1: NaN, ext1272: NaN, ext1414: NaN, ext1886: NaN, ext2618: NaN,
           sl: A.price,
           invalidatedBodyLvl: aBody,
           confirmIdx: firstBrkIdx,
@@ -15779,6 +15897,7 @@
       // Lọc nhiễu: nhịp hồi C chưa đạt ngưỡng tối thiểu minRetrace (VD: 0.236)
       if (retrace < minRetrace) return null;
 
+      const ext0618 = isLong ? (C.price + leg * 0.618) : (C.price - leg * 0.618);
       const ext0705 = isLong ? (C.price + leg * 0.705) : (C.price - leg * 0.705);
       const ext0786 = isLong ? (C.price + leg * 0.786) : (C.price - leg * 0.786);
       const ext085  = isLong ? (C.price + leg * 0.85)  : (C.price - leg * 0.85);
@@ -15792,11 +15911,12 @@
       // Quét theo trình tự thời gian TỪ SAU C: lưu thời gian chạm đủ các mốc 0.85 → 2.618, dừng khi tạo sóng mới (endScanIdx)
       const startK = Math.max(C.confirmIdx ?? (C.idx + usedPLen), C.idx + 1);
       const scanLimit = Math.max(startK, Math.min(closed.length, Number.isFinite(endScanIdx) ? endScanIdx : closed.length));
-      let hit0705Idx = -1, hit0786Idx = -1, hit085Idx = -1, hit1Idx = -1, hit1272Idx = -1, hit1414Idx = -1, hit1886Idx = -1, hit2618Idx = -1;
+      let hit0618Idx = -1, hit0705Idx = -1, hit0786Idx = -1, hit085Idx = -1, hit1Idx = -1, hit1272Idx = -1, hit1414Idx = -1, hit1886Idx = -1, hit2618Idx = -1;
       let invalidatedAIdx = -1;
       for (let k = startK; k < scanLimit; k++) {
         const bar = closed[k];
         const hi = Number(bar.h), lo = Number(bar.l), cl = Number(bar.c);
+        if (hit0618Idx === -1 && (isLong ? hi >= ext0618 : lo <= ext0618)) hit0618Idx = k;
         if (hit0705Idx === -1 && (isLong ? hi >= ext0705 : lo <= ext0705)) hit0705Idx = k;
         if (hit0786Idx === -1 && (isLong ? hi >= ext0786 : lo <= ext0786)) hit0786Idx = k;
         if (hit085Idx === -1  && (isLong ? hi >= ext085  : lo <= ext085))  hit085Idx  = k;
@@ -15815,6 +15935,7 @@
 
       const _tAt = (idx) => (idx !== -1 && closed[idx] ? (closed[idx].t || 0) : 0);
       const hitTimes = {
+        m0618: _tAt(hit0618Idx),
         m0705: _tAt(hit0705Idx),
         m0786: _tAt(hit0786Idx),
         m085:  _tAt(hit085Idx),
@@ -15844,7 +15965,7 @@
         B: { ...B, label: B.tag },
         C: { ...C, label: C.tag },
         leg, retrace, minRetrace, bWickSweep, cRejRatio,
-        ext0705, ext0786, ext085, ext1, ext1272, ext1414, ext1886, ext2618, sl,
+        ext0618, ext0705, ext0786, ext085, ext1, ext1272, ext1414, ext1886, ext2618, sl,
         invalidatedBodyLvl: aBody,
         confirmIdx: startK,
         confirmT: closed[Math.min(closed.length - 1, startK)]?.t || C.lockT || C.t || 0,
@@ -15908,6 +16029,7 @@
       pattern: lastCompleted1414.pattern,
       A: lastCompleted1414.A.price, B: lastCompleted1414.B.price, C: lastCompleted1414.C.price,
       tA: lastCompleted1414.A.t || 0, tB: lastCompleted1414.B.t || 0, tC: lastCompleted1414.C.t || 0,
+      ext0618: lastCompleted1414.ext0618,
       ext0705: lastCompleted1414.ext0705,
       ext0786: lastCompleted1414.ext0786,
       ext085: lastCompleted1414.ext085,
@@ -15952,7 +16074,7 @@
         bWickSweep: !!pw.bWickSweep,
         cRejRatio: Number(pw.cRejRatio) || 0,
         sl: pw.sl,
-        ext0705: pw.ext0705, ext0786: pw.ext0786,
+        ext0618: pw.ext0618, ext0705: pw.ext0705, ext0786: pw.ext0786,
         ext085: pw.ext085, ext1: pw.ext1, ext1272: pw.ext1272,
         ext1414: pw.ext1414, ext1886: pw.ext1886, ext2618: pw.ext2618,
         hitTimes: { ...(pw.hitTimes || {}) },
