@@ -577,10 +577,16 @@
     }
 
     const sorted = list.slice().sort((a, b) => (b.t || 0) - (a.t || 0));
+    const _firstT = m15[startIdx]?.t || 0;
+    const _lastT = m15[m15.length - 1]?.t || 0;
+    const _spanDays = (_firstT && _lastT) ? Math.max(0.1, (_lastT - _firstT) / 86400000) : 0;
     _paMemCache[sym] = {
       stamp,
       list: sorted,
       barsTested: m15.length - startIdx,
+      firstT: _firstT,
+      lastT: _lastT,
+      spanDays: _spanDays,
       doneAt: Date.now()
     };
     _paReplayStamp[sym] = stamp;
@@ -1285,7 +1291,7 @@
         </div>`;
       }).join('');
       bodyListHtml = `
-        ${(() => { const _pm = _paMemCache[c.sym]; return _pm ? `<div class="spb-scan-done" style="font-size:10px;color:#059669;padding:3px 6px;margin-bottom:4px;background:rgba(5,150,105,0.08);border-radius:6px;">✓ Hoàn tất quét 60 ngày lúc <b>${_fmtTimeVn(_pm.doneAt)}</b> (UTC+7) · <b>${_pm.barsTested}</b> nến M15 · <b>${hist.length}</b> lệnh sạch</div>` : ''; })()}
+        ${(() => { const _pm = _paMemCache[c.sym]; if (!_pm) return ''; const _short = _pm.spanDays < 45; const _col = _short ? '#b45309' : '#059669'; const _bg = _short ? 'rgba(217,119,6,0.10)' : 'rgba(5,150,105,0.08)'; const _ico = _short ? '⚠' : '✓'; const _rng = (_pm.firstT && _pm.lastT) ? `${_fmtTimeVn(_pm.firstT)} → ${_fmtTimeVn(_pm.lastT)} (~${_pm.spanDays.toFixed(1)} ngày)` : '60 ngày'; return `<div class="spb-scan-done" style="font-size:10px;color:${_col};padding:3px 6px;margin-bottom:4px;background:${_bg};border-radius:6px;">${_ico} Hoàn tất lúc <b>${_fmtTimeVn(_pm.doneAt)}</b> (UTC+7) · <b>${_pm.barsTested}</b> nến M15 · ${_rng} · <b>${hist.length}</b> lệnh sạch${_short ? ' (Bridge chưa trả đủ 60 ngày)' : ''}</div>`; })()}
         <div class="spb-hist-hd">
           <span>Đã tổng hợp <b>${hist.length}</b> lượt xác nhận (live + đã qua)</span>
           <button type="button" class="spb-mini-btn" id="spbBtnClearPaHist">Xóa lịch sử</button>
