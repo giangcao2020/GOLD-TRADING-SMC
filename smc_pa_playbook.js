@@ -34,6 +34,9 @@
     smcLiveWrFlt: 'all', // 'all' | 'buy' | 'sell' | 'wr50' | 'haswr'
     feeR: 0.05,          // 0 | 0.05 | 0.08 | 0.10 (phí/spread mỗi lệnh đóng)
     sessFilter: 'all',   // 'all' | 'asia' | 'eu' | 'us' | 'dead'
+    dateFilter: '',      // 'YYYY-MM-DD' (UTC+7)
+    monthFilter: '',     // 'YYYY-MM' (UTC+7)
+    histLimit: 100,      // tăng dần khi bấm Xem thêm
     lastRenderSig: ''
   };
 
@@ -1085,6 +1088,57 @@
     if (h >= 20 || h === 0) return 'us';
     return 'dead';
   }
+  function _monthKeyVn(ts) {
+    if (!Number.isFinite(ts) || ts <= 0) return '';
+    return new Date(ts + VN_SHIFT_MS).toISOString().slice(0, 7);
+  }
+  function _filterByDateOrMonth(items, getTs) {
+    const df = ui.dateFilter || '';
+    const mf = ui.monthFilter || '';
+    if (!df && !mf) return items || [];
+    return (items || []).filter(h => {
+      const ts = getTs(h);
+      if (!Number.isFinite(ts) || ts <= 0) return false;
+      if (df) return _dayKeyVn(ts) === df;
+      return _monthKeyVn(ts) === mf;
+    });
+  }
+  function _dateFilterLabel() {
+    if (ui.dateFilter) {
+      const p = ui.dateFilter.split('-');
+      return p.length === 3 ? `${p[2]}/${p[1]}/${p[0]}` : ui.dateFilter;
+    }
+    if (ui.monthFilter) {
+      const p = ui.monthFilter.split('-');
+      return p.length === 2 ? `Tháng ${p[1]}/${p[0]}` : ui.monthFilter;
+    }
+    return '';
+  }
+  function _buildScanBannerHtml(doneAt, barsTested, firstT, lastT, tradeCount, labelPrefix = '') {
+    if (!doneAt && !barsTested) return '';
+    const spanDays = (firstT && lastT && lastT > firstT) ? Math.max(0.1, (lastT - firstT) / 86400000) : 0;
+    const short = spanDays > 0 && spanDays < 45;
+    const col = short ? '#b45309' : '#059669';
+    const bg = short ? 'rgba(217,119,6,0.10)' : 'rgba(5,150,105,0.08)';
+    const ico = short ? '⚠' : '✓';
+    const rng = (firstT && lastT) ? `${_fmtTimeVn(firstT)} → ${_fmtTimeVn(lastT)} (~${spanDays.toFixed(1)} ngày)` : '—';
+    const lbl = labelPrefix ? `<b>${_esc(labelPrefix)}</b> · ` : '';
+    return `<div class="spb-scan-done" style="font-size:10px;color:${col};padding:4px 7px;margin-bottom:5px;background:${bg};border-radius:6px;line-height:1.4;">${ico} ${lbl}Hoàn tất lúc <b>${_fmtTimeVn(doneAt)}</b> (UTC+7) · <b>${barsTested || 0}</b> nến M15 · ${rng} · <b>${tradeCount}</b> lệnh sạch${short ? ' (chưa đủ 60 ngày)' : ''}</div>`;
+  }
+  function _buildDateCalendarBarHtml() {
+    const df = ui.dateFilter || '';
+    const mf = ui.monthFilter || '';
+    const hasFlt = Boolean(df || mf);
+    return `<div class="spb-cal-bar" style="display:flex;flex-direction:column;gap:4px;margin:4px 0 6px;padding:5px 6px;background:var(--bg-2,#f8fafc);border:1px solid var(--border,#e2e8f0);border-radius:7px;font-size:10px;">
+      <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">
+        <span style="color:var(--text-3,#64748b);font-weight:700;">📅 Lọc ngày:</span>
+        <input type="date" data-spbdate="1" value="${_esc(df)}" style="font-size:10px;padding:2px 5px;border:1px solid var(--border,#cbd5e1);border-radius:5px;background:var(--bg,#fff);color:var(--text,#0f172a);" />
+        <span style="color:var(--text-3,#64748b);font-weight:700;">Tháng:</span>
+        <input type="month" data-spbmonth="1" value="${_esc(mf)}" style="font-size:10px;padding:2px 5px;border:1px solid var(--border,#cbd5e1);border-radius:5px;background:var(--bg,#fff);color:var(--text,#0f172a);" />
+        ${hasFlt ? `<button type="button" class="spb-mini-btn" data-spbclrdate="1" style="padding:2px 6px;font-size:9.5px;">Xóa lọc</button>` : ''}
+      </div>
+    </div>`;
+  }
   function _buildFeeAndSessionControlsHtml() {
     const fee = Number(ui.feeR) || 0;
     const sf = ui.sessFilter || 'all';
@@ -1215,7 +1269,7 @@
     return `${_buildFeeAndSessionControlsHtml()}
     <div class="wl-sum-wrap">
       <div class="wl-sum-hd">
-        <span>📊 Tổng kết 19 PA · ${_esc(sessLbl)}</span>
+        <span>📊 Tổng kết 19 PA · ${_esc(sessLbl)}${_dateFilterLabel() ? ' · ' + _esc(_dateFilterLabel()) : ''}</span>
         <span class="wl-sum-sub mono">${tTot} lượt · ${tW}W/${tL}L · Phí ${feeR === 0 ? '0R' : '-' + feeR.toFixed(2) + 'R'}</span>
       </div>
       <div class="wl-sum-scroll">
@@ -1262,8 +1316,11 @@
     ];
 
     let bodyListHtml = '';
+    const _paCalFiltered = _filterByDateOrMonth(hist, h => h.t || h.entryT);
+    const _paShowLim = (ui.dateFilter || ui.monthFilter) ? _paCalFiltered.length : Math.max(100, ui.histLimit || 100);
     if (flt === 'hist') {
-      const hRows = hist.slice(0, 100).map(h => {
+      const _paShown = _paCalFiltered.slice(0, _paShowLim);
+      const hRows = _paShown.map(h => {
         const isLive = h.origin === 'LIVE';
         const sideBadge = h.side === 'buy' ? '<span class="spb-side buy">BUY</span>' : (h.side === 'sell' ? '<span class="spb-side sell">SELL</span>' : '<span class="spb-side both">2 CHIỀU</span>');
         let oTag = isLive ? '<span class="spb-origin-live">LIVE</span>' : '<span class="spb-origin-past">OPEN</span>';
@@ -1290,13 +1347,18 @@
           </div>
         </div>`;
       }).join('');
+      const _paMoreBtn = _paCalFiltered.length > _paShown.length
+        ? `<div style="text-align:center;margin:6px 0;"><button type="button" class="spb-mini-btn" data-spbmore="1" style="padding:5px 12px;font-size:10px;">Xem thêm (+200) · còn ${_paCalFiltered.length - _paShown.length} lệnh cũ hơn</button></div>`
+        : '';
+      const _paLbl = _dateFilterLabel();
       bodyListHtml = `
-        ${(() => { const _pm = _paMemCache[c.sym]; if (!_pm) return ''; const _short = _pm.spanDays < 45; const _col = _short ? '#b45309' : '#059669'; const _bg = _short ? 'rgba(217,119,6,0.10)' : 'rgba(5,150,105,0.08)'; const _ico = _short ? '⚠' : '✓'; const _rng = (_pm.firstT && _pm.lastT) ? `${_fmtTimeVn(_pm.firstT)} → ${_fmtTimeVn(_pm.lastT)} (~${_pm.spanDays.toFixed(1)} ngày)` : '60 ngày'; return `<div class="spb-scan-done" style="font-size:10px;color:${_col};padding:3px 6px;margin-bottom:4px;background:${_bg};border-radius:6px;">${_ico} Hoàn tất lúc <b>${_fmtTimeVn(_pm.doneAt)}</b> (UTC+7) · <b>${_pm.barsTested}</b> nến M15 · ${_rng} · <b>${hist.length}</b> lệnh sạch${_short ? ' (Bridge chưa trả đủ 60 ngày)' : ''}</div>`; })()}
+        ${(() => { const _pm = _paMemCache[c.sym]; return _pm ? _buildScanBannerHtml(_pm.doneAt, _pm.barsTested, _pm.firstT, _pm.lastT, hist.length, 'PA-19') : ''; })()}
+        ${_buildDateCalendarBarHtml()}
         <div class="spb-hist-hd">
-          <span>Đã tổng hợp <b>${hist.length}</b> lượt xác nhận (live + đã qua)</span>
+          <span>Hiển thị <b>${_paShown.length}</b>/${_paCalFiltered.length} lệnh${_paLbl ? ` (${_esc(_paLbl)})` : ` (tổng ${hist.length})`}</span>
           <button type="button" class="spb-mini-btn" id="spbBtnClearPaHist">Xóa lịch sử</button>
         </div>
-        <div class="spb-pa-list">${hRows || '<div class="spb-empty">Chưa có setup Price Action nào được xác nhận trong lịch sử nến hiện tải.</div>'}</div>
+        <div class="spb-pa-list">${hRows || '<div class="spb-empty">Không có lệnh Price Action nào trong khoảng thời gian đã chọn.</div>'}${_paMoreBtn}</div>
       `;
     } else {
       const list = (c.paResults || PA_CATALOG.map(x => ({ ...x, status: 'IDLE', liveNote: '' }))).filter(item => {
@@ -1338,7 +1400,7 @@
         ${filters.map(([k, l]) => `<button type="button" class="spb-flt ${flt === k ? 'active' : ''}" data-spbflt="${k}">${l}</button>`).join('')}
       </div>
       ${bodyListHtml}
-      ${buildPaWinLossTableHtml(hist)}
+      ${buildPaWinLossTableHtml(_paCalFiltered)}
       ${(() => {
         const sMap = {};
         for (const h of (hist || [])) {
@@ -1439,7 +1501,7 @@
     return `${_buildFeeAndSessionControlsHtml()}
     <div class="wl-sum-wrap">
       <div class="wl-sum-hd">
-        <span>📊 Tổng kết 18 dạng SMC · ${_esc(sessLbl)}</span>
+        <span>📊 Tổng kết 18 dạng SMC · ${_esc(sessLbl)}${_dateFilterLabel() ? ' · ' + _esc(_dateFilterLabel()) : ''}</span>
         <span class="wl-sum-sub mono">${tTot} lượt · ${tW}W/${tL}L · Phí ${feeR === 0 ? '0R' : '-' + feeR.toFixed(2) + 'R'}</span>
       </div>
       <div class="wl-sum-scroll">
@@ -1503,8 +1565,11 @@
     ];
 
     let bodyListHtml = '';
+    const _smcCalFiltered = _filterByDateOrMonth(confHist, h => h.entryT || h.t);
+    const _smcShowLim = (ui.dateFilter || ui.monthFilter) ? _smcCalFiltered.length : Math.max(100, ui.histLimit || 100);
     if (flt === 'hist') {
-      const hRows = confHist.slice(0, 100).map(h => {
+      const _smcShown = _smcCalFiltered.slice(0, _smcShowLim);
+      const hRows = _smcShown.map(h => {
         const isLive = h.origin === 'LIVE';
         const isBuy = h.side === 'long' || h.side === 'buy';
         const sideBadge = isBuy ? '<span class="spb-side buy">BUY</span>' : '<span class="spb-side sell">SELL</span>';
@@ -1531,13 +1596,24 @@
           </div>
         </div>`;
       }).join('');
+      const _smcMoreBtn = _smcCalFiltered.length > _smcShown.length
+        ? `<div style="text-align:center;margin:6px 0;"><button type="button" class="spb-mini-btn" data-spbmore="1" style="padding:5px 12px;font-size:10px;">Xem thêm (+200) · còn ${_smcCalFiltered.length - _smcShown.length} lệnh cũ hơn</button></div>`
+        : '';
+      const _smcLbl = _dateFilterLabel();
       bodyListHtml = `
-        ${(() => { const _sm = data && data.scanMeta; return _sm ? `<div class="spb-scan-done" style="font-size:10px;color:#059669;padding:3px 6px;margin-bottom:4px;background:rgba(5,150,105,0.08);border-radius:6px;">✓ Hoàn tất quét 60 ngày lúc <b>${_fmtTimeVn(_sm.doneAt)}</b> (UTC+7) · <b>${_sm.barsTested}</b> nến M15 · <b>${confHist.length}</b> lệnh sạch</div>` : ''; })()}
+        ${(() => {
+          const _sm = data && data.scanMeta;
+          const _pm = _paMemCache[c.sym];
+          const _firstT = (_pm && _pm.firstT) || (confHist.length ? confHist[confHist.length - 1].entryT : 0);
+          const _lastT = (_pm && _pm.lastT) || (confHist.length ? confHist[0].entryT : 0);
+          return _buildScanBannerHtml(_sm ? _sm.doneAt : (_pm ? _pm.doneAt : 0), _sm ? _sm.barsTested : (_pm ? _pm.barsTested : 0), _firstT, _lastT, confHist.length, 'SMC-18');
+        })()}
+        ${_buildDateCalendarBarHtml()}
         <div class="spb-hist-hd">
-          <span>Đã tổng hợp <b>${confHist.length}</b> lượt xác nhận SMC (live + đã qua)</span>
+          <span>Hiển thị <b>${_smcShown.length}</b>/${_smcCalFiltered.length} lệnh${_smcLbl ? ` (${_esc(_smcLbl)})` : ` (tổng ${confHist.length})`}</span>
           <button type="button" class="spb-mini-btn" id="spbBtnClearSmcHist">Xóa lịch sử</button>
         </div>
-        <div class="spb-pa-list">${hRows || '<div class="spb-empty">Chưa có mô hình SMC nào được xác nhận trong lịch sử nến hiện tải.</div>'}</div>
+        <div class="spb-pa-list">${hRows || '<div class="spb-empty">Không có mô hình SMC nào trong khoảng thời gian đã chọn.</div>'}${_smcMoreBtn}</div>
       `;
     } else {
       const list = models.filter(m => {
@@ -1586,7 +1662,7 @@
         ${filters.map(([k, l]) => `<button type="button" class="spb-flt ${flt === k ? 'active' : ''}" data-spbsmcflt="${k}">${l}</button>`).join('')}
       </div>
       ${bodyListHtml}
-      ${buildSmc18WinLossTableHtml(models, confHist, bt)}
+      ${buildSmc18WinLossTableHtml(models, _smcCalFiltered, (ui.dateFilter || ui.monthFilter) ? { ok: true, trades: _smcCalFiltered } : bt)}
       ${(() => {
         const sMap = {};
         const sourceArr = (bt && bt.ok && Array.isArray(bt.trades)) ? bt.trades : (Array.isArray(confHist) ? confHist : []);
@@ -1763,6 +1839,36 @@
     });
     _$$('[data-spbsess]', host).forEach(btn => {
       btn.addEventListener('click', () => { ui.sessFilter = btn.dataset.spbsess || 'all'; renderPlaybook(true); });
+    });
+    _$$('[data-spbdate]', host).forEach(inp => {
+      inp.addEventListener('change', () => {
+        ui.dateFilter = inp.value || '';
+        if (ui.dateFilter) ui.monthFilter = '';
+        ui.histLimit = 100;
+        renderPlaybook(true);
+      });
+    });
+    _$$('[data-spbmonth]', host).forEach(inp => {
+      inp.addEventListener('change', () => {
+        ui.monthFilter = inp.value || '';
+        if (ui.monthFilter) ui.dateFilter = '';
+        ui.histLimit = 100;
+        renderPlaybook(true);
+      });
+    });
+    _$$('[data-spbclrdate]', host).forEach(btn => {
+      btn.addEventListener('click', () => {
+        ui.dateFilter = '';
+        ui.monthFilter = '';
+        ui.histLimit = 100;
+        renderPlaybook(true);
+      });
+    });
+    _$$('[data-spbmore]', host).forEach(btn => {
+      btn.addEventListener('click', () => {
+        ui.histLimit = (ui.histLimit || 100) + 200;
+        renderPlaybook(true);
+      });
     });
     _$$('[data-spbchk]', host).forEach(inp => {
       inp.addEventListener('change', () => {
@@ -1964,7 +2070,7 @@
     const activeTab = (ui.tab === 'journal') ? 'smc18' : ui.tab;
     const _paStamp = (_paMemCache[sym] && _paMemCache[sym].stamp) || '';
     const _smcStamp = (_s18d.scanMeta && _s18d.scanMeta.stamp) || '';
-    const _renderSig = `${sym}|${activeTab}|${ui.paFilter}|${ui.smcFilter}|${ui.paLiveWrFlt}|${ui.smcLiveWrFlt}|${ui.feeR}|${ui.sessFilter}|${_paStamp}|${_smcStamp}|${paCnt}|${paHistCnt}|${smcHistCnt}|${c.zoneLabel}|${c.candle?.primary?.label || ''}|${c.confCount}`;
+    const _renderSig = `${sym}|${activeTab}|${ui.paFilter}|${ui.smcFilter}|${ui.paLiveWrFlt}|${ui.smcLiveWrFlt}|${ui.feeR}|${ui.sessFilter}|${ui.dateFilter}|${ui.monthFilter}|${ui.histLimit}|${_paStamp}|${_smcStamp}|${paCnt}|${paHistCnt}|${smcHistCnt}|${c.zoneLabel}|${c.candle?.primary?.label || ''}|${c.confCount}`;
     if (!force && ui.lastRenderSig === _renderSig) {
       return;
     }
