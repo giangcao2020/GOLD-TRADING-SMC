@@ -9630,33 +9630,41 @@
     } catch (_) { return []; }
   }
   function _smc18SaveConfHist(arr) {
-    try { const _cut60 = Date.now() - SMC18_SCAN_DAYS * 86400 * 1000; const _kept = Array.isArray(arr) ? arr.filter(x => (x.entryT || 0) >= _cut60).slice(-5000) : []; try { localStorage.setItem(SMC18_CONF_HIST_KEY, JSON.stringify(_kept)); } catch (_) { if (_kept.length > 500) localStorage.setItem(SMC18_CONF_HIST_KEY, JSON.stringify(_kept.slice(-Math.floor(_kept.length * 0.6)))); } } catch (_) {}
+    try {
+      const _cut60 = Date.now() - SMC18_SCAN_DAYS * 86400 * 1000;
+      const _kept = Array.isArray(arr)
+        ? arr.filter(x => (x.entryT || 0) >= _cut60).slice().sort((a, b) => (a.entryT || 0) - (b.entryT || 0)).slice(-2000)
+        : [];
+      try {
+        localStorage.setItem(SMC18_CONF_HIST_KEY, JSON.stringify(_kept));
+      } catch (_) {
+        if (_kept.length > 400) localStorage.setItem(SMC18_CONF_HIST_KEY, JSON.stringify(_kept.slice(-400)));
+      }
+    } catch (_) {}
   }
   function _smc18SyncConfHist(sym, res, bt) {
-    let list = _smc18LoadConfHist();
-    const byKey = new Map(list.map(x => [x.key, x]));
-    let changed = false;
+    // v273: Dùng kết quả backtest sạch (bt.trades) làm nguồn duy nhất cho sym, tránh trộn/cắt localStorage & đếm trùng LIVE/PAST
+    const hasBt = Boolean(bt && bt.ok && Array.isArray(bt.trades));
+    const clean = [];
+    const byKey = new Map();
 
-    const upsert = (rec) => {
+    const addRec = (rec) => {
       if (!rec || !rec.key) return;
       const ex = byKey.get(rec.key);
       if (!ex) {
-        list.push(rec);
+        clean.push(rec);
         byKey.set(rec.key, rec);
-        changed = true;
       } else {
-        let upd = false;
-        if (rec.origin === 'LIVE' && ex.origin !== 'LIVE') { ex.origin = 'LIVE'; upd = true; }
+        if (rec.origin === 'LIVE') ex.origin = 'LIVE';
         if (rec.status && rec.status !== 'OPEN' && ex.status === 'OPEN') {
-          ex.status = rec.status; ex.exitT = rec.exitT || 0; ex.pnlR = rec.pnlR; upd = true;
+          ex.status = rec.status; ex.exitT = rec.exitT || 0; ex.pnlR = rec.pnlR;
         }
-        if (upd) changed = true;
       }
     };
 
-    if (bt && Array.isArray(bt.trades)) {
+    if (hasBt) {
       for (const t of bt.trades) {
-        upsert({
+        addRec({
           key: `${sym}|${t.modelNum}|${t.side}|${t.entryT}`,
           sym,
           modelNum: t.modelNum,
@@ -9671,25 +9679,43 @@
           origin: 'PAST'
         });
       }
+    } else {
+      for (const ex of _smc18LoadConfHist()) {
+        if (ex && ex.sym === sym) addRec(ex);
+      }
     }
 
-    if (res && res.ok && Array.isArray(res.models)) {
+    // Đồng bộ trạng thái LIVE theo đúng giờ đóng nến M15 (lastBarT) để không lệch key với bt.trades
+    const m15Closed = getClosedCandles(state.candles[keyOf(sym, '15m')] || [], '15m', Date.now());
+    const lastBarT = m15Closed.length ? m15Closed[m15Closed.length - 1].t : 0;
+    if (res && res.ok && Array.isArray(res.models) && lastBarT > 0) {
       for (const m of res.models) {
         if (!m.confirmed) continue;
         const p = m.plan || res.topPlan;
-        const tConf = (m.rev && m.rev.t) || (res.bestRev && res.bestRev.t) || Date.now();
-        upsert({
-          key: `${sym}|${m.num}|${m.side || (p && p.side) || 'long'}|${tConf}`,
+        const side = m.side || (p && p.side) || 'long';
+        const key = `${sym}|${m.num}|${side}|${lastBarT}`;
+        if (byKey.has(key)) {
+          byKey.get(key).origin = 'LIVE';
+          continue;
+        }
+        // Nếu đã có lệnh cùng mẫu+chiều trong cooldown 2h ở cuối backtest thì chỉ gắn nhãn LIVE, không nhân đôi
+        const near = clean.find(x => x.modelNum === m.num && x.side === side && Math.abs((x.entryT || 0) - lastBarT) < SMC18_COOLDOWN_MS);
+        if (near) {
+          near.origin = 'LIVE';
+          continue;
+        }
+        addRec({
+          key,
           sym,
           modelNum: m.num,
           modelName: m.name,
           grp: m.grp || '',
-          side: m.side || (p && p.side) || 'long',
+          side,
           entry: p ? p.entry : null,
           sl: p ? p.sl : null,
           tp1: p ? p.tp1 : null,
           tp2: p ? p.tp2 : null,
-          entryT: tConf,
+          entryT: lastBarT,
           exitT: 0,
           pnlR: null,
           status: 'OPEN',
@@ -9699,8 +9725,14 @@
       }
     }
 
-    if (changed) _smc18SaveConfHist(list);
-    return list.filter(x => x.sym === sym).sort((a, b) => (b.entryT || 0) - (a.entryT || 0));
+    clean.sort((a, b) => (b.entryT || 0) - (a.entryT || 0));
+    if (hasBt) {
+      try {
+        const others = _smc18LoadConfHist().filter(x => x && x.sym !== sym);
+        _smc18SaveConfHist(others.concat(clean));
+      } catch (_) {}
+    }
+    return clean;
   }
 
   // True V15 Parity Backtest: calls _smc18EvalModelsAt() bar-by-bar (fixes P0 #3 T15 & T16!)
@@ -9935,19 +9967,26 @@
     try {
       const s = symArg || state.sym;
       const m15Arr = state.candles[keyOf(s, '15m')] || [];
-      const stamp = `${m15Arr.length}_${m15Arr.length ? m15Arr[m15Arr.length - 1].t : 0}`;
+      const h1Arr = state.candles[keyOf(s, '1h')] || [];
+      const stamp = `${m15Arr.length}_${m15Arr.length ? m15Arr[m15Arr.length - 1].t : 0}_${h1Arr.length}`;
       const hit = _s18GetCache[s];
-      if (!force && hit && hit.stamp === stamp && (Date.now() - hit.ts) < 15000) {
+      if (!force && hit && hit.stamp === stamp && (Date.now() - hit.ts) < 120000) {
         return hit.data;
       }
       const res = _smc18EvalModels(s);
       const bt = _smc18RunBacktest(s);
       const confHist = _smc18SyncConfHist(s, res, bt);
-      const data = { res, bt, confHist };
-      _s18GetCache[s] = { stamp, ts: Date.now(), data };
+      const scanMeta = {
+        stamp,
+        doneAt: Date.now(),
+        barsTested: bt && bt.barsTested ? bt.barsTested : 0,
+        m15Count: m15Arr.length
+      };
+      const data = { res, bt, confHist, scanMeta };
+      _s18GetCache[s] = { stamp, ts: scanMeta.doneAt, data };
       return data;
     } catch (_) {
-      return { res: null, bt: null, confHist: [] };
+      return { res: null, bt: null, confHist: [], scanMeta: null };
     }
   };
   window.__t49Smc18ClearHist = (symArg) => {

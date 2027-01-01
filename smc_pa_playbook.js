@@ -24,6 +24,7 @@
   const PA_SCAN_DAYS = 60;
   const PA_SCAN_MS = PA_SCAN_DAYS * 86400 * 1000;
   const _paReplayStamp = {};
+  const _paMemCache = {};
 
   const ui = {
     tab: 'checklist', // 'checklist' | 'pa' | 'journal'
@@ -196,15 +197,21 @@
   }
   function savePaHistory(arr) {
     const _cut = Date.now() - PA_SCAN_MS;
-    const _kept = Array.isArray(arr) ? arr.filter(x => (x.t || 0) >= _cut).slice(-5000) : [];
+    const _kept = Array.isArray(arr)
+      ? arr.filter(x => (x.t || 0) >= _cut).slice().sort((a, b) => (a.t || 0) - (b.t || 0)).slice(-2000)
+      : [];
     _saveJson(PA_HISTORY_KEY, _kept);
   }
   function getPaSymbolHistory(sym) {
+    if (_paMemCache[sym] && Array.isArray(_paMemCache[sym].list)) {
+      return _paMemCache[sym].list.slice();
+    }
     return loadPaHistory().filter(x => x.sym === sym).sort((a, b) => (b.t || 0) - (a.t || 0));
   }
   function clearPaSymbolHistory(sym) {
-    savePaHistory(loadPaHistory().filter(x => x.sym !== sym));
+    delete _paMemCache[sym];
     delete _paReplayStamp[sym];
+    savePaHistory(loadPaHistory().filter(x => x.sym !== sym));
   }
   function _paStatsByCode(hist) {
     const map = {};
@@ -458,17 +465,17 @@
   function syncPaHistory(sym, m15, h1, livePrice, smc18) {
     if (!m15 || m15.length < 30) return getPaSymbolHistory(sym);
     const lastBarT = m15[m15.length - 1].t;
-    const stamp = `${m15.length}_${lastBarT}`;
-    const needReplay = _paReplayStamp[sym] !== stamp;
-    let list = loadPaHistory();
-    let changed = false;
-    const existingKeys = new Set(list.map(x => x.key));
-    const _lastSigByCd = {};
-    for (const ex of list) {
-      if (ex.sym !== sym) continue;
-      const ck = `${ex.sym}|${ex.code}|${ex.side}`;
-      if (!_lastSigByCd[ck] || (ex.t || 0) > _lastSigByCd[ck]) _lastSigByCd[ck] = ex.t || 0;
+    const h1Len = Array.isArray(h1) ? h1.length : 0;
+    const stamp = `${m15.length}_${lastBarT}_${h1Len}`;
+    const hit = _paMemCache[sym];
+    if (hit && hit.stamp === stamp && Array.isArray(hit.list)) {
+      return hit.list;
     }
+
+    // v273: Replay sạch từ cũ -> mới trong RAM (không trộn localStorage cũ làm lệch cooldown & nhảy số)
+    const list = [];
+    const existingKeys = new Set();
+    const _lastSigByCd = {};
 
     const addSnap = (snap, origin) => {
       if (!snap || !snap.paResults) return;
@@ -480,13 +487,13 @@
         if (existingKeys.has(key)) {
           if (origin === 'LIVE') {
             const ex = list.find(x => x.key === key);
-            if (ex && ex.origin !== 'LIVE') { ex.origin = 'LIVE'; changed = true; }
+            if (ex) ex.origin = 'LIVE';
           }
           continue;
         }
-        // Cooldown: bỏ qua nếu cùng mẫu PA + cùng chiều đã XN trong vòng 8 nến M15 (2 giờ)
+        // Cooldown chuẩn theo thời gian tăng dần: bỏ qua nếu cùng mẫu PA + cùng chiều trong 8 nến M15 (2 giờ)
         const cdKey = `${sym}|${item.code}|${effSide}`;
-        if (origin !== 'LIVE' && _lastSigByCd[cdKey] && Math.abs(snap.lastTime - _lastSigByCd[cdKey]) < PA_COOLDOWN_MS) {
+        if (_lastSigByCd[cdKey] && (snap.lastTime - _lastSigByCd[cdKey]) < PA_COOLDOWN_MS) {
           continue;
         }
         _lastSigByCd[cdKey] = snap.lastTime;
@@ -498,7 +505,7 @@
           code: item.code,
           num: item.num,
           name: item.name,
-          side: pl ? pl.dir : item.side,
+          side: effSide,
           cat: item.cat,
           smc: item.smc,
           t: snap.lastTime,
@@ -519,36 +526,32 @@
           note: item.liveNote || '',
           origin
         });
-        changed = true;
       }
     };
 
-    if (needReplay) {
-      const _cut30 = lastBarT - PA_SCAN_MS;
-      let startIdx = m15.findIndex(b => b.t >= _cut30);
-      if (startIdx < 0) startIdx = 30;
-      startIdx = Math.max(30, startIdx);
-      for (let i = startIdx; i < m15.length; i++) {
-        const subM15 = m15.slice(Math.max(0, i - 119), i + 1);
-        const tCut = subM15[subM15.length - 1].t;
-        const subH1 = (h1 || []).filter(b => b.t <= tCut).slice(-60);
-        const isLast = (i === m15.length - 1);
-        const snap = _evalPaSnapshot(sym, subM15, subH1, isLast ? livePrice : subM15[subM15.length - 1].c, isLast ? smc18 : null);
-        addSnap(snap, isLast ? 'LIVE' : 'PAST');
-      }
-      _paReplayStamp[sym] = stamp;
-    } else {
-      const snap = _evalPaSnapshot(sym, m15, h1, livePrice, smc18);
-      addSnap(snap, 'LIVE');
+    const _cut60 = lastBarT - PA_SCAN_MS;
+    let startIdx = m15.findIndex(b => b.t >= _cut60);
+    if (startIdx < 0) startIdx = 30;
+    startIdx = Math.max(30, startIdx);
+    const h1Arr = Array.isArray(h1) ? h1 : [];
+    let h1Ptr = 0;
+    for (let i = startIdx; i < m15.length; i++) {
+      const subM15 = m15.slice(Math.max(0, i - 119), i + 1);
+      const tCut = subM15[subM15.length - 1].t;
+      while (h1Ptr < h1Arr.length && h1Arr[h1Ptr].t <= tCut) h1Ptr++;
+      const subH1 = h1Arr.slice(Math.max(0, h1Ptr - 60), h1Ptr);
+      const isLast = (i === m15.length - 1);
+      const snap = _evalPaSnapshot(sym, subM15, subH1, isLast ? livePrice : subM15[subM15.length - 1].c, isLast ? smc18 : null);
+      addSnap(snap, isLast ? 'LIVE' : 'PAST');
     }
 
-    // Evaluate OPEN PA setups against subsequent closed M15 bars (SL-first)
+    // Evaluate OPEN PA setups against subsequent closed M15 bars (SL-first, BE after TP1)
     for (const h of list) {
-      if (h.sym !== sym || !Number.isFinite(h.sl) || h.outcome !== 'OPEN') continue;
+      if (!Number.isFinite(h.sl) || h.outcome !== 'OPEN') continue;
       const isBuy = h.side === 'buy';
       for (const b of m15) {
         if (b.t <= h.t) continue;
-        const activeSl = h.tp1Hit ? h.entry : h.sl; // Sau TP1 dời SL về hoà vốn (BE)
+        const activeSl = h.tp1Hit ? h.entry : h.sl;
         const hitSl = isBuy ? (b.l <= activeSl) : (b.h >= activeSl);
         const hitTp1 = Number.isFinite(h.tp1) && (isBuy ? (b.h >= h.tp1) : (b.l <= h.tp1));
         const hitTp2 = Number.isFinite(h.tp2) && (isBuy ? (b.h >= h.tp2) : (b.l <= h.tp2));
@@ -556,7 +559,6 @@
           h.outcome = h.tp1Hit ? 'WIN_TP1' : 'LOSS_SL';
           h.exitT = b.t;
           h.pnlR = h.tp1Hit ? +(0.5 * (h.rr1 || 1.0)).toFixed(2) : -1.0;
-          changed = true;
           break;
         }
         if (hitTp2) {
@@ -564,18 +566,27 @@
           h.outcome = 'WIN_TP2';
           h.exitT = b.t;
           h.pnlR = +(0.5 * (h.rr1 || 1.0) + 0.5 * (h.rr2 || 1.5)).toFixed(2);
-          changed = true;
           break;
         }
         if (hitTp1 && !h.tp1Hit) {
           h.tp1Hit = true;
-          changed = true;
         }
       }
     }
 
-    if (changed) savePaHistory(list);
-    return list.filter(x => x.sym === sym).sort((a, b) => (b.t || 0) - (a.t || 0));
+    const sorted = list.slice().sort((a, b) => (b.t || 0) - (a.t || 0));
+    _paMemCache[sym] = {
+      stamp,
+      list: sorted,
+      barsTested: m15.length - startIdx,
+      doneAt: Date.now()
+    };
+    _paReplayStamp[sym] = stamp;
+    try {
+      const others = loadPaHistory().filter(x => x && x.sym !== sym);
+      savePaHistory(others.concat(sorted.slice(0, 600)));
+    } catch (_) {}
+    return sorted;
   }
 
   // Live M15 context & 19 PA pattern evaluation
@@ -1167,8 +1178,9 @@
         </div>`;
       }).join('');
       bodyListHtml = `
+        ${(() => { const _pm = _paMemCache[c.sym]; return _pm ? `<div class="spb-scan-done" style="font-size:10px;color:#059669;padding:3px 6px;margin-bottom:4px;background:rgba(5,150,105,0.08);border-radius:6px;">✓ Hoàn tất quét 60 ngày lúc <b>${_fmtTimeVn(_pm.doneAt)}</b> (UTC+7) · <b>${_pm.barsTested}</b> nến M15 · <b>${hist.length}</b> lệnh sạch</div>` : ''; })()}
         <div class="spb-hist-hd">
-          <span>Đã lưu <b>${hist.length}</b> lượt xác nhận (live + đã qua)</span>
+          <span>Đã tổng hợp <b>${hist.length}</b> lượt xác nhận (live + đã qua)</span>
           <button type="button" class="spb-mini-btn" id="spbBtnClearPaHist">Xóa lịch sử</button>
         </div>
         <div class="spb-pa-list">${hRows || '<div class="spb-empty">Chưa có setup Price Action nào được xác nhận trong lịch sử nến hiện tải.</div>'}</div>
@@ -1255,7 +1267,7 @@
     for (const m of (models || [])) {
       map[m.num] = { num: m.num, name: m.name, wins: 0, losses: 0, open: 0, total: 0, netR: 0 };
     }
-    const sourceArr = (confHist && confHist.length) ? confHist : ((bt && Array.isArray(bt.trades)) ? bt.trades : []);
+    const sourceArr = (bt && bt.ok && Array.isArray(bt.trades)) ? bt.trades : (Array.isArray(confHist) ? confHist : []);
     for (const h of sourceArr) {
       const n = h.modelNum;
       if (!map[n]) map[n] = { num: n, name: h.modelName || ('#' + n), wins: 0, losses: 0, open: 0, total: 0, netR: 0 };
@@ -1385,8 +1397,9 @@
         </div>`;
       }).join('');
       bodyListHtml = `
+        ${(() => { const _sm = data && data.scanMeta; return _sm ? `<div class="spb-scan-done" style="font-size:10px;color:#059669;padding:3px 6px;margin-bottom:4px;background:rgba(5,150,105,0.08);border-radius:6px;">✓ Hoàn tất quét 60 ngày lúc <b>${_fmtTimeVn(_sm.doneAt)}</b> (UTC+7) · <b>${_sm.barsTested}</b> nến M15 · <b>${confHist.length}</b> lệnh sạch</div>` : ''; })()}
         <div class="spb-hist-hd">
-          <span>Đã lưu <b>${confHist.length}</b> lượt xác nhận SMC (live + đã qua)</span>
+          <span>Đã tổng hợp <b>${confHist.length}</b> lượt xác nhận SMC (live + đã qua)</span>
           <button type="button" class="spb-mini-btn" id="spbBtnClearSmcHist">Xóa lịch sử</button>
         </div>
         <div class="spb-pa-list">${hRows || '<div class="spb-empty">Chưa có mô hình SMC nào được xác nhận trong lịch sử nến hiện tải.</div>'}</div>
@@ -1441,7 +1454,7 @@
       ${buildSmc18WinLossTableHtml(models, confHist, bt)}
       ${(() => {
         const sMap = {};
-        const sourceArr = (confHist && confHist.length) ? confHist : ((bt && Array.isArray(bt.trades)) ? bt.trades : []);
+        const sourceArr = (bt && bt.ok && Array.isArray(bt.trades)) ? bt.trades : (Array.isArray(confHist) ? confHist : []);
         for (const h of sourceArr) {
           const n = h.modelNum;
           if (!sMap[n]) sMap[n] = { wins: 0, losses: 0, netR: 0 };
@@ -1805,9 +1818,17 @@
       badge.textContent = c.ok ? `${c.zoneLabel} · ${paCnt} live · ${paHistCnt} XN` : 'Chờ nến…';
     }
 
-    const _s18d = (typeof window.__t49Smc18GetData === 'function') ? window.__t49Smc18GetData(sym) : { confHist: [] };
+    const _s18d = (typeof window.__t49Smc18GetData === 'function') ? window.__t49Smc18GetData(sym) : { confHist: [], scanMeta: null };
     const smcHistCnt = Array.isArray(_s18d.confHist) ? _s18d.confHist.length : 0;
     const activeTab = (ui.tab === 'journal') ? 'smc18' : ui.tab;
+    const _paStamp = (_paMemCache[sym] && _paMemCache[sym].stamp) || '';
+    const _smcStamp = (_s18d.scanMeta && _s18d.scanMeta.stamp) || '';
+    const _renderSig = `${sym}|${activeTab}|${ui.paFilter}|${ui.smcFilter}|${ui.paLiveWrFlt}|${ui.smcLiveWrFlt}|${_paStamp}|${_smcStamp}|${paCnt}|${paHistCnt}|${smcHistCnt}|${c.zoneLabel}|${c.candle?.primary?.label || ''}|${c.confCount}`;
+    if (!force && ui.lastRenderSig === _renderSig) {
+      return;
+    }
+    ui.lastRenderSig = _renderSig;
+
     const tabBar = `<div class="spb-tabs">
       <button type="button" class="spb-tab ${activeTab === 'checklist' ? 'active' : ''}" data-spbtab="checklist">Pre-Chart (14)</button>
       <button type="button" class="spb-tab ${activeTab === 'pa' ? 'active' : ''}" data-spbtab="pa">19 Setup PA (${paHistCnt})</button>
@@ -1820,11 +1841,14 @@
 
     const prevPaScroll = _$('.spb-pa-list', host)?.scrollTop || 0;
     const prevJScroll = _$('.spb-j-list', host)?.scrollTop || 0;
+    const prevWlScroll = _$('.wl-sum-scroll', host)?.scrollTop || 0;
     host.innerHTML = `${tabBar}${content}<div class="spb-foot">Nguồn: SMC Master Guide Part 1 (48 tr.) &amp; Price Action Setup Ebook M15 (72 tr.). Chỉ mang tính giáo dục &amp; kiểm chứng kỷ luật.</div>`;
     const newPa = _$('.spb-pa-list', host);
     if (newPa && prevPaScroll > 0) newPa.scrollTop = prevPaScroll;
     const newJ = _$('.spb-j-list', host);
     if (newJ && prevJScroll > 0) newJ.scrollTop = prevJScroll;
+    const newWl = _$('.wl-sum-scroll', host);
+    if (newWl && prevWlScroll > 0) newWl.scrollTop = prevWlScroll;
 
     bindEvents(host, c);
   }
