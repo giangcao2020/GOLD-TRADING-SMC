@@ -32,6 +32,8 @@
     smcFilter: 'hist',  // 'all' | 'match' | 'hist' | 'buy' | 'sell' | 'trap' | 'break' | 'rev'
     paLiveWrFlt: 'all', // 'all' | 'buy' | 'sell' | 'wr50' | 'haswr'
     smcLiveWrFlt: 'all', // 'all' | 'buy' | 'sell' | 'wr50' | 'haswr'
+    feeR: 0.05,          // 0 | 0.05 | 0.08 | 0.10 (phí/spread mỗi lệnh đóng)
+    sessFilter: 'all',   // 'all' | 'asia' | 'eu' | 'us' | 'dead'
     lastRenderSig: ''
   };
 
@@ -1063,67 +1065,172 @@
     </div>`;
   }
 
+  const _SESS_META = [
+    ['asia', 'Á (07–14h)'],
+    ['eu', 'Âu (14–20h)'],
+    ['us', 'Mỹ (20–01h)'],
+    ['dead', 'Đêm (01–07h)']
+  ];
+  function _getSessionKeyVn(ts) {
+    if (!Number.isFinite(ts) || ts <= 0) return 'unknown';
+    const h = new Date(ts + VN_SHIFT_MS).getUTCHours();
+    if (h >= 7 && h < 14) return 'asia';
+    if (h >= 14 && h < 20) return 'eu';
+    if (h >= 20 || h === 0) return 'us';
+    return 'dead';
+  }
+  function _buildFeeAndSessionControlsHtml() {
+    const fee = Number(ui.feeR) || 0;
+    const sf = ui.sessFilter || 'all';
+    const feeOpts = [0, 0.05, 0.08, 0.10];
+    const sessOpts = [['all', 'Cả ngày'], ..._SESS_META];
+    return `<div class="spb-fee-sess-bar" style="display:flex;flex-direction:column;gap:4px;margin:4px 0 6px;padding:5px 6px;background:var(--bg-2,#f8fafc);border:1px solid var(--border,#e2e8f0);border-radius:7px;">
+      <div style="display:flex;align-items:center;gap:4px;flex-wrap:wrap;font-size:10px;">
+        <span style="color:var(--text-3,#64748b);font-weight:700;">Phí/spread:</span>
+        ${feeOpts.map(v => `<button type="button" class="spb-flt ${Math.abs(fee - v) < 1e-6 ? 'active' : ''}" data-spbfee="${v}" style="padding:2px 6px;font-size:9.5px;">${v === 0 ? '0R' : '-' + v.toFixed(2) + 'R'}</button>`).join('')}
+      </div>
+      <div style="display:flex;align-items:center;gap:4px;flex-wrap:wrap;font-size:10px;">
+        <span style="color:var(--text-3,#64748b);font-weight:700;">Phiên (UTC+7):</span>
+        ${sessOpts.map(([k, lbl]) => `<button type="button" class="spb-flt ${sf === k ? 'active' : ''}" data-spbsess="${k}" style="padding:2px 6px;font-size:9.5px;">${lbl}</button>`).join('')}
+      </div>
+    </div>`;
+  }
+  function _buildSessionBreakdownHtml(items, getTs, evalTrade, feeR) {
+    const stats = {};
+    for (const [k, lbl] of _SESS_META) {
+      stats[k] = { key: k, label: lbl, w: 0, l: 0, o: 0, gross: 0, net: 0, netWin: 0, netLoss: 0 };
+    }
+    for (const h of (items || [])) {
+      const sk = _getSessionKeyVn(getTs(h));
+      const st = stats[sk];
+      if (!st) continue;
+      const ev = evalTrade(h);
+      if (ev.kind === 'win' || ev.kind === 'loss') {
+        const net = ev.r - feeR;
+        st.gross += ev.r;
+        st.net += net;
+        if (ev.kind === 'win') st.w += 1; else st.l += 1;
+        if (net > 0) st.netWin += net;
+        else if (net < 0) st.netLoss += Math.abs(net);
+      } else {
+        st.o += 1;
+      }
+    }
+    const trs = _SESS_META.map(([k]) => {
+      const st = stats[k];
+      const closed = st.w + st.l;
+      const wr = closed > 0 ? (st.w / closed) * 100 : null;
+      const pf = st.netLoss > 0 ? (st.netWin / st.netLoss) : (st.netWin > 0 ? 99 : null);
+      const isActive = ui.sessFilter === k;
+      const wrCls = wr === null ? '' : (wr >= 50 ? 'wl-wr-hi' : (wr >= 40 ? 'wl-wr-mid' : 'wl-wr-lo'));
+      const gCls = st.gross > 0 ? 'wl-wr-hi' : (st.gross < 0 ? 'wl-wr-lo' : '');
+      const nCls = st.net > 0 ? 'wl-wr-hi' : (st.net < 0 ? 'wl-wr-lo' : '');
+      const pfCls = pf === null ? '' : (pf >= 1.25 ? 'wl-wr-hi' : (pf >= 1.0 ? 'wl-wr-mid' : 'wl-wr-lo'));
+      return `<tr class="${isActive ? 'is-active-sess' : (closed === 0 ? 'wl-row-zero' : '')}" style="${isActive ? 'background:rgba(180,83,9,0.08);font-weight:700;' : ''}">
+        <td>${st.label}</td>
+        <td class="mono">${st.w}/${st.l}${st.o ? `/${st.o}` : ''}</td>
+        <td class="mono ${wrCls}">${wr === null ? '—' : wr.toFixed(0) + '%'}</td>
+        <td class="mono ${gCls}">${closed ? (st.gross >= 0 ? '+' : '') + st.gross.toFixed(1) + 'R' : '—'}</td>
+        <td class="mono ${nCls}">${closed ? (st.net >= 0 ? '+' : '') + st.net.toFixed(1) + 'R' : '—'}</td>
+        <td class="mono ${pfCls}">${pf === null ? '—' : (pf >= 99 ? '∞' : pf.toFixed(2))}</td>
+      </tr>`;
+    }).join('');
+    return `<div class="wl-sum-wrap" style="margin-top:6px;">
+      <div class="wl-sum-hd">
+        <span>🕒 Thống kê theo phiên (UTC+7)</span>
+        <span class="wl-sum-sub mono">Phí: ${feeR === 0 ? '0R' : '-' + feeR.toFixed(2) + 'R/lệnh'}</span>
+      </div>
+      <div class="wl-sum-scroll">
+        <table class="wl-sum-tbl">
+          <thead><tr><th>Phiên</th><th>W/L/O</th><th>WR</th><th>Gross</th><th>Net R</th><th>PF</th></tr></thead>
+          <tbody>${trs}</tbody>
+        </table>
+      </div>
+    </div>`;
+  }
+
   function buildPaWinLossTableHtml(hist) {
+    const feeR = Number(ui.feeR) || 0;
+    const sf = ui.sessFilter || 'all';
+    const evalPa = (h) => {
+      if (h.outcome === 'WIN_TP2' || h.outcome === 'WIN_TP1') return { kind: 'win', r: Number.isFinite(h.pnlR) ? h.pnlR : 0 };
+      if (h.outcome === 'LOSS_SL') return { kind: 'loss', r: Number.isFinite(h.pnlR) ? h.pnlR : -1 };
+      return { kind: 'open', r: 0 };
+    };
+    const filtered = sf === 'all' ? (hist || []) : (hist || []).filter(h => _getSessionKeyVn(h.t || h.entryT) === sf);
     const map = {};
     for (const it of PA_CATALOG) {
-      map[it.code] = { code: it.code, name: it.name, wins: 0, losses: 0, open: 0, total: 0, netR: 0 };
+      map[it.code] = { code: it.code, name: it.name, wins: 0, losses: 0, open: 0, total: 0, grossR: 0, netR: 0, netWin: 0, netLoss: 0 };
     }
-    for (const h of (hist || [])) {
-      if (!map[h.code]) map[h.code] = { code: h.code, name: h.name || h.code, wins: 0, losses: 0, open: 0, total: 0, netR: 0 };
+    for (const h of filtered) {
+      if (!map[h.code]) map[h.code] = { code: h.code, name: h.name || h.code, wins: 0, losses: 0, open: 0, total: 0, grossR: 0, netR: 0, netWin: 0, netLoss: 0 };
       const r = map[h.code];
       r.total += 1;
-      if (h.outcome === 'WIN_TP2' || h.outcome === 'WIN_TP1') {
-        r.wins += 1;
-        r.netR += Number.isFinite(h.pnlR) ? h.pnlR : 0;
-      } else if (h.outcome === 'LOSS_SL') {
-        r.losses += 1;
-        r.netR += Number.isFinite(h.pnlR) ? h.pnlR : -1;
+      const ev = evalPa(h);
+      if (ev.kind === 'win' || ev.kind === 'loss') {
+        const net = ev.r - feeR;
+        r.grossR += ev.r;
+        r.netR += net;
+        if (ev.kind === 'win') r.wins += 1; else r.losses += 1;
+        if (net > 0) r.netWin += net;
+        else if (net < 0) r.netLoss += Math.abs(net);
       } else {
         r.open += 1;
       }
     }
     const rows = Object.values(map);
-    let tW = 0, tL = 0, tO = 0, tTot = 0, tR = 0;
+    let tW = 0, tL = 0, tO = 0, tTot = 0, tGross = 0, tNet = 0, tNW = 0, tNL = 0;
     const trs = rows.map(r => {
       const closed = r.wins + r.losses;
       const wr = closed > 0 ? (r.wins / closed) * 100 : null;
-      tW += r.wins; tL += r.losses; tO += r.open; tTot += r.total; tR += r.netR;
+      const pf = r.netLoss > 0 ? (r.netWin / r.netLoss) : (r.netWin > 0 ? 99 : null);
+      tW += r.wins; tL += r.losses; tO += r.open; tTot += r.total; tGross += r.grossR; tNet += r.netR; tNW += r.netWin; tNL += r.netLoss;
       const wrCls = wr === null ? '' : (wr >= 50 ? 'wl-wr-hi' : (wr >= 40 ? 'wl-wr-mid' : 'wl-wr-lo'));
-      const rCls = r.netR > 0 ? 'wl-wr-hi' : (r.netR < 0 ? 'wl-wr-lo' : '');
+      const gCls = r.grossR > 0 ? 'wl-wr-hi' : (r.grossR < 0 ? 'wl-wr-lo' : '');
+      const nCls = r.netR > 0 ? 'wl-wr-hi' : (r.netR < 0 ? 'wl-wr-lo' : '');
+      const pfCls = pf === null ? '' : (pf >= 1.25 ? 'wl-wr-hi' : (pf >= 1.0 ? 'wl-wr-mid' : 'wl-wr-lo'));
       return `<tr class="${r.total === 0 ? 'wl-row-zero' : ''}">
         <td title="${_esc(r.code + ' ' + r.name)}"><b>${_esc(r.code)}</b> ${_esc(r.name)}</td>
-        <td class="mono">${r.total}</td>
         <td class="mono">${r.wins}/${r.losses}${r.open ? `/${r.open}` : ''}</td>
         <td class="mono ${wrCls}">${wr === null ? '—' : wr.toFixed(0) + '%'}</td>
-        <td class="mono ${rCls}">${closed ? (r.netR >= 0 ? '+' : '') + r.netR.toFixed(1) + 'R' : '—'}</td>
+        <td class="mono ${gCls}">${closed ? (r.grossR >= 0 ? '+' : '') + r.grossR.toFixed(1) + 'R' : '—'}</td>
+        <td class="mono ${nCls}">${closed ? (r.netR >= 0 ? '+' : '') + r.netR.toFixed(1) + 'R' : '—'}</td>
+        <td class="mono ${pfCls}">${pf === null ? '—' : (pf >= 99 ? '∞' : pf.toFixed(2))}</td>
       </tr>`;
     }).join('');
     const tClosed = tW + tL;
     const tWr = tClosed > 0 ? (tW / tClosed) * 100 : null;
+    const tPf = tNL > 0 ? (tNW / tNL) : (tNW > 0 ? 99 : null);
     const tWrCls = tWr === null ? '' : (tWr >= 50 ? 'wl-wr-hi' : (tWr >= 40 ? 'wl-wr-mid' : 'wl-wr-lo'));
-    const tRCls = tR > 0 ? 'wl-wr-hi' : (tR < 0 ? 'wl-wr-lo' : '');
-    return `<div class="wl-sum-wrap">
+    const tGCls = tGross > 0 ? 'wl-wr-hi' : (tGross < 0 ? 'wl-wr-lo' : '');
+    const tNCls = tNet > 0 ? 'wl-wr-hi' : (tNet < 0 ? 'wl-wr-lo' : '');
+    const tPfCls = tPf === null ? '' : (tPf >= 1.25 ? 'wl-wr-hi' : (tPf >= 1.0 ? 'wl-wr-mid' : 'wl-wr-lo'));
+    const sessLbl = sf === 'all' ? 'Cả ngày' : (_SESS_META.find(x => x[0] === sf)?.[1] || sf);
+    return `${_buildFeeAndSessionControlsHtml()}
+    <div class="wl-sum-wrap">
       <div class="wl-sum-hd">
-        <span>📊 Tổng kết 19 PA (Win / Loss từng dạng)</span>
-        <span class="wl-sum-sub mono">${tTot} lượt · ${tW}W/${tL}L</span>
+        <span>📊 Tổng kết 19 PA · ${_esc(sessLbl)}</span>
+        <span class="wl-sum-sub mono">${tTot} lượt · ${tW}W/${tL}L · Phí ${feeR === 0 ? '0R' : '-' + feeR.toFixed(2) + 'R'}</span>
       </div>
       <div class="wl-sum-scroll">
         <table class="wl-sum-tbl">
-          <thead><tr><th>Dạng PA</th><th>Tổng</th><th>W/L/O</th><th>WR</th><th>Net R</th></tr></thead>
+          <thead><tr><th>Dạng PA</th><th>W/L/O</th><th>WR</th><th>Gross</th><th>Net R</th><th>PF</th></tr></thead>
           <tbody>
             ${trs}
             <tr class="wl-row-tot">
-              <td>Tổng cộng (19 PA)</td>
-              <td class="mono">${tTot}</td>
+              <td>Tổng (19 PA)</td>
               <td class="mono">${tW}/${tL}${tO ? `/${tO}` : ''}</td>
               <td class="mono ${tWrCls}">${tWr === null ? '—' : tWr.toFixed(1) + '%'}</td>
-              <td class="mono ${tRCls}">${tClosed ? (tR >= 0 ? '+' : '') + tR.toFixed(1) + 'R' : '—'}</td>
+              <td class="mono ${tGCls}">${tClosed ? (tGross >= 0 ? '+' : '') + tGross.toFixed(1) + 'R' : '—'}</td>
+              <td class="mono ${tNCls}">${tClosed ? (tNet >= 0 ? '+' : '') + tNet.toFixed(1) + 'R' : '—'}</td>
+              <td class="mono ${tPfCls}">${tPf === null ? '—' : (tPf >= 99 ? '∞' : tPf.toFixed(2))}</td>
             </tr>
           </tbody>
         </table>
       </div>
-      <div class="wl-note-bar">Đã tối ưu SL PA (v270): chống spam 8 nến M15 (2h), nới SL buffer 0.5×ATR (min 1.25×ATR), lọc nến đảo chiều ngược hướng, TP1 1.0R / TP2 1.5R &amp; tự dời SL về BE sau TP1.</div>
-    </div>`;
+      <div class="wl-note-bar">v274: hiển thị song song <b>Gross R</b> &amp; <b>Net R sau phí (${feeR.toFixed(2)}R/lệnh)</b> và <b>PF</b> thực tế. Đề xuất giữ mẫu có <b>PF ≥ 1.25</b>.</div>
+    </div>
+    ${_buildSessionBreakdownHtml(hist, h => h.t || h.entryT, evalPa, feeR)}`;
   }
 
   function renderPaTab(c) {
@@ -1263,69 +1370,91 @@
 
 
   function buildSmc18WinLossTableHtml(models, confHist, bt) {
-    const map = {};
-    for (const m of (models || [])) {
-      map[m.num] = { num: m.num, name: m.name, wins: 0, losses: 0, open: 0, total: 0, netR: 0 };
-    }
-    const sourceArr = (bt && bt.ok && Array.isArray(bt.trades)) ? bt.trades : (Array.isArray(confHist) ? confHist : []);
-    for (const h of sourceArr) {
-      const n = h.modelNum;
-      if (!map[n]) map[n] = { num: n, name: h.modelName || ('#' + n), wins: 0, losses: 0, open: 0, total: 0, netR: 0 };
-      const r = map[n];
-      r.total += 1;
+    const feeR = Number(ui.feeR) || 0;
+    const sf = ui.sessFilter || 'all';
+    const evalSmc = (h) => {
       const isWin = (h.status === 'WIN_TP2' || h.status === 'WIN_TP1' || h.status === 'WIN' || (Number.isFinite(h.pnlR) && h.pnlR > 0));
       const isLoss = (h.status === 'LOSS_SL' || h.status === 'LOSS' || (Number.isFinite(h.pnlR) && h.pnlR < 0));
-      if (isWin) {
-        r.wins += 1;
-        r.netR += Number.isFinite(h.pnlR) ? h.pnlR : 0;
-      } else if (isLoss) {
-        r.losses += 1;
-        r.netR += Number.isFinite(h.pnlR) ? h.pnlR : -1;
+      if (isWin) return { kind: 'win', r: Number.isFinite(h.pnlR) ? h.pnlR : 0 };
+      if (isLoss) return { kind: 'loss', r: Number.isFinite(h.pnlR) ? h.pnlR : -1 };
+      return { kind: 'open', r: 0 };
+    };
+    const sourceArr = (bt && bt.ok && Array.isArray(bt.trades)) ? bt.trades : (Array.isArray(confHist) ? confHist : []);
+    const filtered = sf === 'all' ? sourceArr : sourceArr.filter(h => _getSessionKeyVn(h.entryT || h.t) === sf);
+    const map = {};
+    for (const m of (models || [])) {
+      map[m.num] = { num: m.num, name: m.name, wins: 0, losses: 0, open: 0, total: 0, grossR: 0, netR: 0, netWin: 0, netLoss: 0 };
+    }
+    for (const h of filtered) {
+      const n = h.modelNum;
+      if (!map[n]) map[n] = { num: n, name: h.modelName || ('#' + n), wins: 0, losses: 0, open: 0, total: 0, grossR: 0, netR: 0, netWin: 0, netLoss: 0 };
+      const r = map[n];
+      r.total += 1;
+      const ev = evalSmc(h);
+      if (ev.kind === 'win' || ev.kind === 'loss') {
+        const net = ev.r - feeR;
+        r.grossR += ev.r;
+        r.netR += net;
+        if (ev.kind === 'win') r.wins += 1; else r.losses += 1;
+        if (net > 0) r.netWin += net;
+        else if (net < 0) r.netLoss += Math.abs(net);
       } else {
         r.open += 1;
       }
     }
     const rows = Object.values(map).sort((a, b) => a.num - b.num);
-    let tW = 0, tL = 0, tO = 0, tTot = 0, tR = 0;
+    let tW = 0, tL = 0, tO = 0, tTot = 0, tGross = 0, tNet = 0, tNW = 0, tNL = 0;
     const trs = rows.map(r => {
       const closed = r.wins + r.losses;
       const wr = closed > 0 ? (r.wins / closed) * 100 : null;
-      tW += r.wins; tL += r.losses; tO += r.open; tTot += r.total; tR += r.netR;
+      const pf = r.netLoss > 0 ? (r.netWin / r.netLoss) : (r.netWin > 0 ? 99 : null);
+      tW += r.wins; tL += r.losses; tO += r.open; tTot += r.total; tGross += r.grossR; tNet += r.netR; tNW += r.netWin; tNL += r.netLoss;
       const wrCls = wr === null ? '' : (wr >= 50 ? 'wl-wr-hi' : (wr >= 40 ? 'wl-wr-mid' : 'wl-wr-lo'));
-      const rCls = r.netR > 0 ? 'wl-wr-hi' : (r.netR < 0 ? 'wl-wr-lo' : '');
+      const gCls = r.grossR > 0 ? 'wl-wr-hi' : (r.grossR < 0 ? 'wl-wr-lo' : '');
+      const nCls = r.netR > 0 ? 'wl-wr-hi' : (r.netR < 0 ? 'wl-wr-lo' : '');
+      const pfCls = pf === null ? '' : (pf >= 1.25 ? 'wl-wr-hi' : (pf >= 1.0 ? 'wl-wr-mid' : 'wl-wr-lo'));
       return `<tr class="${r.total === 0 ? 'wl-row-zero' : ''}">
         <td title="SMC-${String(r.num).padStart(2, '0')} ${r.name}"><b>SMC-${String(r.num).padStart(2, '0')}</b> ${_esc(r.name)}</td>
-        <td class="mono">${r.total}</td>
         <td class="mono">${r.wins}/${r.losses}${r.open ? `/${r.open}` : ''}</td>
         <td class="mono ${wrCls}">${wr === null ? '—' : wr.toFixed(0) + '%'}</td>
-        <td class="mono ${rCls}">${closed ? (r.netR >= 0 ? '+' : '') + r.netR.toFixed(1) + 'R' : '—'}</td>
+        <td class="mono ${gCls}">${closed ? (r.grossR >= 0 ? '+' : '') + r.grossR.toFixed(1) + 'R' : '—'}</td>
+        <td class="mono ${nCls}">${closed ? (r.netR >= 0 ? '+' : '') + r.netR.toFixed(1) + 'R' : '—'}</td>
+        <td class="mono ${pfCls}">${pf === null ? '—' : (pf >= 99 ? '∞' : pf.toFixed(2))}</td>
       </tr>`;
     }).join('');
     const tClosed = tW + tL;
     const tWr = tClosed > 0 ? (tW / tClosed) * 100 : null;
+    const tPf = tNL > 0 ? (tNW / tNL) : (tNW > 0 ? 99 : null);
     const tWrCls = tWr === null ? '' : (tWr >= 50 ? 'wl-wr-hi' : (tWr >= 40 ? 'wl-wr-mid' : 'wl-wr-lo'));
-    const tRCls = tR > 0 ? 'wl-wr-hi' : (tR < 0 ? 'wl-wr-lo' : '');
-    return `<div class="wl-sum-wrap">
+    const tGCls = tGross > 0 ? 'wl-wr-hi' : (tGross < 0 ? 'wl-wr-lo' : '');
+    const tNCls = tNet > 0 ? 'wl-wr-hi' : (tNet < 0 ? 'wl-wr-lo' : '');
+    const tPfCls = tPf === null ? '' : (tPf >= 1.25 ? 'wl-wr-hi' : (tPf >= 1.0 ? 'wl-wr-mid' : 'wl-wr-lo'));
+    const sessLbl = sf === 'all' ? 'Cả ngày' : (_SESS_META.find(x => x[0] === sf)?.[1] || sf);
+    return `${_buildFeeAndSessionControlsHtml()}
+    <div class="wl-sum-wrap">
       <div class="wl-sum-hd">
-        <span>📊 Tổng kết 18 dạng SMC (Win / Loss từng dạng)</span>
-        <span class="wl-sum-sub mono">${tTot} lượt · ${tW}W/${tL}L</span>
+        <span>📊 Tổng kết 18 dạng SMC · ${_esc(sessLbl)}</span>
+        <span class="wl-sum-sub mono">${tTot} lượt · ${tW}W/${tL}L · Phí ${feeR === 0 ? '0R' : '-' + feeR.toFixed(2) + 'R'}</span>
       </div>
       <div class="wl-sum-scroll">
         <table class="wl-sum-tbl">
-          <thead><tr><th>Dạng SMC</th><th>Tổng</th><th>W/L/O</th><th>WR</th><th>Net R</th></tr></thead>
+          <thead><tr><th>Dạng SMC</th><th>W/L/O</th><th>WR</th><th>Gross</th><th>Net R</th><th>PF</th></tr></thead>
           <tbody>
             ${trs}
             <tr class="wl-row-tot">
-              <td>Tổng cộng (18 SMC)</td>
-              <td class="mono">${tTot}</td>
+              <td>Tổng (18 SMC)</td>
               <td class="mono">${tW}/${tL}${tO ? `/${tO}` : ''}</td>
               <td class="mono ${tWrCls}">${tWr === null ? '—' : tWr.toFixed(1) + '%'}</td>
-              <td class="mono ${tRCls}">${tClosed ? (tR >= 0 ? '+' : '') + tR.toFixed(1) + 'R' : '—'}</td>
+              <td class="mono ${tGCls}">${tClosed ? (tGross >= 0 ? '+' : '') + tGross.toFixed(1) + 'R' : '—'}</td>
+              <td class="mono ${tNCls}">${tClosed ? (tNet >= 0 ? '+' : '') + tNet.toFixed(1) + 'R' : '—'}</td>
+              <td class="mono ${tPfCls}">${tPf === null ? '—' : (tPf >= 99 ? '∞' : tPf.toFixed(2))}</td>
             </tr>
           </tbody>
         </table>
       </div>
-    </div>`;
+      <div class="wl-note-bar">v274: hiển thị song song <b>Gross R</b> &amp; <b>Net R sau phí (${feeR.toFixed(2)}R/lệnh)</b> và <b>PF</b> thực tế. Đề xuất giữ mẫu có <b>PF ≥ 1.25</b>.</div>
+    </div>
+    ${_buildSessionBreakdownHtml(sourceArr, h => h.entryT || h.t, evalSmc, feeR)}`;
   }
 
   function renderSmc18Tab(c) {
@@ -1623,6 +1752,12 @@
     _$$('[data-spbsmclivewr]', host).forEach(btn => {
       btn.addEventListener('click', () => { ui.smcLiveWrFlt = btn.dataset.spbsmclivewr; renderPlaybook(true); });
     });
+    _$$('[data-spbfee]', host).forEach(btn => {
+      btn.addEventListener('click', () => { ui.feeR = Number(btn.dataset.spbfee) || 0; renderPlaybook(true); });
+    });
+    _$$('[data-spbsess]', host).forEach(btn => {
+      btn.addEventListener('click', () => { ui.sessFilter = btn.dataset.spbsess || 'all'; renderPlaybook(true); });
+    });
     _$$('[data-spbchk]', host).forEach(inp => {
       inp.addEventListener('change', () => {
         const st = getChecklistState(c.sym);
@@ -1823,7 +1958,7 @@
     const activeTab = (ui.tab === 'journal') ? 'smc18' : ui.tab;
     const _paStamp = (_paMemCache[sym] && _paMemCache[sym].stamp) || '';
     const _smcStamp = (_s18d.scanMeta && _s18d.scanMeta.stamp) || '';
-    const _renderSig = `${sym}|${activeTab}|${ui.paFilter}|${ui.smcFilter}|${ui.paLiveWrFlt}|${ui.smcLiveWrFlt}|${_paStamp}|${_smcStamp}|${paCnt}|${paHistCnt}|${smcHistCnt}|${c.zoneLabel}|${c.candle?.primary?.label || ''}|${c.confCount}`;
+    const _renderSig = `${sym}|${activeTab}|${ui.paFilter}|${ui.smcFilter}|${ui.paLiveWrFlt}|${ui.smcLiveWrFlt}|${ui.feeR}|${ui.sessFilter}|${_paStamp}|${_smcStamp}|${paCnt}|${paHistCnt}|${smcHistCnt}|${c.zoneLabel}|${c.candle?.primary?.label || ''}|${c.confCount}`;
     if (!force && ui.lastRenderSig === _renderSig) {
       return;
     }
