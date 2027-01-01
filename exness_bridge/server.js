@@ -499,28 +499,37 @@ async function fetchExnessCandleHistory({ instrument, timeframe, days = 30, limi
   const stepMs = EXNESS_TF_MS[exTf] || 900000;
   const inst = String(instrument || 'XAUUSD').trim().toUpperCase();
   const safeDays = Math.max(1, Math.min(365, Number(days) || 30));
-  const targetLim = Math.max(50, Math.min(5000, Number(limit) || 3000));
+  const targetLim = Math.max(50, Math.min(7000, Number(limit) || 3000));
   const cacheKey = `${inst}|${exTf}|${safeDays}|${targetLim}`;
   const now = Date.now();
   const hit = candleCache.get(cacheKey);
-  if (hit && (now - hit.ts) < 120000) return hit.payload;
+  if (hit && (now - hit.ts) < (hit.ttlMs || 120000)) return hit.payload;
 
   const apHost = await getCachedAccessPoint(currentCreds);
   const maxPerReq = await getExnessCandleLimit(apHost, currentCreds);
-  // v264: Giữ chunkCount an toàn (<= 450) tránh REQUEST_INVALID_TIME_RANGE / COUNT với M15
+  // v275: Giữ chunkCount <= 450, tăng trần trang (<= 28) & targetLim (<= 7000) để quét đủ 60 ngày M15
   let chunkCount = Math.max(100, Math.min(maxPerReq, 450));
   const fromStartMs = now - safeDays * 86400 * 1000;
   const path = `/v1/market-data/accounts/${encodeURIComponent(accountId)}/candles`;
 
   const byT = new Map();
   let cursorToMs = now;
-  const maxPages = Math.min(8, Math.ceil((safeDays * 86400 * 1000) / (chunkCount * stepMs)) + 1);
-  const deadline = now + 18000;
+  const maxPages = 28;
+  const deadline = now + 30000;
+  let emptyStreak = 0;
+  let retriesLeft = 2;
+  let stopReason = 'done';
 
   for (let pg = 0; pg < maxPages && cursorToMs > fromStartMs && byT.size < targetLim; pg++) {
-    if (Date.now() > deadline && byT.size >= 80) break;
+    if (Date.now() > deadline && byT.size >= 80) {
+      stopReason = 'deadline';
+      break;
+    }
     const chunkFromMs = Math.max(fromStartMs, cursorToMs - chunkCount * stepMs);
-    if (chunkFromMs >= cursorToMs) break;
+    if (chunkFromMs >= cursorToMs) {
+      stopReason = 'start_reached';
+      break;
+    }
     const fromIso = new Date(chunkFromMs).toISOString();
     const toIso = new Date(cursorToMs).toISOString();
     const query = `instrument=${encodeURIComponent(inst)}&price_type=bid&timeframe=${encodeURIComponent(exTf)}&from=${encodeURIComponent(fromIso)}&to=${encodeURIComponent(toIso)}`;
@@ -528,18 +537,36 @@ async function fetchExnessCandleHistory({ instrument, timeframe, days = 30, limi
       method: 'GET', path, query, body: '',
       apiKey, privateKey: secretKey, idempotencyKey: '',
     });
-    const res = await fetch(`https://${apHost}${path}?${query}`, { method: 'GET', headers });
-    const text = await res.text();
+    let res, text = '';
+    try {
+      res = await fetch(`https://${apHost}${path}?${query}`, { method: 'GET', headers });
+      text = await res.text();
+    } catch (netErr) {
+      if (retriesLeft > 0) {
+        retriesLeft--;
+        await new Promise(r => setTimeout(r, 300));
+        pg--;
+        continue;
+      }
+      if (byT.size >= 80) { stopReason = `net_err:${netErr?.message || 'fetch'}`; break; }
+      throw netErr;
+    }
     if (!res.ok) {
-      // Nếu lỗi do chunk quá lớn thì tự giảm một nửa và thử lại; nếu đã có >= 80 nến thì trả ngay phần đã tải!
-      if ((res.status === 400 || text.includes('TIME_RANGE') || text.includes('COUNT')) && chunkCount > 150) {
+      if ((res.status === 400 || text.includes('TIME_RANGE') || text.includes('COUNT')) && chunkCount > 120) {
         chunkCount = Math.max(120, Math.floor(chunkCount / 2));
         pg--;
         continue;
       }
-      if (byT.size >= 80) break;
+      if ((res.status === 429 || res.status >= 500) && retriesLeft > 0) {
+        retriesLeft--;
+        await new Promise(r => setTimeout(r, 350));
+        pg--;
+        continue;
+      }
+      if (byT.size >= 80) { stopReason = `http_${res.status}`; break; }
       throw new Error(`Exness candles HTTP ${res.status}: ${text.slice(0, 220)}`);
     }
+    retriesLeft = 2;
     let data = {};
     try { data = JSON.parse(text); } catch (_) {}
     const arr = Array.isArray(data?.candles) ? data.candles : [];
@@ -547,14 +574,24 @@ async function fetchExnessCandleHistory({ instrument, timeframe, days = 30, limi
       const nc = normalizeExnessCandle(rawC);
       if (nc) byT.set(nc.t, nc);
     }
+    if (arr.length === 0) {
+      emptyStreak += 1;
+      // Cuối tuần vàng nghỉ ~48h: chỉ dừng khi gặp >= 4 lượt trống liên tiếp
+      if (emptyStreak >= 4) { stopReason = 'empty_streak'; break; }
+    } else {
+      emptyStreak = 0;
+    }
     cursorToMs = chunkFromMs;
-    if (arr.length === 0 && pg >= 2) break;
     if (pg + 1 < maxPages) await new Promise(r => setTimeout(r, 60));
   }
 
   const candles = Array.from(byT.values()).sort((a, b) => a.t - b.t).slice(-targetLim);
-  const payload = { ok: true, source: 'exness', instrument: inst, timeframe: exTf, days: safeDays, count: candles.length, maxPerReq, candles };
-  candleCache.set(cacheKey, { ts: now, payload });
+  const oldestT = candles.length ? candles[0].t : 0;
+  const newestT = candles.length ? candles[candles.length - 1].t : 0;
+  const partial = (exTf === 'M15' && safeDays >= 30 && candles.length < 1500);
+  const ttlMs = partial ? 15000 : 120000;
+  const payload = { ok: true, source: 'exness', instrument: inst, timeframe: exTf, days: safeDays, count: candles.length, maxPerReq, oldestT, newestT, partial, stopReason, candles };
+  candleCache.set(cacheKey, { ts: now, ttlMs, payload });
   return payload;
 }
 
