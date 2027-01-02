@@ -854,7 +854,7 @@
       { id: 'c3', label: '3. Đã đánh dấu External High / Low & Equilibrium 50%', autoFn: c => c.ok ? `H:${_fmtP(c.extHi, c.sym)} · EQ:${_fmtP(c.eq, c.sym)} · L:${_fmtP(c.extLo, c.sym)}` : '—', defaultAuto: c => c.ok },
       { id: 'c4', label: '4. Vị trí hiện tại rõ ràng (Premium / Discount, tránh Mid-range)', autoFn: c => c.ok ? `${c.zoneLabel} (${(c.posPct * 100).toFixed(0)}%)` : '—', defaultAuto: c => c.ok && !c.inMidRange },
       { id: 'c5', label: '5. Đánh dấu thanh khoản nội bộ & ngoại biên (BSL/SSL · EQH/L · PDH/L · Á)', autoFn: c => c.ok ? [c.pdh ? 'PDH/L' : '', c.asiaHi ? 'Á' : '', c.hasEqh ? 'EQH' : '', c.hasEql ? 'EQL' : ''].filter(Boolean).join(' · ') || 'Đang quét' : '—', defaultAuto: c => c.hasLiq },
-      { id: 'c6', label: '6. Đã xác định Vùng quan tâm (POI: OB / Demand / Supply / FVG / Breaker)', autoFn: c => c.smc18 ? `${c.smc18.matchedCount}/18 mẫu SMC hoạt động` : 'Cần kiểm tra tay', defaultAuto: c => c.hasPoi },
+      { id: 'c6', label: '6. Đã xác định Vùng quan tâm (POI: OB / Demand / Supply / FVG / Breaker)', autoFn: c => c.smc18 ? `${c.smc18.matchedCount}/19 mẫu SMC hoạt động` : 'Cần kiểm tra tay', defaultAuto: c => c.hasPoi },
       { id: 'c7', label: '7. Đã viết kịch bản & mức hủy (Invalidation) trước khi vào lệnh', autoFn: () => 'Tự xác nhận trước entry', defaultAuto: () => false }
     ],
     exec: [
@@ -996,7 +996,7 @@
     const attrName = isPa ? 'data-spbpalivewr' : 'data-spbsmclivewr';
     const title = isPa
       ? '🔥 Lệnh live 19 PA (xếp theo Winrate ↓)'
-      : '🔥 Lệnh live 18 SMC (xếp theo Winrate ↓)';
+      : '🔥 Lệnh live 19 SMC (xếp theo Winrate ↓)';
 
     const filtered = (liveRows || []).filter(r => {
       if (curFlt === 'buy') return r.side === 'buy';
@@ -1510,7 +1510,7 @@
           <tbody>
             ${trs}
             <tr class="wl-row-tot">
-              <td>Tổng (18 SMC)</td>
+              <td>Tổng (19 SMC)</td>
               <td class="mono">${tW}/${tL}${tO ? `/${tO}` : ''}</td>
               <td class="mono ${tWrCls}">${tWr === null ? '—' : tWr.toFixed(1) + '%'}</td>
               <td class="mono ${tGCls}">${tClosed ? (tGross >= 0 ? '+' : '') + tGross.toFixed(1) + 'R' : '—'}</td>
@@ -1606,7 +1606,33 @@
           const _pm = _paMemCache[c.sym];
           const _firstT = (_pm && _pm.firstT) || (confHist.length ? confHist[confHist.length - 1].entryT : 0);
           const _lastT = (_pm && _pm.lastT) || (confHist.length ? confHist[0].entryT : 0);
-          return _buildScanBannerHtml(_sm ? _sm.doneAt : (_pm ? _pm.doneAt : 0), _sm ? _sm.barsTested : (_pm ? _pm.barsTested : 0), _firstT, _lastT, confHist.length, 'SMC-18');
+          const _s19 = window._smc19Cfg ? window._smc19Cfg.get() : { slMode: 'atr', slMult: 1.5, rr: 2.0, waitBars: 2 };
+          const _s19Bar = `<div class="spb-pa-bar" style="margin:6px 0;padding:6px 8px;border:1px solid var(--border,#cbd5e1);border-radius:8px;background:var(--bg-2,#f8fafc);display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:10px">
+            <span style="font-weight:800;color:#f59e0b">⚡ SMC-19 ATR SL/TP</span>
+            <label style="display:inline-flex;align-items:center;gap:3px">SL:
+              <select id="s19SlMode" style="font-size:10px;padding:2px 4px;border-radius:6px">
+                <option value="atr" ${_s19.slMode === 'atr' ? 'selected' : ''}>ATR thuần</option>
+                <option value="wick" ${_s19.slMode === 'wick' ? 'selected' : ''}>Râu Sweep+ATR</option>
+              </select>
+            </label>
+            <label style="display:inline-flex;align-items:center;gap:3px">Hệ số:
+              <select id="s19SlMult" style="font-size:10px;padding:2px 4px;border-radius:6px">
+                <option value="1" ${_s19.slMult === 1 ? 'selected' : ''}>1.0×ATR</option>
+                <option value="1.2" ${_s19.slMult === 1.2 ? 'selected' : ''}>1.2×ATR</option>
+                <option value="1.5" ${_s19.slMult === 1.5 ? 'selected' : ''}>1.5×ATR</option>
+                <option value="2" ${_s19.slMult === 2 ? 'selected' : ''}>2.0×ATR</option>
+              </select>
+            </label>
+            <label style="display:inline-flex;align-items:center;gap:3px">TP:
+              <select id="s19Rr" style="font-size:10px;padding:2px 4px;border-radius:6px">
+                <option value="1.5" ${_s19.rr === 1.5 ? 'selected' : ''}>1:1.5</option>
+                <option value="2" ${_s19.rr === 2 ? 'selected' : ''}>1:2.0</option>
+                <option value="2.5" ${_s19.rr === 2.5 ? 'selected' : ''}>1:2.5</option>
+                <option value="3" ${_s19.rr === 3 ? 'selected' : ''}>1:3.0</option>
+              </select>
+            </label>
+          </div>`;
+          return _s19Bar + _buildScanBannerHtml(_sm ? _sm.doneAt : (_pm ? _pm.doneAt : 0), _sm ? _sm.barsTested : (_pm ? _pm.barsTested : 0), _firstT, _lastT, confHist.length, 'SMC-19');
         })()}
         ${_buildDateCalendarBarHtml()}
         <div class="spb-hist-hd">
@@ -1958,7 +1984,7 @@
     const btnClrSmcHist = _$('#spbBtnClearSmcHist', host);
     if (btnClrSmcHist) btnClrSmcHist.addEventListener('click', () => {
       if (typeof window.__t49Smc18ClearHist === 'function') window.__t49Smc18ClearHist(c.sym);
-      _toast('Đã xóa lịch sử xác nhận 18 SMC của mã hiện tại.');
+      _toast('Đã xóa lịch sử xác nhận 19 SMC của mã hiện tại.');
       renderPlaybook(true);
     });
 
@@ -2079,7 +2105,7 @@
     const tabBar = `<div class="spb-tabs">
       <button type="button" class="spb-tab ${activeTab === 'checklist' ? 'active' : ''}" data-spbtab="checklist">Pre-Chart (14)</button>
       <button type="button" class="spb-tab ${activeTab === 'pa' ? 'active' : ''}" data-spbtab="pa">19 Setup PA (${paHistCnt})</button>
-      <button type="button" class="spb-tab ${activeTab === 'smc18' ? 'active' : ''}" data-spbtab="smc18">18 Setup SMC (${smcHistCnt})</button>
+      <button type="button" class="spb-tab ${activeTab === 'smc18' ? 'active' : ''}" data-spbtab="smc18">19 Setup SMC (${smcHistCnt})</button>
     </div>`;
 
     const content = activeTab === 'checklist'

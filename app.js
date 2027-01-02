@@ -8882,6 +8882,34 @@
   }
 
   // Core shared evaluator used by BOTH live display AND walk-forward backtest (T15 parity!)
+  // v277: Configurable ATR SL/TP settings for SMC-19 (PDH/PDL Sweep · ATR SL/TP)
+  const SMC19_CFG_KEY = 't49_pdh_atr_cfg_v1';
+  const _smc18HtfCache = { h1Key: '', h1Data: null, h4Key: '', h4Bias: 'flat' };
+  function _getSmc19Cfg() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(SMC19_CFG_KEY) || '{}');
+      const slMode = raw.slMode === 'wick' ? 'wick' : 'atr';
+      const slMult = Number(raw.slMult);
+      const rr = Number(raw.rr);
+      const waitBars = Number(raw.waitBars);
+      return {
+        slMode,
+        slMult: (Number.isFinite(slMult) && slMult >= 0.2 && slMult <= 5) ? slMult : 1.5,
+        rr: (Number.isFinite(rr) && rr >= 0.5 && rr <= 10) ? rr : 2.0,
+        waitBars: (Number.isFinite(waitBars) && waitBars >= 0 && waitBars <= 5) ? Math.round(waitBars) : 2
+      };
+    } catch (_) {
+      return { slMode: 'atr', slMult: 1.5, rr: 2.0, waitBars: 2 };
+    }
+  }
+  function _saveSmc19Cfg(cfg) {
+    try { localStorage.setItem(SMC19_CFG_KEY, JSON.stringify(cfg)); } catch (_) {}
+    if (typeof _smc18BtCache === 'object' && _smc18BtCache) {
+      for (const k of Object.keys(_smc18BtCache)) delete _smc18BtCache[k];
+    }
+  }
+  window._smc19Cfg = { get: _getSmc19Cfg, set: _saveSmc19Cfg };
+
   function _smc18EvalModelsAt(sym, m15, h1Closed, h4Closed) {
     if (!Array.isArray(m15) || m15.length < 52 || !Array.isArray(h1Closed) || h1Closed.length < 20) {
       return {
@@ -8920,15 +8948,32 @@
       };
     }
 
-    // Core primitives
+    // Core primitives (v277: cache H1/H4 calculations per last closed HTF bar timestamp)
     const stM15 = _smcSpecStructure(m15, atrArr);
-    const stH1 = _smcSpecStructure(h1, calcATR(h1, 14));
-    const h4Bias = h4.length >= 20 ? getBias(h4) : 'flat';
-    const h1Bias = getBias(h1);
+    const h1Key = `${sym}|${h1.length}|${h1[h1.length - 1].t}`;
+    let h1Data = (_smc18HtfCache.h1Key === h1Key) ? _smc18HtfCache.h1Data : null;
+    if (!h1Data) {
+      h1Data = {
+        stH1: _smcSpecStructure(h1, calcATR(h1, 14)),
+        h1Bias: getBias(h1),
+        revListH1: detectReversalCandles(h1) || []
+      };
+      _smc18HtfCache.h1Key = h1Key;
+      _smc18HtfCache.h1Data = h1Data;
+    }
+    const { stH1, h1Bias, revListH1 } = h1Data;
+    let h4Bias = 'flat';
+    if (h4.length >= 20) {
+      const h4Key = `${sym}|${h4.length}|${h4[h4.length - 1].t}`;
+      if (_smc18HtfCache.h4Key !== h4Key) {
+        _smc18HtfCache.h4Key = h4Key;
+        _smc18HtfCache.h4Bias = getBias(h4);
+      }
+      h4Bias = _smc18HtfCache.h4Bias;
+    }
     const obLife = _smc18BuildObLifecycle(m15, atrArr);
     const fvgLife = _smc18BuildFvgLifecycle(m15, atrArr);
     const revListM15 = detectReversalCandles(m15) || [];
-    const revListH1 = detectReversalCandles(h1) || [];
     const impLeg = _smc18FindConfirmedImpulse(stM15);
 
     const priorHi = stM15.activeHighs.length ? stM15.activeHighs[stM15.activeHighs.length - 1].price : Math.max(...m15.slice(-48).map(b => b.h));
@@ -8950,30 +8995,35 @@
     };
     const extPos = (px - extLo) / Math.max(atr, extHi - extLo);
 
-    // Previous calendar day H/L (UTC+7, strictly excludes today)
-    const todayKey = new Date(last.t + SMC18_VN_SHIFT).toISOString().slice(0, 10);
-    let pdh = null, pdl = null;
+    // Previous calendar day H/L (UTC+7, strictly single prior day — integer day math, zero Date alloc)
+    const DAY_MS = 86400000;
+    const todayDay = Math.floor((last.t + SMC18_VN_SHIFT) / DAY_MS);
+    let prevDay = -1, pdh = null, pdl = null;
     for (let i = lastIdx; i >= 0; i--) {
-      const dk = new Date(m15[i].t + SMC18_VN_SHIFT).toISOString().slice(0, 10);
-      if (dk < todayKey) {
+      const dk = Math.floor((m15[i].t + SMC18_VN_SHIFT) / DAY_MS);
+      if (dk < todayDay) {
+        if (prevDay === -1) prevDay = dk;
+        if (dk < prevDay) break;
         pdh = pdh === null ? m15[i].h : Math.max(pdh, m15[i].h);
         pdl = pdl === null ? m15[i].l : Math.min(pdl, m15[i].l);
-      } else if (pdh !== null && dk > todayKey) {
-        break;
       }
     }
 
-    // Completed Asian session (07:00-14:00 UTC+7)
-    const hrNowVn = new Date(last.t + SMC18_VN_SHIFT).getUTCHours();
+    // Completed Asian session (07:00-14:00 UTC+7, zero Date alloc)
+    const hrNowVn = Math.floor((((last.t + SMC18_VN_SHIFT) % DAY_MS) + DAY_MS) % DAY_MS / 3600000);
     const asiaDone = hrNowVn >= 14;
     let asiaHi = null, asiaLo = null;
-    for (const b of m15.slice(-96)) {
-      const d = new Date(b.t + SMC18_VN_SHIFT);
-      const dk = d.toISOString().slice(0, 10);
-      const hr = d.getUTCHours();
-      if (dk === todayKey && hr >= 7 && hr < 14) {
-        asiaHi = asiaHi === null ? b.h : Math.max(asiaHi, b.h);
-        asiaLo = asiaLo === null ? b.l : Math.min(asiaLo, b.l);
+    for (let i = Math.max(0, lastIdx - 95); i <= lastIdx; i++) {
+      const vnTs = m15[i].t + SMC18_VN_SHIFT;
+      const dk = Math.floor(vnTs / DAY_MS);
+      if (dk !== todayDay) {
+        if (dk < todayDay) break;
+        continue;
+      }
+      const hr = Math.floor(((vnTs % DAY_MS) + DAY_MS) % DAY_MS / 3600000);
+      if (hr >= 7 && hr < 14) {
+        asiaHi = asiaHi === null ? m15[i].h : Math.max(asiaHi, m15[i].h);
+        asiaLo = asiaLo === null ? m15[i].l : Math.min(asiaLo, m15[i].l);
       }
     }
 
@@ -8985,11 +9035,12 @@
 
     const models = [];
     const pushModel = (num, grp, family, name, cfg) => {
-      const { side, createdIdx, zoneLo, zoneHi, invPrice, eventIds, note, plan, baseState, extraReasons, extraScore } = cfg;
+      const { side, createdIdx, zoneLo, zoneHi, invPrice, eventIds, note, plan, baseState, extraReasons, extraScore, directConfirm, directRev } = cfg;
       let st = baseState || 'IDLE';
       let rev = null;
       let reasons = Array.isArray(extraReasons) ? extraReasons.slice() : [];
-      if (side && Number.isFinite(createdIdx) && createdIdx >= 0 && st !== 'CANDIDATE') {
+      if (directConfirm && directRev) { rev = directRev; }
+      if (!directConfirm && side && Number.isFinite(createdIdx) && createdIdx >= 0 && st !== 'CANDIDATE') {
         const chk = _smc18CheckConfirmCandle(m15, h1, revListM15, revListH1, side, createdIdx, zoneLo, zoneHi, invPrice, atr, decisionCloseTime);
         st = chk.state;
         rev = chk.rev;
@@ -9476,6 +9527,77 @@
     }
     pushModel(18, 'D', 'MTF_Time', 'Draw on Liquidity (DOL)', m18);
 
+    // 19. PDH / PDL Sweep · ATR SL/TP (Trade Management: volatility-based Risk & Target)
+    const s19Cfg = _getSmc19Cfg();
+    let m19 = {
+      baseState: 'IDLE',
+      note: (pdh && pdl)
+        ? `PDH ${fmtP(pdh, sym)} / PDL ${fmtP(pdl, sym)} · ATR ${fmtP(atr, sym)} (${s19Cfg.slMode === 'atr' ? `${s19Cfg.slMult}×ATR` : `Wick+${s19Cfg.slMult}×ATR`}, 1:${s19Cfg.rr})`
+        : 'Thiếu dữ liệu ngày trước',
+      eventIds: []
+    };
+    if (pdl && pdh) {
+      const scanStart = Math.max(0, lastIdx - s19Cfg.waitBars);
+      let swLowIdx = -1, swLowWick = Infinity;
+      let swHighIdx = -1, swHighWick = -Infinity;
+      for (let s = scanStart; s <= lastIdx; s++) {
+        const bs = m15[s];
+        if (bs.l < pdl) { swLowIdx = s; if (bs.l < swLowWick) swLowWick = bs.l; }
+        if (bs.h > pdh) { swHighIdx = s; if (bs.h > swHighWick) swHighWick = bs.h; }
+      }
+      const mkAtrPlan = (side, entry, wickPx) => {
+        const isLong = side === 'long';
+        const sl = s19Cfg.slMode === 'wick'
+          ? (isLong ? (wickPx - atr * s19Cfg.slMult) : (wickPx + atr * s19Cfg.slMult))
+          : (isLong ? (entry - atr * s19Cfg.slMult) : (entry + atr * s19Cfg.slMult));
+        const slDist = Math.abs(entry - sl);
+        if (!(slDist > 0)) return null;
+        if (isLong ? !(sl < entry) : !(sl > entry)) return null;
+        const r1 = Math.min(1.5, s19Cfg.rr);
+        const tp1 = isLong ? (entry + slDist * r1) : (entry - slDist * r1);
+        const tp2 = isLong ? (entry + slDist * s19Cfg.rr) : (entry - slDist * s19Cfg.rr);
+        return {
+          side, entry, entryType: 'market-on-close',
+          sl, slDist,
+          slBasis: s19Cfg.slMode === 'wick' ? `sweep-wick+${s19Cfg.slMult}ATR` : `${s19Cfg.slMult}×ATR`,
+          buffer: atr * s19Cfg.slMult,
+          tp1, tp1Src: `ATR ${r1.toFixed(1)}R`,
+          tp2, tp2Src: `ATR ${s19Cfg.rr.toFixed(1)}R`,
+          rr1: r1, rr2: s19Cfg.rr
+        };
+      };
+      const buyOk = swLowIdx >= 0 && last.c > pdl;
+      const sellOk = swHighIdx >= 0 && last.c < pdh;
+      if (buyOk && (!sellOk || swLowIdx >= swHighIdx)) {
+        const p19 = mkAtrPlan('long', last.c, swLowWick);
+        if (p19) {
+          m19 = {
+            side: 'long', baseState: 'CONFIRMED', directConfirm: true,
+            directRev: { name: 'PDL Sweep Reclaim', tf: 'M15', grade: 'A', pct: 75, t: last.t, idx: lastIdx },
+            createdIdx: swLowIdx, zoneLo: swLowWick, zoneHi: pdl, invPrice: swLowWick,
+            eventIds: [`PDL_ATR_${m15[swLowIdx].t}`],
+            note: `SWEEP PDL ${fmtP(pdl, sym)} → đóng ${fmtP(last.c, sym)} · SL ${fmtP(p19.sl, sym)} / TP ${fmtP(p19.tp2, sym)} (${p19.slBasis}, 1:${p19.rr2.toFixed(1)})`,
+            plan: p19,
+            extraScore: 12
+          };
+        }
+      } else if (sellOk) {
+        const p19 = mkAtrPlan('short', last.c, swHighWick);
+        if (p19) {
+          m19 = {
+            side: 'short', baseState: 'CONFIRMED', directConfirm: true,
+            directRev: { name: 'PDH Sweep Reclaim', tf: 'M15', grade: 'A', pct: 75, t: last.t, idx: lastIdx },
+            createdIdx: swHighIdx, zoneLo: pdh, zoneHi: swHighWick, invPrice: swHighWick,
+            eventIds: [`PDH_ATR_${m15[swHighIdx].t}`],
+            note: `SWEEP PDH ${fmtP(pdh, sym)} → đóng ${fmtP(last.c, sym)} · SL ${fmtP(p19.sl, sym)} / TP ${fmtP(p19.tp2, sym)} (${p19.slBasis}, 1:${p19.rr2.toFixed(1)})`,
+            plan: p19,
+            extraScore: 12
+          };
+        }
+      }
+    }
+    pushModel(19, 'A', 'Liquidity', 'PDH/PDL Sweep · ATR SL/TP', m19);
+
     // ===== AGGREGATION BY EVIDENCE FAMILY (Fixes P0 #4 T13 & T14) =====
     const active = models.filter(m => m.active && (m.side === 'long' || m.side === 'short'));
     const longFams = new Set(active.filter(m => m.side === 'long').map(m => m.family));
@@ -9950,7 +10072,7 @@
           <tbody>
             ${trs}
             <tr class="wl-row-tot">
-              <td>Tổng cộng (18 SMC)</td>
+              <td>Tổng cộng (19 SMC)</td>
               <td class="mono">${tTot}</td>
               <td class="mono">${tW}/${tL}${tO ? `/${tO}` : ''}</td>
               <td class="mono ${tWrCls}">${tWr === null ? '—' : tWr.toFixed(1) + '%'}</td>
